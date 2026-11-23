@@ -179,6 +179,9 @@ def pam_cmd(binary: str, source: str, out_ext: str, *, bin_factor: int | None = 
             tscrunch: bool = True) -> list[str]:
     # pam -T tscrunches to one subint; -e ext writes <basename>.<ext> into the
     # process cwd. Used to build a standard profile (pam -T -e std src.ar).
+    # TRAP (verified 2026-11-23): pam's -o <MHz> overrides the CENTRE
+    # FREQUENCY LABEL in the header (pam.C case 'o': new_cfreq) — it is NOT
+    # an output path. Output location/extension is -e only.
     args = [binary]
     if tscrunch:
         args.append("-T")
@@ -210,7 +213,8 @@ def pam_scrunch_cmd(
     non-divisible targets (no output produced), so the tool derives integral
     factors and passes them here. -p sums polarisations, -r removes the
     off-pulse baseline, -c centres the profile. -e ext writes
-    <basename>.<ext> into the process cwd (same contract as pam_cmd)."""
+    <basename>.<ext> into the process cwd (same contract as pam_cmd; never
+    use -o here — it is the centre-frequency label override, not output)."""
     args = [binary]
     for flag, factor in (("-f", freq_factor), ("-t", time_factor), ("-b", bin_factor)):
         if factor is not None and factor > 1:

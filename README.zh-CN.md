@@ -71,7 +71,24 @@ PSRMCP_CONFIG=~/.psrmcp.toml uv run psrmcp
 }
 ```
 
-从 PyPI 安装后,入口直接写 `"command": "psrmcp"` 即可。
+**从 PyPI 安装后**(pip install psrmcp),入口直接就是 `psrmcp` 命令,或在 Claude Code 里一条命令接入:
+
+```bash
+claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
+```
+
+```json
+{
+  "mcpServers": {
+    "psrmcp": {
+      "command": "psrmcp",
+      "env": {"PSRMCP_CONFIG": "/home/you/.psrmcp.toml"}
+    }
+  }
+}
+```
+
+> 若装在虚拟环境,把 `command` 换成 `<venv>/bin/psrmcp` 的绝对路径;psrmcp 只提供 stdio 传输,客户端会在本机拉起进程,因此要在数据所在的服务器上运行客户端(SSH 进去)。后端未安装时会优雅降级并逐项说明原因。
 
 ## 开发
 

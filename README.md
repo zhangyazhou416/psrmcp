@@ -72,7 +72,24 @@ PSRMCP_CONFIG=~/.psrmcp.toml uv run psrmcp
 }
 ```
 
-Installed from PyPI, the entry point is simply `"command": "psrmcp"`.
+**Installed from PyPI** (`pip install psrmcp`), the entry point is the `psrmcp` command — or one line in Claude Code:
+
+```bash
+claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
+```
+
+```json
+{
+  "mcpServers": {
+    "psrmcp": {
+      "command": "psrmcp",
+      "env": {"PSRMCP_CONFIG": "/home/you/.psrmcp.toml"}
+    }
+  }
+}
+```
+
+> In a virtualenv, point `command` at `<venv>/bin/psrmcp`. psrmcp speaks stdio only — the client spawns the process locally, so run the client on the server that holds the data (SSH in). Missing backends degrade gracefully with per-item reasons.
 
 ## Development
 

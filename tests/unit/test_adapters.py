@@ -736,3 +736,17 @@ def test_flow_diagram_escaping_and_session():
     assert "archive_merge" in md and "profile_stability" in md
     assert md.count("A_art_1") >= 2  # output of T0 feeds T1
     assert flow.session_diagram([]).endswith("本会话还没有工具调用\"]\n```")
+
+
+def test_pam_never_emits_o_flag():
+    """pam -o overrides the centre-FREQUENCY LABEL (pam.C: new_cfreq), it is
+    NOT an output path — the adapters must only use -e for output."""
+    for argv in (
+        psa.pam_cmd("pam", "src.ar", "std"),
+        psa.pam_cmd("pam", "src.ar", "std", bin_factor=2),
+        psa.pam_scrunch_cmd("pam", "src.ar", "tr", freq_factor=4, time_factor=2,
+                            sum_pols=True, bin_factor=2, remove_baseline=True,
+                            centre=True),
+    ):
+        assert "-o" not in argv, argv
+        assert "-e" in argv, argv
