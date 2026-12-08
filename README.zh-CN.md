@@ -4,7 +4,6 @@
 
 把脉冲星天文软件链(dspsr / psrchive / tempo2 / psrcat / PINT)封装成 MCP(Model Context Protocol)Server:面向任务的工具、参数受控、结果结构化、全程可追溯。
 
-仓库:<https://gitlab.com/zhangyazhou416/psrmcp>
 仓库:<https://github.com/zhangyazhou416/psrmcp>
 
 - 功能总览:[docs/FEATURES-zh.md](docs/FEATURES-zh.md)(能做什么、36 个工具一览)
