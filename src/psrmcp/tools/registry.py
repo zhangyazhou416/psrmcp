@@ -125,7 +125,7 @@ class ToolRegistry:
         out: list[dict[str, Any]] = []
         for h in history[n0:]:
             argv = list(getattr(h, "argv", []) or [])
-            if "--version" in argv:
+            if _is_backend_probe(argv):
                 continue  # backend version probes are not part of the workflow
             out.append(h.as_dict())
         return out
@@ -224,6 +224,23 @@ class ToolRegistry:
                         details=err.details, log_artifact_id=err.log_artifact_id,
                     ))
         return _result_envelope(AsyncAccepted(job=ref))
+
+
+def _is_backend_probe(argv: list[str]) -> bool:
+    """True for backend discovery/version commands (never part of the
+    user's processing workflow, so they stay out of reproduction commands)."""
+    if not argv:
+        return True
+    if "--version" in argv:
+        return True
+    name = str(argv[0]).rsplit("/", 1)[-1]
+    if name in ("tempo2", "psrcat") and len(argv) == 2 and argv[1] == "-v":
+        return True
+    # python package probe: <python> -c <script importing importlib.metadata /
+    # import_module>; PINT's real worker runs with `-m`, not `-c`.
+    if len(argv) == 3 and argv[1] == "-c" and "importlib" in argv[2] and "import_module" in argv[2]:
+        return True
+    return False
 
 
 def _validation_error(tool: str, exc: ValidationError) -> PsrmcpError:

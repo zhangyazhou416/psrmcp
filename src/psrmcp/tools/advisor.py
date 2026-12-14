@@ -9,6 +9,7 @@ returns concrete next-step recommendations. Both are read-only.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -365,8 +366,26 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
     async def call(tool: str, args: dict[str, Any]):
         return await reg.dispatch(tool, args, with_flow=False)
 
-    # 1. metadata/dimensions (hard failure -> tool error)
-    insp = await call("archive_inspect", {"archive": inp.archive, **root_kw})
+    # 1-4. independent read-only probes: run them concurrently and fold the
+    # results in the original order (inspect errors are still fatal).
+    pending = [
+        call("archive_inspect", {"archive": inp.archive, **root_kw}),
+        call("profile_measure", {
+            "archive": inp.archive, **root_kw,
+            "metrics": ["snr", "width", "dm"], "generate_plot": False,
+        }),
+        call("rfi_scan", {
+            "archive": inp.archive, **root_kw, "generate_plot": False,
+        }),
+    ]
+    if inp.standard_profile:
+        pending.append(call("archive_compare", {
+            "archive": inp.archive, "reference": inp.standard_profile, **root_kw,
+        }))
+    gathered = await asyncio.gather(*pending)
+    insp, meas, scan = gathered[0], gathered[1], gathered[2]
+    cmp_res = gathered[3] if inp.standard_profile else None
+
     if insp.is_error:
         raise _error_from_result(insp)
     data = insp.structured_content or {}
@@ -385,10 +404,6 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
     metrics["dm"] = width_hint.get("dm")
 
     # 2. profile measurement (soft)
-    meas = await call("profile_measure", {
-        "archive": inp.archive, **root_kw,
-        "metrics": ["snr", "width", "dm"], "generate_plot": False,
-    })
     if meas.is_error:
         err = _error_from_result(meas)
         warnings.append(WarningInfo(
@@ -403,9 +418,6 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
         metrics["fwhm_bins"] = width.get("fwhm_bins")
 
     # 3. RFI outlier fraction (soft)
-    scan = await call("rfi_scan", {
-        "archive": inp.archive, **root_kw, "generate_plot": False,
-    })
     if scan.is_error:
         err = _error_from_result(scan)
         warnings.append(WarningInfo(
@@ -419,10 +431,7 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
         metrics["rfi_fraction"] = sm.get("fraction")
 
     # 4. optional standard-profile comparison (soft)
-    if inp.standard_profile:
-        cmp_res = await call("archive_compare", {
-            "archive": inp.archive, "reference": inp.standard_profile, **root_kw,
-        })
+    if cmp_res is not None:
         if cmp_res.is_error:
             err = _error_from_result(cmp_res)
             warnings.append(WarningInfo(

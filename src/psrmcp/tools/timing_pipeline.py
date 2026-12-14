@@ -9,6 +9,7 @@ available in the result.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from mcp.types import ToolAnnotations
@@ -129,39 +130,50 @@ async def _run(ctx: AppContext, inp: PipelineTimingInput, progress) -> PipelineT
         std_ref = std_res.artifact.artifact_id
         standard_ref = std_res.artifact
 
-    # 3. TOA extraction per archive
+    # 3. TOA extraction per archive — independent reads, so run them
+    # concurrently with a bounded pool (order of reports is preserved).
+    progress("extracting TOAs", 0.15)
+    sem = asyncio.Semaphore(min(4, max(1, len(inp.archives))))
+
+    async def extract_one(i: int, arch: str) -> tuple[TimingArchiveReport, str | None, PsrmcpError | None]:
+        async with sem:
+            try:
+                res = await timing_tools._toa(ctx, ToaExtractInput(
+                    archive=arch, root=inp.root, standard_profile=std_ref,
+                    algorithm=inp.toa_algorithm, min_snr=inp.min_snr,
+                    include_snr=inp.include_snr,
+                    output_name=f"{base}_toas_{i}",
+                ), progress)
+            except PsrmcpError as exc:
+                return (TimingArchiveReport(
+                    archive=arch, status="failed", error=_error_body(exc)), None, exc)
+        report = TimingArchiveReport(
+            archive=arch, status="ok",
+            tim_artifact=res.tim_artifact.artifact_id, n_toas=res.n_toas,
+        )
+        return report, (res.tim_artifact.artifact_id if res.n_toas > 0 else None), None
+
+    extracted = await asyncio.gather(
+        *(extract_one(i, arch) for i, arch in enumerate(inp.archives)))
+
     tim_ids: list[str] = []
-    for i, arch in enumerate(inp.archives):
-        progress(f"extracting TOAs {i + 1}/{len(inp.archives)}",
-                 min(0.15 + 0.4 * (i / max(len(inp.archives), 1)), 0.55))
-        try:
-            res = await timing_tools._toa(ctx, ToaExtractInput(
-                archive=arch, root=inp.root, standard_profile=std_ref,
-                algorithm=inp.toa_algorithm, min_snr=inp.min_snr,
-                include_snr=inp.include_snr,
-                output_name=f"{base}_toas_{i}",
-            ), progress)
-        except PsrmcpError as exc:
-            reports.append(TimingArchiveReport(
-                archive=arch, status="failed", error=_error_body(exc)))
+    for arch, (report, tim_id, err) in zip(inp.archives, extracted):
+        reports.append(report)
+        if err is not None:
             warnings.append(WarningInfo(
                 code="W_TIMING_ARCHIVE_FAILED",
-                message=f"TOA extraction failed for {arch}: {exc.message[:200]}",
+                message=f"TOA extraction failed for {arch}: {err.message[:200]}",
                 severity="warning",
             ))
             continue
-        reports.append(TimingArchiveReport(
-            archive=arch, status="ok",
-            tim_artifact=res.tim_artifact.artifact_id, n_toas=res.n_toas,
-        ))
-        if res.n_toas == 0:
+        if report.n_toas == 0:
             warnings.append(WarningInfo(
                 code="W_TIMING_NO_TOAS",
                 message=f"pat produced 0 TOAs for {arch}; excluded from the merged tim",
                 severity="warning",
             ))
-        else:
-            tim_ids.append(res.tim_artifact.artifact_id)
+        elif tim_id is not None:
+            tim_ids.append(tim_id)
 
     if not tim_ids:
         warnings.append(WarningInfo(

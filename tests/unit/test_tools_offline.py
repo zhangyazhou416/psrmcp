@@ -1455,6 +1455,36 @@ async def test_job_get_reports_job_commands(ctx, registry, tmp_path, monkeypatch
     assert "**复现命令**" in text and "/fake/psrsmooth" in text
 
 
+async def test_job_get_wait_s_blocks_until_done(ctx, registry, tmp_path, monkeypatch):
+    """job_get(wait_s=...) waits for a running job instead of making the
+    client poll in a loop."""
+    _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    class _SlowRunner(_ScriptedRunner):
+        async def run(self, argv, **kwargs):
+            await asyncio.sleep(0.15)
+            return await super().run(argv, **kwargs)
+
+    def _smooth_produce(name, cwd):
+        if name == "psrsmooth" and cwd:
+            (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+    ctx.runner = _SlowRunner({"psrsmooth": (0, "", "")}, produce=_smooth_produce)
+    out = await registry.dispatch("profile_smooth", {"archive": "obs.ar",
+                                                      "execution_mode": "async"})
+    job_id = out.structured_content["job"]["job_id"]
+
+    waited = await registry.dispatch("job_get", {"job_id": job_id, "wait_s": 2.0})
+    assert waited.is_error is False
+    assert waited.structured_content["job"]["status"] == "completed"
+    assert waited.structured_content["job"]["result"] is not None
+
+    # out-of-range wait_s is rejected by the schema contract
+    bad = await registry.dispatch("job_get", {"job_id": job_id, "wait_s": 601})
+    assert bad.is_error is True
+
+
 async def test_steps_diagram_describes_each_step(ctx, registry, tmp_path, monkeypatch):
     """处理流程 is a step-by-step chart: ordinal, tool, what it did (summary)
     and the key parameters — cumulative across the session."""
@@ -2451,3 +2481,50 @@ def test_resolve_language_precedence(monkeypatch):
     assert flow.resolve_language("auto") == "zh"
     monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     assert flow.resolve_language("auto") == "en"
+
+
+# ------------------------------------------------- backend probe speedups
+
+async def test_probe_all_runs_concurrently(tmp_cfg):
+    """pulsar_environment probes every backend in parallel: all probes must be
+    in flight before any of them completes."""
+    import asyncio
+
+    from psrmcp.adapters.base import ALL_SPECS, BackendManager
+    from tests.conftest import FakeRunner
+
+    bm = BackendManager(tmp_cfg, FakeRunner())
+    started: list[str] = []
+    release = asyncio.Event()
+
+    async def fake_probe(spec):
+        started.append(spec.name)
+        if len(started) == len(ALL_SPECS):
+            release.set()
+        try:
+            await asyncio.wait_for(release.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            raise AssertionError("probe_all awaited probes sequentially") from None
+        return BackendInfo(available=True, version="x", capabilities=list(spec.capabilities))
+
+    bm._probe = fake_probe  # type: ignore[method-assign]
+    infos = await bm.probe_all()
+    assert set(started) == set(ALL_SPECS)
+    assert set(infos) == set(ALL_SPECS) and all(i.available for i in infos.values())
+
+
+async def test_python_backend_probe_uses_metadata_fast_path(tmp_cfg):
+    """PINT is detected via importlib.metadata (pint-pulsar) so the ~1.8 s
+    `import pint` is only paid as a fallback."""
+    from psrmcp.adapters.base import BackendManager
+    from tests.conftest import FakeRunner
+
+    runner = FakeRunner({"python3": (0, "1.1.8\n", "")})
+    bm = BackendManager(tmp_cfg, runner, python_exe="python3")
+    info = await bm.get("pint")
+    assert info.available is True and info.version == "1.1.8"
+    assert len(runner.calls) == 1
+    code = runner.calls[0][2]
+    assert "importlib.metadata" in code and "pint-pulsar" in code
+    # a real import remains as the fallback path
+    assert "import_module" in code

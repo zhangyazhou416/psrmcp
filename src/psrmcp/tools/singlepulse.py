@@ -75,7 +75,7 @@ async def _analyze(ctx: AppContext, inp: SinglePulseAnalyzeInput, progress) -> S
 
     # psrspa writes <prefix>_<type>.dat into the process cwd; run on a copy
     # inside the job tmp so nothing leaks into shared directories
-    job_tmp = ctx.ws.new_job_tmp(f"spa_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"spa_{time.time_ns()}")
     local_src = job_tmp / "spa_src.ar"
     shutil.copy2(resolved.resolved, local_src)
     prefix = "spa"

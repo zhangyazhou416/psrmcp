@@ -106,7 +106,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 |---|---|
 | `artifact_list` | list workspace artifacts (filterable by kind) |
 | `artifact_delete` | delete an artifact (moves to a 7-day trash area; parent artifacts with derived children are protected) |
-| `job_get` | query the status/result of an async job |
+| `job_get` | query the status/result of an async job (`wait_s` blocks until done) |
 | `job_cancel` | cancel a running job (at the process-group level) |
 
 ⏱ = long-running job: automatically switches to async above a threshold (returns a `job_id` to poll), supports cancellation, state persisted in SQLite; after a server restart, working becomes interrupted.

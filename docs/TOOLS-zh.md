@@ -4636,7 +4636,7 @@ MCP `tools/call` 返回：
 
 ### 5.35 `job_get`
 
-**用途**：查询异步任务状态和结果。仅在客户端不支持 MCP Tasks 扩展时作为兜底使用。
+**用途**：查询异步任务状态和结果。仅在客户端不支持 MCP Tasks 扩展时作为兜底使用。可传 `wait_s`（0-600 秒）阻塞等待任务完成或超时，避免快速轮询。
 
 **后端**：JobManager  
 **长任务**：否  
@@ -4654,6 +4654,12 @@ MCP `tools/call` 返回：
     "job_id": {
       "type": "string",
       "pattern": "^job_[A-Za-z0-9_-]{8,64}$"
+    },
+    "wait_s": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 600.0,
+      "default": 0.0
     }
   },
   "additionalProperties": false

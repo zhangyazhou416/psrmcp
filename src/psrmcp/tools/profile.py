@@ -3,6 +3,7 @@ profile_stability / profile_pca (TOOLS.md 5.17-5.22)."""
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import time
 
@@ -104,7 +105,7 @@ async def _standardize(ctx: AppContext, inp: ProfileStandardizeInput, progress) 
             severity="warning",
         ))
 
-    job_tmp = ctx.ws.new_job_tmp(f"pam_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"pam_{time.time_ns()}")
     # pam writes <input name>.<ext> into the process cwd; copy the input into
     # the job tmp first to isolate it
     import shutil
@@ -204,24 +205,33 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
     psr_info = await ctx.backends.require("psrchive")
     resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
     warnings: list[WarningInfo] = []
+    from .dedispersion import _vap_meta
+
+    # Plot rendering is independent of the numeric measurements: start it now
+    # and await it at the end (headless psrplot takes ~0.5 s).
+    plot_task = None
+    if inp.generate_plot:
+        plot_task = asyncio.create_task(
+            _plot_profile(ctx, resolved.resolved, inp.plot_type, psr_info.version, warnings))
 
     # archive metadata used for dm + width unit conversion + npol
+    needs_meta = any(m in inp.metrics for m in ("dm", "width", "polarization", "flux"))
     meta: dict = {}
-    if any(m in inp.metrics for m in ("dm", "width", "polarization", "flux")):
-        from .dedispersion import _vap_meta
-
-        meta = await _vap_meta(ctx, resolved.resolved)
-
-    npol = int(meta.get("npol") or 0) if meta else 0
+    npol = 0
     want_pol = "polarization" in inp.metrics
-    if want_pol and npol != 4:
-        warnings.append(WarningInfo(
-            code="W_POLARIZATION_UNAVAILABLE",
-            message=f"polarization metrics need 4 Stokes parameters (npol=4); "
-                    f"this archive has npol={npol or 'unknown'}",
-            severity="warning",
-        ))
-        want_pol = False
+    if want_pol:
+        # npol decides whether the Stokes-sum expressions can run, so metadata
+        # must be read first when polarization was requested.
+        meta = await _vap_meta(ctx, resolved.resolved) if needs_meta else {}
+        npol = int(meta.get("npol") or 0) if meta else 0
+        if npol != 4:
+            warnings.append(WarningInfo(
+                code="W_POLARIZATION_UNAVAILABLE",
+                message=f"polarization metrics need 4 Stokes parameters (npol=4); "
+                        f"this archive has npol={npol or 'unknown'}",
+                severity="warning",
+            ))
+            want_pol = False
 
     expressions: list[str] = []
     if "snr" in inp.metrics:
@@ -234,16 +244,35 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         expressions.extend(["sumI", "sumP", "sumL", "sumV"])
 
     stats_binary = _psrchive_tool(ctx, "psrstat")
-    parsed: dict = {}
-    if expressions:
+
+    async def run_psrstat() -> dict:
+        if not expressions:
+            return {}
         progress("measuring", 0.4)
         try:
             run = await ctx.runner.run(
                 psa.psrstat_cmd(stats_binary, str(resolved.resolved), expressions), timeout_s=120.0
             )
-            parsed = psa.parse_psrstat(run.stdout_text)
+            return psa.parse_psrstat(run.stdout_text)
         except PsrmcpError as exc:
             warnings.append(WarningInfo(code="W_MEASURE_FAILED", message=str(exc.message), severity="warning"))
+            return {}
+
+    if want_pol:
+        parsed = await run_psrstat()
+    else:
+        # vap metadata and psrstat expressions are independent reads: run
+        # them together (skip vap when only S/N was requested).
+        coros = []
+        if needs_meta:
+            coros.append(_vap_meta(ctx, resolved.resolved))
+        coros.append(run_psrstat())
+        results = await asyncio.gather(*coros)
+        if needs_meta:
+            meta = results[0]
+            parsed = results[1]
+        else:
+            parsed = results[0]
 
     snr = _optf(parsed.get("snr")) if "snr" in inp.metrics else None
 
@@ -309,8 +338,8 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         ))
 
     plot_artifact = None
-    if inp.generate_plot:
-        plot_artifact = await _plot_profile(ctx, resolved.resolved, inp.plot_type, psr_info.version, warnings)
+    if plot_task is not None:
+        plot_artifact = await plot_task
 
     prov = make_provenance(
         tool="profile_measure",

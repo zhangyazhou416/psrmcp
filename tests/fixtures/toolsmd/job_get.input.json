@@ -9,6 +9,12 @@
     "job_id": {
       "type": "string",
       "pattern": "^job_[A-Za-z0-9_-]{8,64}$"
+    },
+    "wait_s": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 600.0,
+      "default": 0.0
     }
   },
   "additionalProperties": false

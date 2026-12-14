@@ -131,7 +131,7 @@ async def _run(ctx: AppContext, inp: DedisperseInput, progress) -> DedisperseRes
         ))
 
     out_ext = "fits" if inp.output_format == "psrfits" else "ar"
-    job_tmp = ctx.ws.new_job_tmp(f"dspsr_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"dspsr_{time.time_ns()}")
     argv = dsa.dedisperse_cmd(
         binary,
         str(source.resolved),

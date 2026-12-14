@@ -45,7 +45,9 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="job_get",
-        description="Query the status and result of a background job. Read-only.",
+        description="Query the status and result of a background job. Set wait_s to "
+                    "block until the job finishes (or the timeout expires) instead of "
+                    "polling in a loop. Read-only.",
         input_model=JobGetInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_job_get,
@@ -92,7 +94,11 @@ async def _artifact_delete(ctx: AppContext, inp: ArtifactDeleteInput, progress):
 
 
 async def _job_get(ctx: AppContext, inp: JobGetInput, progress):  # noqa: ANN001
-    return JobGetResult(job=ctx.jobs.get(inp.job_id))
+    if inp.wait_s and inp.wait_s > 0:
+        ref = await ctx.jobs.wait(inp.job_id, timeout=inp.wait_s)
+    else:
+        ref = ctx.jobs.get(inp.job_id)
+    return JobGetResult(job=ref)
 
 
 async def _job_cancel(ctx: AppContext, inp: JobCancelInput, progress):  # noqa: ANN001

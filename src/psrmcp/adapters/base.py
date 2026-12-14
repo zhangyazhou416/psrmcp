@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shutil
@@ -106,9 +107,15 @@ class BackendManager:
     async def probe_all(self, *, refresh: bool = False) -> dict[str, BackendInfo]:
         if refresh:
             self._cache.clear()
-        for name, spec in ALL_SPECS.items():
-            if name not in self._cache:
-                self._cache[name] = await self._probe(spec)
+        missing = [name for name in ALL_SPECS if name not in self._cache]
+        if missing:
+            # Probe concurrently: the slowest probe (PINT) no longer pays for
+            # every other backend's startup time.
+            results = await asyncio.gather(
+                *(self._probe(ALL_SPECS[name]) for name in missing)
+            )
+            for name, info in zip(missing, results):
+                self._cache[name] = info
         return dict(self._cache)
 
     async def get(self, name: str, *, refresh: bool = False) -> BackendInfo:
@@ -164,14 +171,27 @@ class BackendManager:
     async def _probe_python(self, spec: BackendSpec) -> BackendInfo:
         if spec.name == "pint" and not self._cfg.backends.pint_enabled:
             return BackendInfo(available=False, reason="pint_enabled=false in config")
+        # Check distribution metadata first: importing PINT pulls in astropy
+        # and friends (~1.8 s), while metadata lookup takes ~0.3 s. Fall back
+        # to a real import (and its error message) when metadata is absent.
+        dist_names = {
+            "pint": ("pint-pulsar", "pint"),
+        }.get(spec.name, (spec.name,))
+        probe_code = (
+            "import importlib.metadata as m\n"
+            f"names = {dist_names!r}\n"
+            "for n in names:\n"
+            "    try:\n"
+            "        print(m.version(n)); raise SystemExit(0)\n"
+            "    except m.PackageNotFoundError:\n"
+            "        pass\n"
+            "import importlib\n"
+            f"mod = importlib.import_module({spec.name!r})\n"
+            "print(getattr(mod, '__version__', '?'))\n"
+        )
         try:
             result = await self._runner.run(
-                [
-                    self._python_exe,
-                    "-c",
-                    "import importlib;m=importlib.import_module('%s');print(getattr(m,'__version__','?'))"
-                    % ("pint" if spec.name == "pint" else spec.name),
-                ],
+                [self._python_exe, "-c", probe_code],
                 timeout_s=60.0,
             )
         except PsrmcpError as exc:

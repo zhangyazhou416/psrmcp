@@ -29,7 +29,7 @@ _DOCS: dict[str, str] = {
         "2. `dedisperse` dedisperses (DM required: from the archive header, an ephemeris, or dm_override).\n"
         "3. `rfi_scan` assesses bad channels; `rfi_zap` flags them.\n"
         "4. `profile_standardize` produces the standardized profile; `profile_measure` measures S/N and width.\n"
-        "5. Reference all products by artifact ID; for long tasks use execution_mode=auto and poll with job_get.\n\n"
+        "5. Reference all products by artifact ID; for long tasks use execution_mode=auto; if a job_id is returned, call job_get with wait_s (e.g. 30) instead of rapid polling.\n\n"
         "Safety constraint: inputs may only be workspace whitelisted paths or artifact IDs; do not pass absolute paths to files outside read_roots."
     ),
     "timing": (

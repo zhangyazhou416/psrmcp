@@ -4636,7 +4636,7 @@ Semantic validation:
 
 ### 5.35 `job_get`
 
-**Purpose**: Queries the status and result of an asynchronous job. Fallback used only when the client does not support the MCP Tasks extension.
+**Purpose**: Queries the status and result of an asynchronous job. Fallback used only when the client does not support the MCP Tasks extension. Set `wait_s` (0-600 s) to block until the job finishes or the timeout expires instead of polling rapidly.
 
 **Backend**: JobManager  
 **Long-running**: no  
@@ -4654,6 +4654,12 @@ Semantic validation:
     "job_id": {
       "type": "string",
       "pattern": "^job_[A-Za-z0-9_-]{8,64}$"
+    },
+    "wait_s": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 600.0,
+      "default": 0.0
     }
   },
   "additionalProperties": false

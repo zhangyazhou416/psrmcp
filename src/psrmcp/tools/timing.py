@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -178,7 +179,7 @@ async def _toa(ctx: AppContext, inp: ToaExtractInput, progress) -> ToaExtractRes
     argv = pat_cmd(binary, str(resolved.resolved), str(std.resolved), algorithm=inp.algorithm,
                    attributes=["snr"] if inp.include_snr else None)
     progress("extracting", 0.2)
-    job_tmp = ctx.ws.new_job_tmp(f"pat_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"pat_{time.time_ns()}")
     run = await ctx.runner.run(
         argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook()
     )
@@ -362,7 +363,7 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
     t0 = time.monotonic()
     par_p, tim_p, parent_ids = _resolve_par_tim(ctx, inp.par, inp.tim, inp.root)
     warnings: list[WarningInfo] = []
-    job_tmp = ctx.ws.new_job_tmp(f"fit_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"fit_{time.time_ns()}")
 
     progress("fitting", 0.3)
     if inp.backend == "tempo2":
@@ -464,7 +465,7 @@ async def _diagnose(ctx: AppContext, inp: TimingDiagnoseInput, progress) -> Timi
     warnings: list[WarningInfo] = []
 
     progress("diagnosing", 0.3)
-    job_tmp = ctx.ws.new_job_tmp(f"diag_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"diag_{time.time_ns()}")
     request = {
         "op": "diagnose",
         "par": str(par_p),
@@ -632,8 +633,11 @@ async def _compare(ctx: AppContext, inp: CompareTimingModelsInput, progress) -> 
             warnings=res.warnings,
         )
 
-    pint = await run_backend("pint")
-    tempo2 = await run_backend("tempo2")
+    # Fits are independent subprocesses (PINT worker / tempo2): run both
+    # concurrently so the faster backend doesn't wait for the slower one.
+    pint, tempo2 = await asyncio.gather(
+        run_backend("pint"), run_backend("tempo2"),
+    )
     succeeded = pint is not None and tempo2 is not None
 
     diffs: list[ParameterDifference] = []

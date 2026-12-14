@@ -1193,6 +1193,10 @@ class SessionSummaryInput(BaseModel):
 class JobGetInput(BaseModel):
     model_config = FORBID
     job_id: str = Field(pattern=r"^job_[A-Za-z0-9_-]{8,64}$")
+    wait_s: float = Field(
+        default=0.0, ge=0.0, le=600.0,
+        description="Block up to this many seconds for a queued/working job to finish "
+                    "before returning; 0 returns the current state immediately")
 
 
 class JobCancelInput(BaseModel):

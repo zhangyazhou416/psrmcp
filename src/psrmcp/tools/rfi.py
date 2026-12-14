@@ -191,7 +191,7 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
     meta = psa.parse_vap(vap.stdout_text)
     nchan_total = int(meta.get("nchan") or 0)
 
-    job_tmp = ctx.ws.new_job_tmp(f"paz_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"paz_{time.time_ns()}")
     # paz writes <input name>.paz next to the input file (not the process
     # cwd) — copy the input into the job tmp first
     import shutil
@@ -238,7 +238,7 @@ def _plot_mask(ctx: AppContext, bad: list[int], nchan: int, name: str, warnings:
     try:
         from ..plotting.profile_plots import plot_channel_mask
 
-        png = ctx.ws.new_job_tmp(f"rfiplot_{int(time.time() * 1000)}") / "mask.png"
+        png = ctx.ws.new_job_tmp(f"rfiplot_{time.time_ns()}") / "mask.png"
         plot_channel_mask(bad, nchan, png, title=f"RFI mask: {name}")
         from ..execution.workspace import utcnow as _now
 

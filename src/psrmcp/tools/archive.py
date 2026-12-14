@@ -182,7 +182,7 @@ async def _convert(ctx: AppContext, inp: ArchiveConvertInput, progress) -> Archi
     binary = _tool(ctx, "psrconv")
     resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
 
-    job_tmp = ctx.ws.new_job_tmp(f"conv_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"conv_{time.time_ns()}")
     ext = _CONV_EXT[inp.output_format]
     # psrconv has no output-directory flag; artifacts land next to the input
     # file — copy the input into the job tmp first
@@ -242,7 +242,7 @@ async def _merge(ctx: AppContext, inp: ArchiveMergeInput, progress) -> ArchiveMe
             )
 
     progress("merging", 0.1)
-    job_tmp = ctx.ws.new_job_tmp(f"merge_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"merge_{time.time_ns()}")
     out_path = Path(str(job_tmp / (inp.output_name or "merged")) + ".ar")
     # In practice psradd only has -o/-O output flags and no weighting flag:
     # the sum uses psrchive's natural (SNR-derived) weights, and the
@@ -345,7 +345,7 @@ async def _transform(ctx: AppContext, inp: ArchiveTransformInput, progress) -> A
     time_factor = _factor(inp.tscrunch_to, orig.get("nsubint"), "tscrunch_to")
     bin_factor = _factor(inp.binscrunch_to, orig.get("nbin"), "binscrunch_to")
 
-    job_tmp = ctx.ws.new_job_tmp(f"tr_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"tr_{time.time_ns()}")
     local_src = job_tmp / "transform_src.ar"
     shutil.copy2(resolved.resolved, local_src)
     argv = psa.pam_scrunch_cmd(
@@ -420,7 +420,7 @@ async def _edit(ctx: AppContext, inp: ArchiveEditInput, progress) -> ArchiveEdit
 
     artifact = None
     if inp.set:
-        job_tmp = ctx.ws.new_job_tmp(f"edit_{int(time.time() * 1000)}")
+        job_tmp = ctx.ws.new_job_tmp(f"edit_{time.time_ns()}")
         local_src = job_tmp / "edit_src.ar"
         shutil.copy2(resolved.resolved, local_src)
         argv_s = psa.psredit_set_cmd(binary, str(local_src), inp.set)

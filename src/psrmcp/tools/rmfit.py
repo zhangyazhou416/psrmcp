@@ -55,7 +55,7 @@ async def _rm_fit(ctx: AppContext, inp: RotationMeasureFitInput, progress) -> Ro
 
     # rmfit writes rmfit.out / <source>.data / the -x unload next to the
     # input file; run on a copy inside the job tmp to keep them contained
-    job_tmp = ctx.ws.new_job_tmp(f"rmfit_{int(time.time() * 1000)}")
+    job_tmp = ctx.ws.new_job_tmp(f"rmfit_{time.time_ns()}")
     local_src = job_tmp / "rm_src.ar"
     shutil.copy2(resolved.resolved, local_src)
 

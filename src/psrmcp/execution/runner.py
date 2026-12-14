@@ -154,6 +154,11 @@ class ProcessRunner:
         if env:
             child_env.update(env)
 
+        # preexec_fn forces fork+exec (no posix_spawn fast path) and is not
+        # thread-safe; only install it when an rlimit actually needs applying.
+        extra: dict[str, object] = {}
+        if self._max_output_bytes is not None:
+            extra["preexec_fn"] = self._child_setup  # noqa: PLW1509
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(cwd) if cwd else None,
@@ -162,7 +167,7 @@ class ProcessRunner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,  # own process group, so killpg cannot hit us
-            preexec_fn=self._child_setup,  # noqa: PLW1509 - rlimits must be set pre-exec
+            **extra,
         )
         if cancel is not None:
             cancel.process_group_pid = proc.pid

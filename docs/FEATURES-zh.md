@@ -106,7 +106,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 |---|---|
 | `artifact_list` | 列出 workspace 产物(支持按 kind 过滤) |
 | `artifact_delete` | 删除产物(移入保留 7 天的回收站;仍有后代引用的父产物受保护) |
-| `job_get` | 查询异步任务状态/结果 |
+| `job_get` | 查询异步任务状态/结果（`wait_s` 可阻塞等待完成） |
 | `job_cancel` | 取消运行中的任务(进程组级) |
 
 ⏱ = 长任务:超过阈值自动转异步(返回 `job_id` 轮询),支持取消,状态 SQLite 持久化,服务器重启后 working → interrupted。
