@@ -49,7 +49,17 @@ def _tempo2_runtime(ctx: AppContext) -> str:
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="dedisperse",
-        description="Dedisperse and fold raw data or an archive with dspsr, producing a new archive artifact. Long task; supports async and cancellation.",
+        description="Dedisperse and fold raw data or an archive with dspsr, producing a new archive artifact. "
+                    "For a plain fold request call this tool once: nchan=1024 emits -F 1024:D, nbin sets -b, "
+                    "cuda='0' runs on GPU (-cuda 0, much faster when CUDA is available), threads sets -t; "
+                    "ephemeris is a .par path/artifact or pulsar name (auto-exported) unless dm_override is given. "
+                    "The full dspsr option set is exposed: input handling (seek/total_seconds/fits_scale_offset/...), "
+                    "memory and processing (ram_limit/minram_mb/cpu_cores/fft_library/...), dispersion removal "
+                    "(filterbank_when/inverse_filterbank/taper/fft_length/rotation_measure/...), source and clock "
+                    "overrides, spectral-kurtosis RFI (sk_zap/...), cyclic spectroscopy, detection (npol/ndim/"
+                    "fourth_moment), folding (folding_period_s/reference_phase/predictor/...), time division "
+                    "(single_archive/integration_length_s/turns/single_pulse/...), and output archive options "
+                    "(archive_class/filename_convention/psrsh_jobs/...). Long task; supports async and cancellation.",
         input_model=DedisperseInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,
@@ -130,11 +140,16 @@ async def _run(ctx: AppContext, inp: DedisperseInput, progress) -> DedisperseRes
         dm=dm,
         nbin=inp.nbin,
         nchan=inp.nchan,
-        nsubint=inp.nsubint,
         out_prefix=str(job_tmp / "dedispersed"),
         out_ext=out_ext,
         threads=min(inp.threads, ctx.cfg.limits.max_threads) if inp.threads else None,
         ephemeris=str(par_path) if par_path is not None else None,
+        cuda=inp.cuda,
+        chan_dedisperse=(inp.mode == "coherent"
+                         and source.resolved.suffix.lower() != ".fil"),
+        filterbank_when=inp.filterbank_when,
+        filterbank_freq_res=inp.filterbank_freq_res,
+        extra_args=dsa.option_args(inp.model_dump(mode="json")),
     )
     progress("dedispersing", 0.2)
     run = await ctx.runner.run(
@@ -176,17 +191,25 @@ async def _run(ctx: AppContext, inp: DedisperseInput, progress) -> DedisperseRes
         duration_s=time.monotonic() - t0,
         command=argv,
     )
-    ref = ctx.store.commit(
-        src_path=produced[0],
-        filename=produced[0].name,
-        kind=ArtifactKind.ARCHIVE,
-        format_name="PSRFITS" if out_ext == "fits" else "PSRARCHIVE",
-        provenance=prov,
-        parents=[p for p in (source.artifact_id, par_artifact_id) if p],
-    )
+    parents = [p for p in (source.artifact_id, par_artifact_id) if p]
+    artifacts = []
+    for i, path in enumerate(produced):
+        if i == 0 and inp.output_name:
+            filename = f"{inp.output_name}.{out_ext}"
+        else:
+            filename = path.name
+        artifacts.append(ctx.store.commit(
+            src_path=path,
+            filename=filename,
+            kind=ArtifactKind.ARCHIVE,
+            format_name="PSRFITS" if out_ext == "fits" else "PSRARCHIVE",
+            provenance=prov,
+            parents=parents,
+        ))
     progress("complete", 1.0)
     return DedisperseResult(
-        artifact=ref,
+        artifact=artifacts[0],
+        artifacts=artifacts,
         dm_used=dm,
         dimensions=dims,
         duration_s=time.monotonic() - t0,

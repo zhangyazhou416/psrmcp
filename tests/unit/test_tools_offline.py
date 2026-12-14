@@ -124,7 +124,8 @@ async def test_long_task_async_accepted_then_job_fails_gracefully(ctx, registry,
     (data / "std.ar").write_bytes(b"fake")
 
     out = await registry.dispatch(
-        "toa_extract", {"archive": "obs.ar", "standard_profile": "std.ar"}
+        "toa_extract", {"archive": "obs.ar", "standard_profile": "std.ar",
+                        "execution_mode": "async"}
     )
     assert out.is_error is False
     acc = out.structured_content
@@ -146,6 +147,58 @@ async def test_long_task_async_accepted_then_job_fails_gracefully(ctx, registry,
 
     cancel_after = await registry.dispatch("job_cancel", {"job_id": job_id})
     assert cancel_after.is_error is True  # already finished -> E_JOB_NOT_RUNNING
+
+
+async def test_auto_mode_returns_fast_result_directly(ctx, registry, tmp_path, monkeypatch):
+    """TOOLS.md 1.4: auto waits up to long_job_threshold_s — a job that
+    finishes quickly comes back as a normal result, no job_id/polling."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _smooth_produce(name, cwd):
+        if name == "psrsmooth" and cwd:
+            (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+    ctx.runner = _ScriptedRunner({"psrsmooth": (0, "", "")}, produce=_smooth_produce)
+    out = await registry.dispatch("profile_smooth", {"archive": "obs.ar"})  # auto
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["result_type"] == "completed"
+    assert body["smoothed_archive"]["artifact_id"].startswith("art_")
+
+
+async def test_auto_mode_slow_job_falls_back_to_accepted(ctx, registry, tmp_path, monkeypatch):
+    """A job still running after long_job_threshold_s returns accepted + job_id
+    while it keeps running in the background."""
+    import asyncio as _asyncio
+
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.cfg.server.long_job_threshold_s = 0.01
+
+    class _SlowRunner(_ScriptedRunner):
+        async def run(self, argv, **kw):
+            await _asyncio.sleep(0.15)
+
+            def _later(name, cwd):
+                if name == "psrsmooth" and cwd:
+                    (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+            self._produce = _later
+            return await super().run(argv, **kw)
+
+    ctx.runner = _SlowRunner({"psrsmooth": (0, "", "")})
+    out = await registry.dispatch("profile_smooth", {"archive": "obs.ar"})
+    assert out.is_error is False
+    body = out.structured_content
+    assert body["result_type"] == "accepted"
+    job_id = body["job"]["job_id"]
+
+    for _ in range(100):
+        await _asyncio.sleep(0.02)
+        if ctx.jobs.get(job_id).status.value == "completed":
+            break
+    assert ctx.jobs.get(job_id).status.value == "completed"
 
 
 async def test_sync_mode_forces_inline_execution(ctx, registry, tmp_path):
@@ -1377,7 +1430,8 @@ async def test_job_get_reports_job_commands(ctx, registry, tmp_path, monkeypatch
             (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
 
     ctx.runner = _ScriptedRunner({"psrsmooth": (0, "", "")}, produce=_smooth_produce)
-    out = await registry.dispatch("profile_smooth", {"archive": "obs.ar"})  # auto -> async
+    out = await registry.dispatch("profile_smooth", {"archive": "obs.ar",
+                                                      "execution_mode": "async"})
     assert out.is_error is False
     job_id = out.structured_content["job"]["job_id"]
     for _ in range(50):  # let the job task run to completion
@@ -1422,3 +1476,33 @@ async def test_steps_diagram_marks_failed_step(ctx, registry):
     text = out.content[0].text
     assert "**处理流程**" in text
     assert "② ❌ artifact_list" in text
+
+
+async def test_dedisperse_emits_full_option_set(ctx, registry, tmp_path, monkeypatch):
+    """New dspsr options thread through the handler into the real argv."""
+    data = _archive_env(ctx, tmp_path)
+    ctx.backends.resolve = lambda binary: "/fake/dspsr"
+
+    def produce(name, cwd):
+        if name == "dspsr" and cwd:
+            (Path(cwd) / "dedispersed.fits").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({"dspsr": (0, "", "")}, produce=produce)
+    ctx.runner = runner
+    out = await registry.dispatch("dedisperse", {
+        "input": "obs.ar", "dm_override": 2.645, "nchan": 1024,
+        "filterbank_when": "before", "nbin": 512, "cuda": "0",
+        "sk_zap": True, "nsubint": 4, "integration_length_s": 30,
+        "single_pulse": True, "verbosity": "quiet",
+        "set_attributes": ["name=test"], "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    argv = runner.calls[0]
+    assert argv[argv.index("-F") + 1] == "1024:B"
+    assert "-skz" in argv and "-s" in argv
+    assert argv[argv.index("-nsub") + 1] == "4"
+    assert argv[argv.index("-L") + 1] == "30"
+    assert argv[argv.index("-cuda") + 1] == "0"
+    assert "-q" in argv
+    assert argv.count("-set") == 1 and "name=test" in argv
+    # -L is now the seconds flag, never the old (wrong) nsubint pass-through
+    assert argv[argv.index("-L") + 1] == "30"

@@ -414,7 +414,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-long_job_threshold_s = 20
+long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2
 

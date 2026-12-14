@@ -10,7 +10,7 @@ from psrmcp.errors import ErrorCode, PsrmcpError
 
 def test_defaults(tmp_path):
     cfg = load_config(None)
-    assert cfg.server.long_job_threshold_s == 20
+    assert cfg.server.long_job_threshold_s == 30
     assert cfg.server.max_concurrent_jobs == 2
     assert cfg.limits.max_threads >= 1
     assert cfg.data.allow_absolute_paths is False

@@ -95,7 +95,12 @@ def create_server(cfg: Config):
             "ALWAYS relay ALL these blocks verbatim in your final answer — the "
             "reproduction commands are the most important part. After chaining several "
             "tools, also read the pulsar://calls "
-            "resource and include the session-wide diagram."
+            "resource and include the session-wide diagram. "
+            "Be efficient: use the fewest tool calls that satisfy the request. For a "
+            "plain fold request (e.g. 'fold X with 1024 channels') call dedisperse once "
+            "with input, nchan=1024, ephemeris (par path/artifact or pulsar name) and "
+            "cuda='0' when the user expects GPU; do not run exploratory chains or "
+            "pipeline_reduce unless a full reduction is actually requested."
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
@@ -128,7 +133,7 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        long_job_threshold_s = 20
+        long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2
 

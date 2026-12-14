@@ -26,6 +26,11 @@
       "exclusiveMinimum": 0,
       "description": "Direct DM override for folding (alternative to pulsar_name/ephemeris)"
     },
+    "cuda": {
+      "type": "string",
+      "pattern": "^\\d+(,\\d+)*$",
+      "description": "CUDA device list passed to the fold step (-cuda, e.g. \"0\")"
+    },
     "fold": {
       "type": "boolean",
       "default": true,

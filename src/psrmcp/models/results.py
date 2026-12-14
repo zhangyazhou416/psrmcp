@@ -285,7 +285,11 @@ class ArchiveEditResult(ToolResult):
 
 
 class DedisperseResult(ToolResult):
+    """dspsr folding result. `artifact` is the primary output archive;
+    `artifacts` lists every archive the run produced (time-division options
+    such as single_pulse, --turns, -L or --nsub write one file per group)."""
     artifact: ArtifactRef
+    artifacts: list[ArtifactRef] = Field(default_factory=list)
     dm_used: float = Field(ge=0)
     dimensions: Dimensions
     duration_s: float = Field(ge=0)
@@ -297,6 +301,11 @@ class DedisperseResult(ToolResult):
         lines = [f"Dedispersion complete: `{self.artifact.artifact_id}`, DM = {self.dm_used:.4f} pc cm^-3",
                  f"- Dimensions: nsub={d.nsubint} nchan={d.nchan} npol={d.npol} nbin={d.nbin}",
                  f"- Took {self.duration_s:.1f}s"]
+        extra = [a for a in self.artifacts if a.artifact_id != self.artifact.artifact_id]
+        if extra:
+            lines.append(f"- Output files: {len(self.artifacts)} (also: "
+                         + ", ".join(a.artifact_id for a in extra[:8])
+                         + (" ..." if len(extra) > 8 else "") + ")")
         for w in self.warnings:
             lines.append(f"- ⚠ {w.message}")
         return "\n".join(lines)

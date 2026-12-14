@@ -20,7 +20,7 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     workspace: Path = Path("~/.psrmcp/workspace")
-    long_job_threshold_s: float = 20.0
+    long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
 

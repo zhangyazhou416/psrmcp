@@ -79,10 +79,12 @@ class ToolRegistry:
                 raise _validation_error(spec.name, exc) from exc
 
             mode = getattr(tool_input, "execution_mode", None)
-            # Long-capable tools go async unless execution_mode=sync is forced
-            # (TOOLS.md 1.4: auto prefers async for declared long tasks).
+            # Long-capable tools: sync runs inline; async returns a job
+            # immediately; auto (TOOLS.md 1.4) runs as a job but waits up to
+            # long_job_threshold_s — fast runs come back as normal results,
+            # slow ones fall back to a job_id.
             if spec.long_task and str(mode) != "sync":
-                out = await self._submit_job(spec, tool_input)
+                out = await self._submit_job(spec, tool_input, mode=str(mode))
                 return self._with_flow(spec.name, arguments, out,
                                        commands=self._commands_since(n0))
 
@@ -162,14 +164,16 @@ class ToolRegistry:
             log.debug("flow diagram failed for %s", name, exc_info=True)
         return out
 
-    async def _submit_job(self, spec: ToolSpec, tool_input: Any) -> CallToolResult:
+    async def _submit_job(self, spec: ToolSpec, tool_input: Any, *,
+                          mode: str = "auto") -> CallToolResult:
         params = json.loads(tool_input.model_dump_json(exclude={"execution_mode"}))
-        holder: dict[str, str] = {}
+        holder: dict[str, Any] = {}
 
         async def run(progress: ProgressFn) -> dict[str, Any]:
             n0 = self._history_len()
             try:
                 result = await spec.handler(self.ctx, tool_input, progress)
+                holder["result"] = result
                 return result.model_dump(mode="json")
             finally:
                 # job_get picks these up once the job has run (TOOLS.md 1.3)
@@ -187,6 +191,26 @@ class ToolRegistry:
                 err.message if err else "job failed",
             )
             return _error_result(exc)
+        if mode == "auto":
+            # TOOLS.md 1.4: auto waits long_job_threshold_s for a quick finish;
+            # only jobs still running after that are handed back as job_id.
+            threshold = float(getattr(self.ctx.cfg.server, "long_job_threshold_s", 0.0) or 0.0)
+            if threshold > 0:
+                ref = await self.ctx.jobs.wait(ref.job_id, timeout=threshold)
+                if ref.status == JobStatus.COMPLETED:
+                    result_obj = holder.get("result")
+                    if result_obj is not None:
+                        return _result_envelope(result_obj)
+                elif ref.status == JobStatus.FAILED and ref.error is not None:
+                    err = ref.error
+                    try:
+                        code = ErrorCode(err.code)
+                    except ValueError:
+                        code = ErrorCode.INTERNAL
+                    return _error_result(PsrmcpError(
+                        code, err.message, hint=err.hint, retryable=err.retryable,
+                        details=err.details, log_artifact_id=err.log_artifact_id,
+                    ))
         return _result_envelope(AsyncAccepted(job=ref))
 
 

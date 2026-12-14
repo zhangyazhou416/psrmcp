@@ -146,6 +146,7 @@ async def _reduce(ctx: AppContext, inp: PipelineReduceInput, progress) -> Pipeli
             input=inp.archive, root=inp.root,
             ephemeris=inp.ephemeris or inp.pulsar_name or "",
             dm_override=inp.dm,
+            cuda=inp.cuda,
         ), progress))
         if failed:
             return _finish(False, None, None, rfi_report, metrics, measure_plot,

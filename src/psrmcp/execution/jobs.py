@@ -172,6 +172,15 @@ class JobManager:
     def has_live_processes(self) -> bool:
         return bool(self._live)
 
+    async def wait(self, job_id: str, timeout: float) -> JobRef:
+        """Wait up to `timeout` seconds for a live job to finish (the job
+        keeps running if the timeout expires). Returns the current JobRef."""
+        if timeout > 0:
+            live = self._live.get(job_id)
+            if live is not None and not live.task.done():
+                await asyncio.wait({live.task}, timeout=timeout)
+        return self.get(job_id)
+
     # -- persistence helpers ----------------------------------------------------
 
     def _update(self, job_id: str, **fields: Any) -> None:

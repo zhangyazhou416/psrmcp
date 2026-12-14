@@ -52,7 +52,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 
 | Tool | Purpose |
 |---|---|
-| `dedisperse` ⏱ | dspsr folding; the DM comes from an ephemeris file or `dm_override`, and the ephemeris can be resolved automatically from an artifact ID or a pulsar name |
+| `dedisperse` ⏱ | dspsr folding with the complete dspsr option set (filterbanks `-F N:D`, GPU `-cuda`, threads, memory limits, spectral-kurtosis RFI, cyclic spectroscopy, detection, folding, time division, output archive options); DM from an ephemeris file or `dm_override`, ephemeris resolved automatically from an artifact ID or pulsar name; multiple output archives are all returned |
 
 **Radio-frequency interference (RFI)**
 

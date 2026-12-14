@@ -207,19 +207,237 @@ class ArchiveEditInput(BaseModel):
 
 
 class DedisperseInput(BaseModel):
+    """Dedisperse/fold with dspsr. The common path is just `input` + `ephemeris`
+    (or `dm_override`) + `nchan`/`nbin`; every dspsr command-line option of the
+    installed build is also exposed (grouped below by dspsr's own option
+    sections, each field documented with its dspsr flag). Mappings verified
+    against the dspsr source (Signal/Pulsar/dspsr.C, LoadToFoldConfig.C,
+    DedispersionPipeConfig.C, SingleThread.C)."""
+
     model_config = FORBID
+
+    # -- core ---------------------------------------------------------------
     input: str
     root: str | None = None
-    ephemeris: str | None = None
-    mode: Literal["coherent", "incoherent"] = "coherent"
-    dm_override: float | None = Field(default=None, gt=0)
+    ephemeris: str | None = Field(
+        default=None,
+        description="An artifact ID, a .par path under a read root, or a pulsar name "
+                    "(auto-exported); required unless dm_override is given (-E)")
+    mode: Literal["coherent", "incoherent"] = Field(
+        default="coherent",
+        description="Advisory: raw voltage data is coherently dedispersed by dspsr; "
+                    "filterbank input is incoherently dedispersed")
+    dm_override: float | None = Field(default=None, gt=0,
+                                      description="Explicit dispersion measure for dspsr (-D)")
     output_format: Literal["psrfits", "psrarchive"] = "psrfits"
-    nsubint: int | None = Field(default=None, ge=1, le=10000)
-    nchan: int | None = Field(default=None, ge=1, le=8192)
-    nbin: int | None = Field(default=None, ge=1, le=1048576)
-    threads: int | None = Field(default=None, ge=1, le=64)
+    nsubint: int | None = Field(
+        default=None, ge=1, le=10000,
+        description="Output archives with N integrations each (-nsub)")
+    nchan: int | None = Field(
+        default=None, ge=1, le=8192,
+        description="Create an N-channel output filterbank (-F N[:D|:B|:M]; "
+                    "nchan=1024 -> -F 1024:D)")
+    nbin: int | None = Field(default=None, ge=1, le=1048576,
+                             description="Number of phase bins in the folded profile (-b)")
+    threads: int | None = Field(default=None, ge=1, le=64,
+                                description="Number of CPU processor threads (-t)")
+    cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$",
+                             description="Comma-separated CUDA device list, e.g. \"0\" or \"0,1\" (-cuda)")
     output_name: str | None = Field(default=None, max_length=128)
     execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    # -- input handling -----------------------------------------------------
+    verbosity: Literal["quiet", "normal", "verbose", "very_verbose"] = Field(
+        default="normal", description="dspsr verbosity: quiet (-q), normal, verbose (-v), very_verbose (-V)")
+    fits_scale_offset: bool = Field(
+        default=False, description="Denormalize PSRFITS using DAT_SCL and DAT_OFFS (-scloffs)")
+    twobit_code: str | None = Field(
+        default=None, description="Unpacker options for 2-bit excision (-2 code)")
+    input_buffering: bool = Field(
+        default=True,
+        description="Use input buffering to compensate operation edge effects; "
+                    "false emits -overlap (disable input buffering)")
+    force_contiguity: bool = Field(
+        default=False, description="Assume that input files are contiguous (-cont)")
+    repeat: bool = Field(
+        default=False, description="Repeatedly read from input until an empty is encountered (-repeat)")
+    seek_mjd: float | None = Field(
+        default=None, description="Seek such that the first output time sample occurs at this MJD (-seek)")
+    seek_seconds: float | None = Field(
+        default=None, description="Start processing at t=seek seconds (-S)")
+    total_seconds: float | None = Field(
+        default=None, gt=0, description="Process only t=total seconds (-T)")
+    set_attributes: list[str] = Field(
+        default=[], max_length=16,
+        description="Set observation attributes; each element is 'key=value' (-set, repeatable)")
+    disable_weights: bool = Field(
+        default=False, description="Disable weights (allow bad data) (-W)")
+
+    # -- memory and processing ---------------------------------------------
+    minram_mb: float | None = Field(
+        default=None, gt=0, description="Minimum RAM usage in MB (-minram)")
+    ram_limit: str | None = Field(
+        default=None, pattern=r"^(\d+(\.\d+)?|minX\d+)$",
+        description="Upper limit on RAM usage: megabytes or a multiple of the minimum block size, "
+                    "e.g. '256' or 'minX2' (-U)")
+    cpu_cores: str | None = Field(
+        default=None, pattern=r"^\d+(,\d+)*$",
+        description="Comma-separated list of CPU cores to which threads are pinned (-cpu)")
+    fft_library: str | None = Field(
+        default=None, description="Choose the FFT library; 'help' lists availability (-Z)")
+    report_time: bool = Field(
+        default=False, description="Report time spent performing each operation (-r)")
+    dump_before: str | None = Field(
+        default=None, description="Dump the time series before the named operation (-dump)")
+    mask_before: str | None = Field(
+        default=None, description="Mask the time series before the named operation (-mask)")
+
+    # -- dispersion removal ------------------------------------------------
+    filterbank_when: Literal["after", "during", "before"] = Field(
+        default="during",
+        description="When coherent dedispersion happens relative to the output filterbank: "
+                    "after -> -F N, during -> -F N:D (default), before -> -F N:B")
+    filterbank_freq_res: int | None = Field(
+        default=None, ge=1,
+        description="Filterbank frequency-resolution reduction factor M: emitted as -F N:M")
+    inverse_filterbank: str | None = Field(
+        default=None,
+        description="Create an inverse filterbank with N output channels; spec as for -F, e.g. '256:D' (-IF)")
+    deripple: bool = Field(
+        default=False, description="Apply deripple correction to the inverse filterbank (-dr)")
+    temporal_taper: Literal["hanning", "welch", "bartlett", "tukey", "top_hat"] | None = Field(
+        default=None, description="Temporal apodization/tapering window (-t-taper)")
+    spectral_taper: Literal["hanning", "welch", "bartlett", "tukey", "top_hat"] | None = Field(
+        default=None, description="Spectral apodization/tapering window (-f-taper)")
+    interchan_dedispersion: bool = Field(
+        default=False, description="Remove inter-channel dispersion delays (-K)")
+    fft_length: str | None = Field(
+        default=None, pattern=r"^(\d+|min|minX\d+|\d+:\d+)$",
+        description="Override optimal transform length: nfft, 'min', 'minX<k>', or nfft:nsmear (-x)")
+    dynamic_response: str | None = Field(
+        default=None, description="Load dynamic response from a PSRFITS file (-dyn_resp)")
+    zap_rfi: bool = Field(
+        default=False, description="Apply time-variable narrow-band RFI filter during convolution (-R)")
+    calibrator_database: str | None = Field(
+        default=None,
+        description="Calibrator database created by pac for phase-coherent matrix convolution (-pac)")
+    coherent_derotation: bool = Field(
+        default=False, description="Enable phase-coherent Faraday rotation correction (-derotate)")
+    rotation_measure: float | None = Field(
+        default=None, description="Faraday rotation measure used for coherent correction (-rm)")
+    fft_bench: bool = Field(
+        default=False, description="Use benchmark data to choose the optimal FFT length (-fft-bench)")
+
+    # -- source -------------------------------------------------------------
+    bandwidth_mhz: float | None = Field(
+        default=None, description="Override the bandwidth in MHz (-B)")
+    frequency_mhz: float | None = Field(
+        default=None, description="Override the centre frequency in MHz (-f)")
+    telescope: str | None = Field(
+        default=None, description="Override the telescope name (-k)")
+    source_name: str | None = Field(
+        default=None, description="Override the source name (-N)")
+
+    # -- clock / time -------------------------------------------------------
+    clock_offset_s: float | None = Field(
+        default=None, description="Adjust clock by offset seconds (-C)")
+    start_mjd: float | None = Field(
+        default=None, description="Set the start MJD of the observation (-m)")
+
+    # -- RFI removal (spectral kurtosis) -----------------------------------
+    sk_zap: bool = Field(
+        default=False, description="Apply spectral kurtosis (SK) based RFI mitigation (-skz)")
+    sk_omit_outliers: bool = Field(
+        default=False, description="Omit SK outlier samples from later SK calculations (-skz_omit)")
+    nosk_too: bool = Field(
+        default=False, description="Also produce the un-zapped version of the output (-noskz_too)")
+    sk_m: str | None = Field(
+        default=None, description="Samples to integrate for SK statistics, comma-separated list (-skzm)")
+    sk_noverlap: str | None = Field(
+        default=None, description="SK oversampling factor; must evenly divide skzm (-skzover)")
+    sk_std_devs: str | None = Field(
+        default=None, description="Number of std deviations for SK excisions, comma-separated (-skzs)")
+    sk_chan_start: int | None = Field(
+        default=None, ge=0, description="First channel where signal is expected for SK (-skz_start)")
+    sk_chan_end: int | None = Field(
+        default=None, ge=0, description="Last channel where signal is expected for SK (-skz_end)")
+    sk_no_fscr: bool = Field(
+        default=False, description="Do not use the SKDetector Fscrunch feature (-skz_no_fscr)")
+    sk_no_tscr: bool = Field(
+        default=False, description="Do not use the SKDetector Tscrunch feature (-skz_no_tscr)")
+    sk_no_ft: bool = Field(
+        default=False, description="Do not use the SKDetector despeckeler (-skz_no_ft)")
+    sk_nthreads: int | None = Field(
+        default=None, ge=1, description="CPU threads for the spectral kurtosis filterbank (-skzn)")
+    sk_fold: bool = Field(
+        default=False, description="Fold the SKFilterbank output (-sk_fold)")
+
+    # -- cyclic spectroscopy ------------------------------------------------
+    plfb_nbin: int | None = Field(
+        default=None, ge=1, description="Create a phase-locked filterbank with nbin phase bins (-G)")
+    cyclic_nchan: int | None = Field(
+        default=None, ge=1, description="Form cyclic spectra with N channels per input channel (-cyclic)")
+    cyclic_oversample: int | None = Field(
+        default=None, ge=1,
+        description="Use M times as many lags to improve cyclic channel isolation; 4 is recommended "
+                    "(-cyclicoversample)")
+
+    # -- detection ----------------------------------------------------------
+    npol: int | None = Field(
+        default=None, ge=0, le=4,
+        description="Output polarisation type: 0=P,Q; 1=PP+QQ; 2=PP,QQ; 3=(PP+QQ)^2; 4=PP,QQ,PQ,QP (-d)")
+    ndim: int | None = Field(
+        default=None, ge=1, le=8, description="[experimental] ndim of output when npol=4 (-n)")
+    fourth_moment: bool = Field(
+        default=False, description="Compute fourth-order moments of the electric field (-4)")
+
+    # -- folding ------------------------------------------------------------
+    folding_period_s: float | None = Field(
+        default=None, gt=0, description="Fold at a constant period in seconds (-c)")
+    reference_epoch: str | None = Field(
+        default=None, description="Reference epoch (MJD) for phase=0 when -c is used (-cepoch)")
+    reference_phase: float | None = Field(
+        default=None, description="Reference phase of the rising edge of bin zero (-p)")
+    predictor: str | None = Field(
+        default=None, description="Phase predictor file used for folding (-P)")
+    predictors_file: str | None = Field(
+        default=None, description="File of phase predictors used for folding (-w)")
+    additional_pulsars: list[str] = Field(
+        default=[], max_length=16,
+        description="Additional pulsar names to fold simultaneously (-X, repeatable)")
+    asynchronous_fold: bool = Field(
+        default=False, description="Fold on CPU while processing on GPU (-asynch-fold)")
+
+    # -- time division ------------------------------------------------------
+    single_archive: bool = Field(
+        default=False, description="Output a single archive with multiple integrations (-A)")
+    single_pulse: bool = Field(
+        default=False, description="Create single-pulse sub-integrations (-s)")
+    integration_turns: int | None = Field(
+        default=None, ge=1, description="Create integrations of N spin periods (-turns)")
+    integration_length_s: float | None = Field(
+        default=None, gt=0, description="Create integrations of the given duration in seconds (-L)")
+    integration_reference_epoch: str | None = Field(
+        default=None,
+        description="Start time (MJD) of the first sub-integration when -L is used (-Lepoch)")
+    minimum_integration_length_s: float | None = Field(
+        default=None, gt=0, description="Minimum integration length written to disk, seconds (-Lmin)")
+    fractional_pulses: bool = Field(
+        default=False, description="Output partially completed integrations (-y)")
+
+    # -- output archive -----------------------------------------------------
+    archive_class: str | None = Field(
+        default=None, description="Output archive class name (-a)")
+    filename_convention: str | None = Field(
+        default=None, description="Multiple-output filename convention (-fname)")
+    pdmp_output: bool = Field(
+        default=False, description="Output pdmp extras (mean/variance) (-Y)")
+    dynamic_extensions: bool = Field(
+        default=True, description="Output dynamic extensions; false emits -no_dyn")
+    psrsh_jobs: list[str] = Field(
+        default=[], max_length=16, description="psrsh commands run before output (-j, repeatable)")
+    psrsh_script: str | None = Field(
+        default=None, description="psrsh script run before output (-J a.psh)")
 
     @model_validator(mode="after")
     def _check_dm_source(self) -> "DedisperseInput":
@@ -228,6 +446,9 @@ class DedisperseInput(BaseModel):
                 "provide ephemeris (par file, par artifact ID, or pulsar name "
                 "for auto-export) or dm_override"
             )
+        for attr in self.set_attributes:
+            if "=" not in attr:
+                raise ValueError(f"set_attributes entries must be 'key=value' (got {attr!r})")
         return self
 
 
@@ -724,6 +945,7 @@ class PipelineReduceInput(BaseModel):
     pulsar_name: str | None = None
     ephemeris: str | None = None
     dm: float | None = Field(default=None, gt=0)
+    cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$")
     fold: bool = True
     rfi_strategy: Literal["none", "scan", "zap"] = "zap"
     rfi_method: Literal["psrchive_median", "spectral_kurtosis", "bandpass"] = "psrchive_median"

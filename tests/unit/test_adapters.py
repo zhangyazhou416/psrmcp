@@ -750,3 +750,192 @@ def test_pam_never_emits_o_flag():
     ):
         assert "-o" not in argv, argv
         assert "-e" in argv, argv
+
+
+def test_dedisperse_cmd_chan_dedisp_and_cuda():
+    """`nchan` emits dspsr's `-F <N>:D` spelling (coherent dedispersion during
+    the output filterbank); `cuda` passes `-cuda <devices>`."""
+    argv = dsp.dedisperse_cmd("dspsr", "J0437-4715.dada", dm=2.645, nchan=1024,
+                              cuda="0", ephemeris="/data/j0437.par", nbin=1024)
+    assert argv[argv.index("-F") + 1] == "1024:D"
+    assert argv[argv.index("-cuda") + 1] == "0"
+    assert argv[argv.index("-E") + 1] == "/data/j0437.par"
+    # incoherent (filterbank) mode keeps the plain channel count
+    argv = dsp.dedisperse_cmd("dspsr", "obs.fil", dm=2.645, nchan=512,
+                              chan_dedisperse=False)
+    assert argv[argv.index("-F") + 1] == "512"
+    assert "-cuda" not in argv
+
+
+def test_dedisperse_full_option_mapping():
+    """Every dspsr option category maps to its documented flag (verified
+    against dspsr 2026-03-31 source/help)."""
+    from psrmcp.models.inputs import DedisperseInput
+
+    inp = DedisperseInput(
+        input="J0437-4715.dada",
+        ephemeris="j0437.par",
+        nchan=1024,
+        nbin=1024,
+        threads=4,
+        cuda="0",
+        # input handling
+        verbosity="verbose",
+        fits_scale_offset=True,
+        twobit_code="0.2",
+        input_buffering=False,
+        force_contiguity=True,
+        repeat=True,
+        seek_mjd=60000.5,
+        seek_seconds=10.0,
+        total_seconds=60.0,
+        set_attributes=["name=J0437-4715", "period=0.00575"],
+        disable_weights=True,
+        # memory and processing
+        minram_mb=512,
+        ram_limit="minX2",
+        cpu_cores="0,1",
+        fft_library="fftw",
+        report_time=True,
+        dump_before="Fold",
+        mask_before="Fold",
+        # dispersion removal
+        filterbank_when="before",
+        inverse_filterbank="256:D",
+        deripple=True,
+        temporal_taper="hanning",
+        spectral_taper="welch",
+        interchan_dedispersion=True,
+        fft_length="minX2",
+        dynamic_response="response.fits",
+        zap_rfi=True,
+        calibrator_database="database.txt",
+        coherent_derotation=True,
+        rotation_measure=12.5,
+        fft_bench=True,
+        # source / clock
+        bandwidth_mhz=400.0,
+        frequency_mhz=1382.0,
+        telescope="Parkes",
+        source_name="J0437-4715",
+        clock_offset_s=0.5,
+        start_mjd=60000.0,
+        # SK
+        sk_zap=True,
+        sk_omit_outliers=True,
+        nosk_too=True,
+        sk_m="1024,2048",
+        sk_noverlap="2,4",
+        sk_std_devs="3.0,4.0",
+        sk_chan_start=10,
+        sk_chan_end=900,
+        sk_no_fscr=True,
+        sk_no_tscr=True,
+        sk_no_ft=True,
+        sk_nthreads=2,
+        sk_fold=True,
+        # cyclic
+        plfb_nbin=64,
+        cyclic_nchan=16,
+        cyclic_oversample=4,
+        # detection
+        npol=4,
+        ndim=4,
+        fourth_moment=True,
+        # folding
+        folding_period_s=0.00575,
+        reference_epoch="60000",
+        reference_phase=0.25,
+        predictor="predictor.npz",
+        predictors_file="predictors.txt",
+        additional_pulsars=["J0437-4715", "J0332+5454"],
+        asynchronous_fold=True,
+        # division
+        nsubint=8,
+        single_archive=True,
+        single_pulse=True,
+        integration_turns=16,
+        integration_length_s=30.0,
+        integration_reference_epoch="60000",
+        minimum_integration_length_s=5.0,
+        fractional_pulses=True,
+        # output
+        archive_class="PSRFITS",
+        filename_convention="Pulse_Longitude",
+        pdmp_output=True,
+        dynamic_extensions=False,
+        psrsh_jobs=["zap chan 0"],
+        psrsh_script="post.psh",
+    )
+    opts = dsp.option_args(inp.model_dump(mode="json"))
+
+    def flag_value(flag):
+        return opts[opts.index(flag) + 1]
+
+    assert flag_value("-2") == "0.2"
+    assert "-q" not in opts and "-v" in opts
+    assert "-scloffs" in opts and "-cont" in opts and "-repeat" in opts
+    assert "-overlap" in opts and "-W" in opts
+    assert flag_value("-seek") == "60000.5" and flag_value("-S") == "10" and flag_value("-T") == "60"
+    assert opts.count("-set") == 2
+    assert flag_value("-minram") == "512" and flag_value("-U") == "minX2"
+    assert flag_value("-cpu") == "0,1" and flag_value("-Z") == "fftw"
+    assert "-r" in opts and flag_value("-dump") == "Fold" and flag_value("-mask") == "Fold"
+    assert flag_value("-IF") == "256:D" and "-dr" in opts
+    assert flag_value("-t-taper") == "hanning" and flag_value("-f-taper") == "welch"
+    assert "-K" in opts and flag_value("-x") == "minX2"
+    assert flag_value("-dyn_resp") == "response.fits" and "-R" in opts
+    assert flag_value("-pac") == "database.txt" and "-derotate" in opts
+    assert flag_value("-rm") == "12.5" and "-fft-bench" in opts
+    assert flag_value("-B") == "400" and flag_value("-f") == "1382"
+    assert flag_value("-k") == "Parkes" and flag_value("-N") == "J0437-4715"
+    assert flag_value("-C") == "0.5" and flag_value("-m") == "60000"
+    assert "-skz" in opts and "-skz_omit" in opts and "-noskz_too" in opts
+    assert flag_value("-skzm") == "1024,2048" and flag_value("-skzover") == "2,4"
+    assert flag_value("-skzs") == "3.0,4.0"
+    assert flag_value("-skz_start") == "10" and flag_value("-skz_end") == "900"
+    assert "-skz_no_fscr" in opts and "-skz_no_tscr" in opts and "-skz_no_ft" in opts
+    assert flag_value("-skzn") == "2" and "-sk_fold" in opts
+    assert flag_value("-G") == "64" and flag_value("-cyclic") == "16"
+    assert flag_value("-cyclicoversample") == "4"
+    assert flag_value("-d") == "4" and flag_value("-n") == "4" and "-4" in opts
+    assert flag_value("-c") == "0.00575" and flag_value("-cepoch") == "60000"
+    assert flag_value("-p") == "0.25" and flag_value("-P") == "predictor.npz"
+    assert flag_value("-w") == "predictors.txt"
+    assert opts.count("-X") == 2 and "-asynch-fold" in opts
+    assert flag_value("-nsub") == "8" and "-A" in opts and "-s" in opts
+    assert flag_value("-turns") == "16" and flag_value("-L") == "30"
+    assert flag_value("-Lepoch") == "60000" and flag_value("-Lmin") == "5"
+    assert "-y" in opts
+    assert flag_value("-a") == "PSRFITS" and flag_value("-fname") == "Pulse_Longitude"
+    assert "-Y" in opts and "-no_dyn" in opts
+    assert flag_value("-j") == "zap chan 0" and flag_value("-J") == "post.psh"
+    assert opts.count("-set") == 2
+    # core flags are untouched by option_args
+    assert "-F" not in opts and "-b" not in opts and "-cuda" not in opts and "-t" not in opts
+
+    # filterbank_when controls the -F suffix; freq_res emits :M
+    argv = dsp.dedisperse_cmd("dspsr", "in.dada", dm=2.6, nchan=512,
+                              filterbank_when="before")
+    assert argv[argv.index("-F") + 1] == "512:B"
+    argv = dsp.dedisperse_cmd("dspsr", "in.dada", dm=2.6, nchan=512,
+                              filterbank_when="after", filterbank_freq_res=2)
+    assert argv[argv.index("-F") + 1] == "512:2"
+    argv = dsp.dedisperse_cmd("dspsr", "in.fil", dm=2.6, nchan=512,
+                              chan_dedisperse=False, filterbank_when="during")
+    assert argv[argv.index("-F") + 1] == "512"
+
+
+def test_dedisperse_option_defaults_emit_nothing():
+    """Default input yields no extra dspsr options at all."""
+    from psrmcp.models.inputs import DedisperseInput
+
+    inp = DedisperseInput(input="in.dada", ephemeris="p.par")
+    assert dsp.option_args(inp.model_dump(mode="json")) == []
+    assert dsp.option_args({"verbosity": "very_verbose"}) == ["-V"]
+    assert dsp.option_args({"verbosity": "quiet", "input_buffering": False,
+                            "dynamic_extensions": False}) == ["-q", "-overlap", "-no_dyn"]
+    # set_attributes must be key=value
+    import pytest as _pytest
+    with _pytest.raises(Exception):
+        DedisperseInput(input="in.dada", ephemeris="p.par", set_attributes=["bad"])

@@ -52,7 +52,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 
 | 工具 | 作用 |
 |---|---|
-| `dedisperse` ⏱ | dspsr 折叠;DM 取自星历文件或 `dm_override`,星历可由 artifact ID 或脉冲星名自动解析 |
+| `dedisperse` ⏱ | dspsr 折叠,完整暴露 dspsr 选项集(滤波器组 `-F N:D`、GPU `-cuda`、线程、内存限制、谱峰度 RFI、循环谱、检测、折叠、时间划分、输出版本选项);DM 取自星历文件或 `dm_override`,星历可由 artifact ID 或脉冲星名自动解析;多输出 archive 全部返回 |
 
 **射频干扰(RFI)**
 

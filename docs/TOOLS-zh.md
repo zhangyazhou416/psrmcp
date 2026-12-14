@@ -69,7 +69,7 @@ MCP `tools/call` 返回：
 
 可能耗时较长的工具支持 `execution_mode`：
 
-- `auto`（默认）：预计超过 `long_job_threshold_s` 时转异步
+- `auto`（默认）：以后台任务方式执行，最多等待 `long_job_threshold_s`（默认 30 秒）；窗口内完成则直接返回结果，否则返回 `accepted` + `JobRef`，任务继续在后台运行
 - `sync`：同步等待，超过 `job_timeout_s` 返回 `E_TIMEOUT`
 - `async`：立即返回 `result_type: "accepted"` 和 `JobRef`
 
@@ -1584,7 +1584,7 @@ MCP `tools/call` 返回：
 
 ### 5.14 `dedisperse`
 
-**用途**：使用 dspsr 对数据进行相干或非相干消色散并折叠。相干消色散需要匹配的 ephemeris。
+**用途**：使用 dspsr 对数据进行相干或非相干消色散并折叠。相干消色散需要匹配的 ephemeris。`nchan=N` 生成 `-F N:D`（在输出滤波器组内进行相干消色散；`filterbank_when` 选择 after/during/before）；`cuda` 传递 `-cuda <设备>`（如 `"0"`）用于 GPU 折叠；`threads` 映射到 `-t`；`nsubint` 映射到 `-nsub`（每个输出 archive 的积分个数）。纯折叠请求只需一次调用：input、ephemeris（或 dm_override）、nchan，需要 GPU 时加 cuda。除核心字段外，完整暴露 dspsr 选项集，按类别分组：输入处理（verbosity、fits_scale_offset、twobit_code、input_buffering、force_contiguity、repeat、seek_mjd、seek_seconds、total_seconds、set_attributes、disable_weights）；内存与处理（minram_mb、ram_limit、cpu_cores、fft_library、report_time、dump_before、mask_before）；消色散（filterbank_when、filterbank_freq_res、inverse_filterbank、deripple、temporal_taper、spectral_taper、interchan_dedispersion、fft_length、dynamic_response、zap_rfi、calibrator_database、coherent_derotation、rotation_measure、fft_bench）；源/时钟覆盖（bandwidth_mhz、frequency_mhz、telescope、source_name、clock_offset_s、start_mjd）；谱峰度 RFI（sk_zap、sk_omit_outliers、nosk_too、sk_m、sk_noverlap、sk_std_devs、sk_chan_start、sk_chan_end、sk_no_fscr、sk_no_tscr、sk_no_ft、sk_nthreads、sk_fold）；循环谱（plfb_nbin、cyclic_nchan、cyclic_oversample）；检测（npol、ndim、fourth_moment）；折叠（folding_period_s、reference_epoch、reference_phase、predictor、predictors_file、additional_pulsars、asynchronous_fold）；时间划分（single_archive、single_pulse、integration_turns、integration_length_s、integration_reference_epoch、minimum_integration_length_s、fractional_pulses）；输出 archive（archive_class、filename_convention、pdmp_output、dynamic_extensions、psrsh_jobs、psrsh_script）。时间划分选项可能产出多个 archive：`artifacts` 列出全部，`artifact` 为主产物。
 
 **后端**：dspsr  
 **长任务**：是  
@@ -1597,54 +1597,926 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/dedisperse.input.json",
   "type": "object",
-  "required": ["input"],
+  "required": [
+    "input"
+  ],
   "properties": {
     "input": {
-      "type": "string",
-      "description": "原始数据或 archive 的 artifact ID / 相对路径"
+      "type": "string"
     },
-    "root": {"type": "string"},
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "ephemeris": {
-      "type": "string",
-      "description": "artifact ID、read root 下的 .par 路径，或脉冲星名"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "An artifact ID, a .par path under a read root, or a pulsar name (auto-exported); required unless dm_override is given (-E)"
     },
     "mode": {
-      "enum": ["coherent", "incoherent"],
-      "default": "coherent"
+      "default": "coherent",
+      "description": "Advisory: raw voltage data is coherently dedispersed by dspsr; filterbank input is incoherently dedispersed",
+      "enum": [
+        "coherent",
+        "incoherent"
+      ],
+      "type": "string"
     },
     "dm_override": {
-      "type": "number",
-      "exclusiveMinimum": 0,
-      "description": "显式覆盖 DM；会写入 provenance"
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Explicit dispersion measure for dspsr (-D)"
     },
     "output_format": {
-      "enum": ["psrfits", "psrarchive"],
-      "default": "psrfits"
+      "default": "psrfits",
+      "enum": [
+        "psrfits",
+        "psrarchive"
+      ],
+      "type": "string"
     },
     "nsubint": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 10000
+      "anyOf": [
+        {
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Output archives with N integrations each (-nsub)"
     },
     "nchan": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 8192
+      "anyOf": [
+        {
+          "maximum": 8192,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Create an N-channel output filterbank (-F N[:D|:B|:M]; nchan=1024 -> -F 1024:D)"
     },
     "nbin": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1048576
+      "anyOf": [
+        {
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of phase bins in the folded profile (-b)"
     },
     "threads": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 64
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of CPU processor threads (-t)"
     },
-    "output_name": {"type": "string", "maxLength": 128},
+    "cuda": {
+      "anyOf": [
+        {
+          "maxLength": 32,
+          "pattern": "^\\d+(,\\d+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Comma-separated CUDA device list, e.g. \"0\" or \"0,1\" (-cuda)"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "execution_mode": {
-      "enum": ["auto", "sync", "async"],
-      "default": "auto"
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    },
+    "verbosity": {
+      "default": "normal",
+      "description": "dspsr verbosity: quiet (-q), normal, verbose (-v), very_verbose (-V)",
+      "enum": [
+        "quiet",
+        "normal",
+        "verbose",
+        "very_verbose"
+      ],
+      "type": "string"
+    },
+    "fits_scale_offset": {
+      "default": false,
+      "description": "Denormalize PSRFITS using DAT_SCL and DAT_OFFS (-scloffs)",
+      "type": "boolean"
+    },
+    "twobit_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Unpacker options for 2-bit excision (-2 code)"
+    },
+    "input_buffering": {
+      "default": true,
+      "description": "Use input buffering to compensate operation edge effects; false emits -overlap (disable input buffering)",
+      "type": "boolean"
+    },
+    "force_contiguity": {
+      "default": false,
+      "description": "Assume that input files are contiguous (-cont)",
+      "type": "boolean"
+    },
+    "repeat": {
+      "default": false,
+      "description": "Repeatedly read from input until an empty is encountered (-repeat)",
+      "type": "boolean"
+    },
+    "seek_mjd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Seek such that the first output time sample occurs at this MJD (-seek)"
+    },
+    "seek_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Start processing at t=seek seconds (-S)"
+    },
+    "total_seconds": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Process only t=total seconds (-T)"
+    },
+    "set_attributes": {
+      "default": [],
+      "description": "Set observation attributes; each element is 'key=value' (-set, repeatable)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "disable_weights": {
+      "default": false,
+      "description": "Disable weights (allow bad data) (-W)",
+      "type": "boolean"
+    },
+    "minram_mb": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Minimum RAM usage in MB (-minram)"
+    },
+    "ram_limit": {
+      "anyOf": [
+        {
+          "pattern": "^(\\d+(\\.\\d+)?|minX\\d+)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Upper limit on RAM usage: megabytes or a multiple of the minimum block size, e.g. '256' or 'minX2' (-U)"
+    },
+    "cpu_cores": {
+      "anyOf": [
+        {
+          "pattern": "^\\d+(,\\d+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Comma-separated list of CPU cores to which threads are pinned (-cpu)"
+    },
+    "fft_library": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Choose the FFT library; 'help' lists availability (-Z)"
+    },
+    "report_time": {
+      "default": false,
+      "description": "Report time spent performing each operation (-r)",
+      "type": "boolean"
+    },
+    "dump_before": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Dump the time series before the named operation (-dump)"
+    },
+    "mask_before": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mask the time series before the named operation (-mask)"
+    },
+    "filterbank_when": {
+      "default": "during",
+      "description": "When coherent dedispersion happens relative to the output filterbank: after -> -F N, during -> -F N:D (default), before -> -F N:B",
+      "enum": [
+        "after",
+        "during",
+        "before"
+      ],
+      "type": "string"
+    },
+    "filterbank_freq_res": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Filterbank frequency-resolution reduction factor M: emitted as -F N:M"
+    },
+    "inverse_filterbank": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Create an inverse filterbank with N output channels; spec as for -F, e.g. '256:D' (-IF)"
+    },
+    "deripple": {
+      "default": false,
+      "description": "Apply deripple correction to the inverse filterbank (-dr)",
+      "type": "boolean"
+    },
+    "temporal_taper": {
+      "anyOf": [
+        {
+          "enum": [
+            "hanning",
+            "welch",
+            "bartlett",
+            "tukey",
+            "top_hat"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Temporal apodization/tapering window (-t-taper)"
+    },
+    "spectral_taper": {
+      "anyOf": [
+        {
+          "enum": [
+            "hanning",
+            "welch",
+            "bartlett",
+            "tukey",
+            "top_hat"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Spectral apodization/tapering window (-f-taper)"
+    },
+    "interchan_dedispersion": {
+      "default": false,
+      "description": "Remove inter-channel dispersion delays (-K)",
+      "type": "boolean"
+    },
+    "fft_length": {
+      "anyOf": [
+        {
+          "pattern": "^(\\d+|min|minX\\d+|\\d+:\\d+)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Override optimal transform length: nfft, 'min', 'minX<k>', or nfft:nsmear (-x)"
+    },
+    "dynamic_response": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Load dynamic response from a PSRFITS file (-dyn_resp)"
+    },
+    "zap_rfi": {
+      "default": false,
+      "description": "Apply time-variable narrow-band RFI filter during convolution (-R)",
+      "type": "boolean"
+    },
+    "calibrator_database": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Calibrator database created by pac for phase-coherent matrix convolution (-pac)"
+    },
+    "coherent_derotation": {
+      "default": false,
+      "description": "Enable phase-coherent Faraday rotation correction (-derotate)",
+      "type": "boolean"
+    },
+    "rotation_measure": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Faraday rotation measure used for coherent correction (-rm)"
+    },
+    "fft_bench": {
+      "default": false,
+      "description": "Use benchmark data to choose the optimal FFT length (-fft-bench)",
+      "type": "boolean"
+    },
+    "bandwidth_mhz": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Override the bandwidth in MHz (-B)"
+    },
+    "frequency_mhz": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Override the centre frequency in MHz (-f)"
+    },
+    "telescope": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Override the telescope name (-k)"
+    },
+    "source_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Override the source name (-N)"
+    },
+    "clock_offset_s": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Adjust clock by offset seconds (-C)"
+    },
+    "start_mjd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set the start MJD of the observation (-m)"
+    },
+    "sk_zap": {
+      "default": false,
+      "description": "Apply spectral kurtosis (SK) based RFI mitigation (-skz)",
+      "type": "boolean"
+    },
+    "sk_omit_outliers": {
+      "default": false,
+      "description": "Omit SK outlier samples from later SK calculations (-skz_omit)",
+      "type": "boolean"
+    },
+    "nosk_too": {
+      "default": false,
+      "description": "Also produce the un-zapped version of the output (-noskz_too)",
+      "type": "boolean"
+    },
+    "sk_m": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Samples to integrate for SK statistics, comma-separated list (-skzm)"
+    },
+    "sk_noverlap": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "SK oversampling factor; must evenly divide skzm (-skzover)"
+    },
+    "sk_std_devs": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of std deviations for SK excisions, comma-separated (-skzs)"
+    },
+    "sk_chan_start": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "First channel where signal is expected for SK (-skz_start)"
+    },
+    "sk_chan_end": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Last channel where signal is expected for SK (-skz_end)"
+    },
+    "sk_no_fscr": {
+      "default": false,
+      "description": "Do not use the SKDetector Fscrunch feature (-skz_no_fscr)",
+      "type": "boolean"
+    },
+    "sk_no_tscr": {
+      "default": false,
+      "description": "Do not use the SKDetector Tscrunch feature (-skz_no_tscr)",
+      "type": "boolean"
+    },
+    "sk_no_ft": {
+      "default": false,
+      "description": "Do not use the SKDetector despeckeler (-skz_no_ft)",
+      "type": "boolean"
+    },
+    "sk_nthreads": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "CPU threads for the spectral kurtosis filterbank (-skzn)"
+    },
+    "sk_fold": {
+      "default": false,
+      "description": "Fold the SKFilterbank output (-sk_fold)",
+      "type": "boolean"
+    },
+    "plfb_nbin": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Create a phase-locked filterbank with nbin phase bins (-G)"
+    },
+    "cyclic_nchan": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Form cyclic spectra with N channels per input channel (-cyclic)"
+    },
+    "cyclic_oversample": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Use M times as many lags to improve cyclic channel isolation; 4 is recommended (-cyclicoversample)"
+    },
+    "npol": {
+      "anyOf": [
+        {
+          "maximum": 4,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Output polarisation type: 0=P,Q; 1=PP+QQ; 2=PP,QQ; 3=(PP+QQ)^2; 4=PP,QQ,PQ,QP (-d)"
+    },
+    "ndim": {
+      "anyOf": [
+        {
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "[experimental] ndim of output when npol=4 (-n)"
+    },
+    "fourth_moment": {
+      "default": false,
+      "description": "Compute fourth-order moments of the electric field (-4)",
+      "type": "boolean"
+    },
+    "folding_period_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Fold at a constant period in seconds (-c)"
+    },
+    "reference_epoch": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reference epoch (MJD) for phase=0 when -c is used (-cepoch)"
+    },
+    "reference_phase": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reference phase of the rising edge of bin zero (-p)"
+    },
+    "predictor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Phase predictor file used for folding (-P)"
+    },
+    "predictors_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "File of phase predictors used for folding (-w)"
+    },
+    "additional_pulsars": {
+      "default": [],
+      "description": "Additional pulsar names to fold simultaneously (-X, repeatable)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "asynchronous_fold": {
+      "default": false,
+      "description": "Fold on CPU while processing on GPU (-asynch-fold)",
+      "type": "boolean"
+    },
+    "single_archive": {
+      "default": false,
+      "description": "Output a single archive with multiple integrations (-A)",
+      "type": "boolean"
+    },
+    "single_pulse": {
+      "default": false,
+      "description": "Create single-pulse sub-integrations (-s)",
+      "type": "boolean"
+    },
+    "integration_turns": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Create integrations of N spin periods (-turns)"
+    },
+    "integration_length_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Create integrations of the given duration in seconds (-L)"
+    },
+    "integration_reference_epoch": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Start time (MJD) of the first sub-integration when -L is used (-Lepoch)"
+    },
+    "minimum_integration_length_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Minimum integration length written to disk, seconds (-Lmin)"
+    },
+    "fractional_pulses": {
+      "default": false,
+      "description": "Output partially completed integrations (-y)",
+      "type": "boolean"
+    },
+    "archive_class": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Output archive class name (-a)"
+    },
+    "filename_convention": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Multiple-output filename convention (-fname)"
+    },
+    "pdmp_output": {
+      "default": false,
+      "description": "Output pdmp extras (mean/variance) (-Y)",
+      "type": "boolean"
+    },
+    "dynamic_extensions": {
+      "default": true,
+      "description": "Output dynamic extensions; false emits -no_dyn",
+      "type": "boolean"
+    },
+    "psrsh_jobs": {
+      "default": [],
+      "description": "psrsh commands run before output (-j, repeatable)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "psrsh_script": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "psrsh script run before output (-J a.psh)"
     }
   },
   "additionalProperties": false
@@ -1672,6 +2544,7 @@ MCP `tools/call` 返回：
       "properties": {
         "result_type": {"const": "completed"},
         "artifact": {"$ref": "#/$defs/ArtifactRef"},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/ArtifactRef"}},
         "dm_used": {"type": "number", "minimum": 0},
         "dimensions": {
           "type": "object",
@@ -3579,6 +4452,11 @@ MCP `tools/call` 返回：
       "type": "number",
       "exclusiveMinimum": 0,
       "description": "Direct DM override for folding (alternative to pulsar_name/ephemeris)"
+    },
+    "cuda": {
+      "type": "string",
+      "pattern": "^\\d+(,\\d+)*$",
+      "description": "CUDA device list passed to the fold step (-cuda, e.g. \"0\")"
     },
     "fold": {
       "type": "boolean",
