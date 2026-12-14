@@ -1,4 +1,4 @@
-"""Input models for all 39 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 40 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -973,7 +973,10 @@ class WorkflowStepInput(BaseModel):
     `${<step-id>.<dotted.path>}`, e.g. `"${fold.artifact.artifact_id}"` or
     `"${scan.suggested_mask.channels}"`. When the whole string is a
     placeholder the resolved value keeps its JSON type; otherwise it is
-    interpolated as text."""
+    interpolated as text. Wildcard list expansion `${id.path[*].field}`
+    resolves to a list of the field over every element (e.g.
+    `"${split.archives[*].artifact_id}"`). Optional `when`/`expect` conditions,
+    `on_error` strategies and `foreach` batching extend the step."""
 
     model_config = FORBID
     id: str | None = Field(
@@ -984,17 +987,49 @@ class WorkflowStepInput(BaseModel):
     args: dict[str, Any] = Field(
         default_factory=dict,
         description="Tool arguments; string values may reference earlier step "
-                    "outputs as ${id.path.to.field}")
+                    "outputs as ${id.path.to.field} or ${id.path[*].field}")
+    when: str | None = Field(
+        default=None,
+        description="Condition evaluated BEFORE the step; when false the step is reported as "
+                    "skipped and the chain continues. Syntax: ${id.path} operands with "
+                    "== != > >= < <= joined by and/or (left-to-right); a bare placeholder is "
+                    'truthy-tested. Example: "${scan.suggested_mask.n_channels} > 0"')
+    expect: str | None = Field(
+        default=None,
+        description="Post-step assertion (same syntax as when, evaluated after the step "
+                    "succeeds, with the step's own result in scope); a failing assertion marks "
+                    "the step as failed with E_PROCESS_FAILED")
+    on_error: Literal["stop", "skip", "retry"] = Field(
+        default="stop",
+        description="Failure policy: stop (end the workflow, later steps skipped), skip "
+                    "(record the failure but continue; the workflow is still considered "
+                    "completed), retry (retry the step `retries` extra times, then stop)")
+    retries: int = Field(default=1, ge=0, le=5,
+                         description="Extra attempts used when on_error=retry (default 1)")
+    foreach: str | None = Field(
+        default=None,
+        description='Placeholder expression resolving to a list (e.g. "${split.archives}" '
+                    'or "${split.archives[*].artifact_id}"); the tool is invoked once per '
+                    "element with ${<item_var>...} bound to the current element. The step "
+                    "result is the list of per-element results (failed entries are null) and "
+                    "`items` reports each element")
+    item_var: str = Field(
+        default="item", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
+        description="Name bound to the current foreach element in args placeholders "
+                    "(default: item)")
 
 
 class WorkflowRunInput(BaseModel):
     """Run an ordered sequence of tool calls in a single request. Each step's
     structured result is available to later steps through `${id.path}`
     placeholders; long-running step tools are forced to run inline so the
-    chain completes deterministically. Composite-tool rule: steps run in
-    order, the first failure stops the chain (later steps are reported as
-    skipped), completed artifacts stay available in `steps`, and
-    `succeeded=false` reports exactly which step failed and why."""
+    chain completes deterministically. Composite-tool rule: by default the
+    first failure stops the chain (later steps are reported as skipped),
+    completed artifacts stay available in `steps`, and `succeeded=false`
+    reports exactly which step failed and why. Steps can be conditional
+    (`when`), asserted (`expect`), batched over lists (`foreach`) and can
+    choose an `on_error` policy (stop/skip/retry). The run state is persisted
+    as a JSON artifact (`run_artifact`); use workflow_resume to continue it."""
 
     model_config = FORBID
     steps: list[WorkflowStepInput] = Field(min_length=1, max_length=20)
@@ -1012,6 +1047,24 @@ class WorkflowRunInput(BaseModel):
             if step.tool == "workflow_run":
                 raise ValueError("workflow_run cannot call itself recursively")
         return self
+
+
+class WorkflowResumeInput(BaseModel):
+    """Resume a persisted workflow_run from where it stopped: re-runs the step
+    that failed and every step skipped because the chain stopped, reusing the
+    stored results of completed steps (so placeholders keep working). Optional
+    `step_args` merges new arguments into specific steps before resuming (e.g.
+    fix a parameter of the failed step). The resumed run commits a new state
+    artifact with the same run_id."""
+
+    model_config = FORBID
+    state_artifact: str = Field(
+        description="The workflow_run run_artifact ID (art_...) or a path to the saved state JSON")
+    root: str | None = None
+    step_args: dict[str, dict[str, Any]] | None = Field(
+        default=None, max_length=20,
+        description="Mapping step-id -> arguments merged into that step's args before resuming")
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
 class PlanProcessingInput(BaseModel):

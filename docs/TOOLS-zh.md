@@ -436,6 +436,7 @@ MCP `tools/call` 返回：
 | `timing_diagnose` | true | false | true | false | 否 |
 | `pipeline_reduce` | false | false | true | false | 是 |
 | `workflow_run` | false | false | true | false | 是 |
+| `workflow_resume` | false | false | true | false | 是 |
 | `plan_processing` | true | false | true | false | 否 |
 | `quality_check` | true | false | true | false | 否 |
 | `artifact_list` | true | false | true | false | 否 |
@@ -4733,7 +4734,7 @@ MCP `tools/call` 返回：
 
 ### 5.37 `workflow_run`
 
-**用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果——如 `"${fold.artifact.artifact_id}"`、`"${scan.suggested_mask.channels}"`、`"${split.archives.0.artifact_id}"`（列表下标为数字）。步骤 id 缺省为 `step0`、`step1`……且必须唯一；`workflow_run` 不能调用自身。长任务步骤工具被强制以 `execution_mode=sync` 执行，保证链条在本次调用内确定性完成（工作流本身是长任务：`auto` 下在 `long_job_threshold_s` 内完成则直接返回结果，否则返回 `job_id`）。组合工具规则：第一个失败步骤会中止链条，后续步骤报 `skipped`，已完成步骤保留其 `artifacts` 与 `result`（该步骤的完整结构化输出），`succeeded=false` 并带 `W_WORKFLOW_STEP_FAILED` 警告，失败步骤在 `error` 中携带其 `ErrorBody`。成功时 `final_result` 为最后一个已完成步骤的结构化结果。
+**用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果（如 `"${fold.artifact.artifact_id}"`、`"${scan.suggested_mask.channels}"`、`"${split.archives.0.artifact_id}"`），通配符列表 `${id.path[*].field}` 解析为该字段在所有元素上的列表。步骤控制：`when` —— 执行前求值的条件（语法：`${id.path}` 操作数配合 `== != > >= < <=`，用 `and`/`or` 从左到右组合；为假则该步骤跳过并继续）；`expect` —— 同语法的步骤后断言（本步骤结果在作用域内；失败则步骤标 `failed`，错误 `E_PROCESS_FAILED`，detail 为 `expectation failed`）；`foreach` + `item_var`（默认 `item`）—— 表达式解析出的列表每个元素调用一次工具，`${item...}` 绑定当前元素，步骤 `result` 为逐元素结果列表，`items` 报告每个元素；`on_error` = `stop`（默认：中止链条，后续步骤 `skipped`）| `skip`（记录失败并设 `tolerated=true`，继续执行；工作流仍算成功并加 `W_WORKFLOW_STEP_TOLERATED` 警告）| `retry`（最多再试 `retries` 次，仍失败则中止）。长任务步骤工具被强制以 `execution_mode=sync` 执行，保证链条在本次调用内确定性完成。运行状态（步骤定义、逐步报告、结构化结果）持久化为 JSON artifact（`run_artifact`，`run_id` 形如 `wf_...`），可用 `workflow_resume` 断点续跑。成功时 `final_result` 为最后一个已完成步骤的结构化结果。
 
 **后端**：组合（任意已注册工具）
 **长任务**：是
@@ -4753,7 +4754,7 @@ MCP `tools/call` 返回：
     "steps": {
       "items": {
         "additionalProperties": false,
-        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text.",
+        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text. Wildcard list expansion `${id.path[*].field}`\nresolves to a list of the field over every element (e.g.\n`\"${split.archives[*].artifact_id}\"`). Optional `when`/`expect` conditions,\n`on_error` strategies and `foreach` batching extend the step.",
         "properties": {
           "id": {
             "anyOf": [
@@ -4775,8 +4776,67 @@ MCP `tools/call` 返回：
           },
           "args": {
             "additionalProperties": true,
-            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field}",
+            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field} or ${id.path[*].field}",
             "type": "object"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\""
+          },
+          "expect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED"
+          },
+          "on_error": {
+            "default": "stop",
+            "description": "Failure policy: stop (end the workflow, later steps skipped), skip (record the failure but continue; the workflow is still considered completed), retry (retry the step `retries` extra times, then stop)",
+            "enum": [
+              "stop",
+              "skip",
+              "retry"
+            ],
+            "type": "string"
+          },
+          "retries": {
+            "default": 1,
+            "description": "Extra attempts used when on_error=retry (default 1)",
+            "maximum": 5,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "foreach": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element"
+          },
+          "item_var": {
+            "default": "item",
+            "description": "Name bound to the current foreach element in args placeholders (default: item)",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
           }
         },
         "required": [
@@ -4825,12 +4885,36 @@ MCP `tools/call` 返回：
           "summary": {"type": ["string", "null"]},
           "artifacts": {"type": "array", "items": {"type": "string"}},
           "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
-          "result": {"type": ["object", "null"]}
+          "result": {},
+          "detail": {"type": ["string", "null"]},
+          "attempts": {"type": "integer", "minimum": 1},
+          "tolerated": {"type": "boolean"},
+          "items": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["index", "status", "duration_s", "artifacts"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0},
+                "status": {"enum": ["ok", "failed", "skipped"]},
+                "duration_s": {"type": "number", "minimum": 0},
+                "summary": {"type": ["string", "null"]},
+                "artifacts": {"type": "array", "items": {"type": "string"}},
+                "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+                "result": {},
+                "attempts": {"type": "integer", "minimum": 1}
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false
       }
     },
-    "final_result": {"type": ["object", "null"]},
+    "final_result": {},
+    "run_id": {"type": ["string", "null"]},
+    "run_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "resumed": {"type": "boolean"},
     "warnings": {
       "type": "array",
       "items": {"$ref": "#/$defs/Warning"}
@@ -5157,6 +5241,140 @@ MCP `tools/call` 返回：
 #### 错误码
 
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`
+
+---
+
+
+### 5.40 `workflow_resume`
+
+**用途**：从停止处继续已持久化的 `workflow_run`。加载工作流状态 artifact（`state_artifact`：`run_artifact` 的 `art_...` ID 或路径），保留已完成步骤的报告/结果，只重跑未完成的步骤：失败的步骤以及因链条中止而被跳过的所有步骤（条件跳过的步骤和容忍的失败视为已完成，不会重跑）。由于恢复了已存储的结构化结果，续跑步骤中的 `${id.path}` 占位符继续有效。`step_args` 把步骤 id 映射到一组参数，在续跑前合并进该步骤的 args（例如修正失败步骤的参数或补上缺失项）。续跑保持同一 `run_id`，提交新的状态 artifact，并返回 `resumed=true`；若没有待执行步骤则返回已存结果并带 `W_WORKFLOW_NOTHING_TO_RESUME` info 警告。长任务；支持异步与取消。
+
+**后端**：psrmcp（工作流引擎）
+**长任务**：是
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_resume.input.json",
+  "type": "object",
+  "required": [
+    "state_artifact"
+  ],
+  "properties": {
+    "state_artifact": {
+      "description": "The workflow_run run_artifact ID (art_...) or a path to the saved state JSON",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "step_args": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxProperties": 20,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mapping step-id -> arguments merged into that step's args before resuming"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_resume.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "steps", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "status", "duration_s", "artifacts"],
+        "properties": {
+          "id": {"type": "string"},
+          "tool": {"type": "string"},
+          "status": {"enum": ["ok", "failed", "skipped"]},
+          "duration_s": {"type": "number", "minimum": 0},
+          "summary": {"type": ["string", "null"]},
+          "artifacts": {"type": "array", "items": {"type": "string"}},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+          "result": {},
+          "detail": {"type": ["string", "null"]},
+          "attempts": {"type": "integer", "minimum": 1},
+          "tolerated": {"type": "boolean"},
+          "items": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["index", "status", "duration_s", "artifacts"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0},
+                "status": {"enum": ["ok", "failed", "skipped"]},
+                "duration_s": {"type": "number", "minimum": 0},
+                "summary": {"type": ["string", "null"]},
+                "artifacts": {"type": "array", "items": {"type": "string"}},
+                "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+                "result": {},
+                "attempts": {"type": "integer", "minimum": 1}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "final_result": {},
+    "run_id": {"type": ["string", "null"]},
+    "run_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "resumed": {"type": "boolean"},
+    "warnings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/Warning"}
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
 
 ---
 

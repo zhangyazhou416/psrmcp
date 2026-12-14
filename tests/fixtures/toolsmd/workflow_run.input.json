@@ -9,7 +9,7 @@
     "steps": {
       "items": {
         "additionalProperties": false,
-        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text.",
+        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text. Wildcard list expansion `${id.path[*].field}`\nresolves to a list of the field over every element (e.g.\n`\"${split.archives[*].artifact_id}\"`). Optional `when`/`expect` conditions,\n`on_error` strategies and `foreach` batching extend the step.",
         "properties": {
           "id": {
             "anyOf": [
@@ -31,8 +31,67 @@
           },
           "args": {
             "additionalProperties": true,
-            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field}",
+            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field} or ${id.path[*].field}",
             "type": "object"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\""
+          },
+          "expect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED"
+          },
+          "on_error": {
+            "default": "stop",
+            "description": "Failure policy: stop (end the workflow, later steps skipped), skip (record the failure but continue; the workflow is still considered completed), retry (retry the step `retries` extra times, then stop)",
+            "enum": [
+              "stop",
+              "skip",
+              "retry"
+            ],
+            "type": "string"
+          },
+          "retries": {
+            "default": 1,
+            "description": "Extra attempts used when on_error=retry (default 1)",
+            "maximum": 5,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "foreach": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element"
+          },
+          "item_var": {
+            "default": "item",
+            "description": "Name bound to the current foreach element in args placeholders (default: item)",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
           }
         },
         "required": [

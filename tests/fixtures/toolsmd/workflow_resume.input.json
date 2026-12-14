@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_resume.input.json",
+  "type": "object",
+  "required": [
+    "state_artifact"
+  ],
+  "properties": {
+    "state_artifact": {
+      "description": "The workflow_run run_artifact ID (art_...) or a path to the saved state JSON",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "step_args": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxProperties": 20,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mapping step-id -> arguments merged into that step's args before resuming"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

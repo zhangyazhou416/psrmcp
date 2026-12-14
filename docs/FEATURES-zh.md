@@ -18,7 +18,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 
 后端缺失时服务器不崩溃:`pulsar_environment` 逐个报告 available/reason,依赖缺失后端的工具返回 `E_ENV_MISSING` 与提示。
 
-## 39 个工具(按处理链路分组)
+## 40 个工具(按处理链路分组)
 
 **环境与数据发现**
 
@@ -84,6 +84,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 |---|---|
 | `pipeline_reduce` ⏱ | 一次调用完成归约:inspect -> 折叠(dspsr)-> RFI 扫描/自动消噪 -> 标准轮廓 -> 测量;逐步报告状态与产物,失败时保留已完成步骤以便重试 |
 | `workflow_run` ⏱ | 通用有序多工具工作流:步骤间用 ${id.path} 占位符串接产物/结果;失败即中止链条,已完成步骤仍保留 |
+| `workflow_resume` ⏱ | 从失败/跳过的步骤继续已停止的 workflow_run,保留已完成结果;step_args 可在续跑前为某步骤合并新参数 |
 | `plan_processing` | 专家规划器:检查输入并为目标(fold/reduce/timing/polarization/…)返回可直接执行的 workflow_run 步骤计划,附理由、校验点与建议 |
 | `quality_check` | archive 质量评估:S/N、维度、RFI 离群比例、标准轮廓卡方、par DM 一致性、TOA 数;返回问题与下一步建议 |
 
@@ -138,5 +139,5 @@ timing_diagnose      诊断:离群 TOA、是否需要 DMX/JUMP
 
 - [TUTORIAL.md](TUTORIAL.md) — 使用教程(从安装到完整处理链实战)
 - [DESIGN.md](DESIGN.md) — 架构与执行模型
-- [TOOLS.md](TOOLS.md) — 39 个工具的完整 JSON Schema 契约
+- [TOOLS.md](TOOLS.md) — 40 个工具的完整 JSON Schema 契约
 - [INSTALL.md](INSTALL.md) — 软件栈一键安装

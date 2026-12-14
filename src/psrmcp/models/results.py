@@ -1,4 +1,4 @@
-"""Output models for all 39 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 40 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -990,9 +990,24 @@ class WorkflowStepStatus(str, Enum):
     SKIPPED = "skipped"
 
 
+class WorkflowItemReport(BaseModel):
+    """One element of a foreach step (index + status + its own result)."""
+    model_config = FORBID
+    index: int = Field(ge=0)
+    status: WorkflowStepStatus
+    duration_s: float = Field(default=0.0, ge=0)
+    summary: str | None = None
+    artifacts: list[str] = Field(default_factory=list)
+    error: ErrorBody | None = None
+    result: Any | None = None
+    attempts: int = Field(default=1, ge=1)
+
+
 class WorkflowStepReport(BaseModel):
-    """One workflow_run step: status, duration, produced artifact IDs and — for
-    completed steps — the tool's full structured result."""
+    """One workflow_run step: status, duration, produced artifact IDs and —
+    for completed steps — the tool's full structured result (a list for
+    foreach steps). `detail` explains skips/conditions; `attempts` counts
+    retries; `tolerated` marks a failure continued by on_error=skip."""
     model_config = FORBID
     id: str
     tool: str
@@ -1001,26 +1016,37 @@ class WorkflowStepReport(BaseModel):
     summary: str | None = None
     artifacts: list[str] = Field(default_factory=list)
     error: ErrorBody | None = None
-    result: dict[str, Any] | None = None
+    result: Any | None = None
+    detail: str | None = None
+    attempts: int = Field(default=1, ge=1)
+    tolerated: bool = False
+    items: list[WorkflowItemReport] | None = None
 
 
 class WorkflowRunResult(ToolResult):
-    """Ordered multi-tool chain. `succeeded=false` means a step failed and
-    the chain stopped; the completed steps keep their artifacts/results and
-    the remaining steps are listed as skipped."""
+    """Ordered multi-tool chain. `succeeded=false` means a non-tolerated step
+    failed and the chain stopped; completed steps keep their artifacts/
+    results and the remaining steps are listed as skipped. `run_id`/
+    `run_artifact` reference the persisted state used by workflow_resume."""
     model_config = FORBID
     succeeded: bool
     steps: list[WorkflowStepReport]
-    final_result: dict[str, Any] | None = None
+    final_result: Any | None = None
+    run_id: str | None = None
+    run_artifact: ArtifactRef | None = None
+    resumed: bool = False
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
         ok = sum(1 for s in self.steps if s.status == WorkflowStepStatus.OK)
         lines = [f"Workflow: {ok}/{len(self.steps)} step(s) completed"
-                 + ("" if self.succeeded else " — STOPPED at a failed step")]
+                 + ("" if self.succeeded else " — STOPPED at a failed step")
+                 + (f" (run {self.run_id})" if self.run_id else "")]
         for i, s in enumerate(self.steps, 1):
             mark = {"ok": "✓", "failed": "✗", "skipped": "-"}[s.status.value]
             line = f"- {mark} {i}. {s.id} ({s.tool})"
+            if s.detail:
+                line += f" [{s.detail}]"
             if s.summary:
                 line += f": {s.summary[:200]}"
             if s.artifacts:

@@ -435,6 +435,7 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `timing_diagnose` | true | false | true | false | no |
 | `pipeline_reduce` | false | false | true | false | yes |
 | `workflow_run` | false | false | true | false | yes |
+| `workflow_resume` | false | false | true | false | yes |
 | `plan_processing` | true | false | true | false | no |
 | `quality_check` | true | false | true | false | no |
 | `artifact_list` | true | false | true | false | no |
@@ -4732,7 +4733,7 @@ Semantic validation:
 
 ### 5.37 `workflow_run`
 
-**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` — e.g. `"${fold.artifact.artifact_id}"`, `"${scan.suggested_mask.channels}"`, `"${split.archives.0.artifact_id}"` (list indices are numeric). Step ids default to `step0`, `step1`, … and must be unique; `workflow_run` cannot call itself. Long-running step tools are forced to `execution_mode=sync` so the chain completes deterministically inside this call (the workflow itself is one long task: under `auto` it returns directly when it finishes within `long_job_threshold_s`, otherwise a `job_id`). Composite-tool rule: the first failure stops the chain, later steps are reported as `skipped`, completed steps keep their `artifacts` and `result` (the full structured output of that step), `succeeded=false` with a `W_WORKFLOW_STEP_FAILED` warning, and the failing step carries its `ErrorBody` in `error`. `final_result` is the last completed step's structured result when the workflow succeeds.
+**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` (e.g. `"${fold.artifact.artifact_id}"`, `"${scan.suggested_mask.channels}"`, `"${split.archives.0.artifact_id}"`) and wildcard lists `${id.path[*].field}` resolve to a list over every element. Step controls: `when` — condition evaluated before the step (syntax: `${id.path}` operands with `== != > >= < <=` joined by `and`/`or`, left-to-right; false skips the step and continues); `expect` — post-step assertion in the same syntax (the step's own result is in scope; failure marks the step `failed` with `E_PROCESS_FAILED`, detail `expectation failed`); `foreach` + `item_var` (default `item`) — the tool runs once per element of the list the expression resolves to, `${item...}` is bound to the element, the step `result` is the list of per-element results and `items` reports each element; `on_error` = `stop` (default: end the chain, later steps `skipped`) | `skip` (record the failure with `tolerated=true` and continue; the workflow still counts as succeeded and a `W_WORKFLOW_STEP_TOLERATED` warning is added) | `retry` (retry the step up to `retries` extra times, then stop). Long-running step tools are forced to `execution_mode=sync` so the chain completes deterministically inside this call. The run state (steps, per-step reports, structured results) is persisted as a JSON artifact (`run_artifact`, `run_id` `wf_...`) and can be continued with `workflow_resume`. `final_result` is the last completed step's structured result when the workflow succeeds.
 
 **Backend**: composite (any registered tool)
 **Long-running**: yes
@@ -4752,7 +4753,7 @@ Semantic validation:
     "steps": {
       "items": {
         "additionalProperties": false,
-        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text.",
+        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text. Wildcard list expansion `${id.path[*].field}`\nresolves to a list of the field over every element (e.g.\n`\"${split.archives[*].artifact_id}\"`). Optional `when`/`expect` conditions,\n`on_error` strategies and `foreach` batching extend the step.",
         "properties": {
           "id": {
             "anyOf": [
@@ -4774,8 +4775,67 @@ Semantic validation:
           },
           "args": {
             "additionalProperties": true,
-            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field}",
+            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field} or ${id.path[*].field}",
             "type": "object"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\""
+          },
+          "expect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED"
+          },
+          "on_error": {
+            "default": "stop",
+            "description": "Failure policy: stop (end the workflow, later steps skipped), skip (record the failure but continue; the workflow is still considered completed), retry (retry the step `retries` extra times, then stop)",
+            "enum": [
+              "stop",
+              "skip",
+              "retry"
+            ],
+            "type": "string"
+          },
+          "retries": {
+            "default": 1,
+            "description": "Extra attempts used when on_error=retry (default 1)",
+            "maximum": 5,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "foreach": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element"
+          },
+          "item_var": {
+            "default": "item",
+            "description": "Name bound to the current foreach element in args placeholders (default: item)",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
           }
         },
         "required": [
@@ -4824,12 +4884,36 @@ Semantic validation:
           "summary": {"type": ["string", "null"]},
           "artifacts": {"type": "array", "items": {"type": "string"}},
           "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
-          "result": {"type": ["object", "null"]}
+          "result": {},
+          "detail": {"type": ["string", "null"]},
+          "attempts": {"type": "integer", "minimum": 1},
+          "tolerated": {"type": "boolean"},
+          "items": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["index", "status", "duration_s", "artifacts"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0},
+                "status": {"enum": ["ok", "failed", "skipped"]},
+                "duration_s": {"type": "number", "minimum": 0},
+                "summary": {"type": ["string", "null"]},
+                "artifacts": {"type": "array", "items": {"type": "string"}},
+                "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+                "result": {},
+                "attempts": {"type": "integer", "minimum": 1}
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false
       }
     },
-    "final_result": {"type": ["object", "null"]},
+    "final_result": {},
+    "run_id": {"type": ["string", "null"]},
+    "run_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "resumed": {"type": "boolean"},
     "warnings": {
       "type": "array",
       "items": {"$ref": "#/$defs/Warning"}
@@ -5156,6 +5240,140 @@ Semantic validation:
 #### Error Codes
 
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`
+
+---
+
+
+### 5.40 `workflow_resume`
+
+**Purpose**: Continue a persisted `workflow_run` from where it stopped. Loads the workflow state artifact (`state_artifact`: a `run_artifact` ID such as `art_...` or a path), keeps the stored reports/results of completed steps, and re-runs only the steps that did not finish: the failed step and every step skipped because the chain stopped (condition-skipped steps and tolerated failures are considered done and are not re-run). `${id.path}` placeholders in the resumed steps keep working because the stored structured results are restored. `step_args` maps a step id to arguments merged into that step's args before resuming (e.g. fix a parameter of the failed step or add a missing one). The resumed run keeps the same `run_id`, commits a new state artifact, and reports `resumed=true`; if nothing is pending it returns the stored result with a `W_WORKFLOW_NOTHING_TO_RESUME` info warning. Long task; supports async and cancellation.
+
+**Backend**: psrmcp (workflow engine)
+**Long-running**: yes
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_resume.input.json",
+  "type": "object",
+  "required": [
+    "state_artifact"
+  ],
+  "properties": {
+    "state_artifact": {
+      "description": "The workflow_run run_artifact ID (art_...) or a path to the saved state JSON",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "step_args": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxProperties": 20,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mapping step-id -> arguments merged into that step's args before resuming"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_resume.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "steps", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "status", "duration_s", "artifacts"],
+        "properties": {
+          "id": {"type": "string"},
+          "tool": {"type": "string"},
+          "status": {"enum": ["ok", "failed", "skipped"]},
+          "duration_s": {"type": "number", "minimum": 0},
+          "summary": {"type": ["string", "null"]},
+          "artifacts": {"type": "array", "items": {"type": "string"}},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+          "result": {},
+          "detail": {"type": ["string", "null"]},
+          "attempts": {"type": "integer", "minimum": 1},
+          "tolerated": {"type": "boolean"},
+          "items": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["index", "status", "duration_s", "artifacts"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0},
+                "status": {"enum": ["ok", "failed", "skipped"]},
+                "duration_s": {"type": "number", "minimum": 0},
+                "summary": {"type": ["string", "null"]},
+                "artifacts": {"type": "array", "items": {"type": "string"}},
+                "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+                "result": {},
+                "attempts": {"type": "integer", "minimum": 1}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "final_result": {},
+    "run_id": {"type": ["string", "null"]},
+    "run_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "resumed": {"type": "boolean"},
+    "warnings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/Warning"}
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
 
 ---
 

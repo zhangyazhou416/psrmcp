@@ -88,7 +88,21 @@ _DOCS: dict[str, str] = {
         "```\n\n"
         "Tip: inspect a step's structured result names in TOOLS.md to build placeholder paths; "
         "any artifact id is at `<ref>.artifact_id` (e.g. `fold.artifact.artifact_id`, "
-        "`smooth.smoothed_archive.artifact_id`, `toa.tim_artifact.artifact_id`)."
+        "`smooth.smoothed_archive.artifact_id`, `toa.tim_artifact.artifact_id`).\n\n"
+        "## Advanced step controls\n"
+        "- Wildcard lists: `\"archives\": \"${split.archives[*].artifact_id}\"` expands a field "
+        "over every list element.\n"
+        "- `when`: `\"when\": \"${scan.suggested_mask.n_channels} > 0\"` skips the step when false "
+        "(conditions: `${id.path}` operands, `== != > >= < <=`, `and`/`or`).\n"
+        "- `expect`: `\"expect\": \"${measure.metrics.snr} > 8\"` fails the step when the assertion "
+        "is false.\n"
+        "- `foreach` + `item_var`: run one tool per list element, e.g. "
+        "`{\"id\": \"meas\", \"tool\": \"profile_measure\", \"foreach\": \"${split.archives[*].artifact_id}\", "
+        "\"args\": {\"archive\": \"${item}\"}}`; the step result is the list of per-element results.\n"
+        "- `on_error`: `stop` (default) | `skip` (tolerated failure, chain continues) | `retry` "
+        "with `retries`.\n"
+        "- The run state is saved in the result's `run_artifact`; `workflow_resume` with "
+        "`state_artifact` and optional `step_args` continues a stopped run from its failed/skipped steps."
     ),
 }
 

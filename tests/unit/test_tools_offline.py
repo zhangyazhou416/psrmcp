@@ -1808,3 +1808,240 @@ async def test_plan_processing_steps_use_registered_tools_and_valid_args(ctx, re
             assert spec is not None, (goal, step["tool"])
             bad = set(step["args"]) - set(spec.input_model.model_fields)
             assert not bad, (goal, step["tool"], bad)
+
+
+# ------------------------------------------------- workflow DSL v2
+
+def test_workflow_wildcard_and_condition_eval():
+    from psrmcp.tools.workflow import eval_condition, resolve_args
+
+    results = {
+        "a": {"n": 5, "list": [{"id": "art_1"}, {"id": "art_2"}], "empty": []},
+        "b": {"flag": True, "name": "x"},
+    }
+    assert resolve_args({"ids": "${a.list[*].id}"}, results) == {"ids": ["art_1", "art_2"]}
+    assert resolve_args({"elems": "${a.list[*]}"}, results)["elems"][0]["id"] == "art_1"
+    assert eval_condition("${a.n} > 3", results) is True
+    assert eval_condition("${a.n} >= 5 and ${b.flag}", results) is True
+    assert eval_condition("${a.n} < 3 or ${b.name} == 'x'", results) is True
+    assert eval_condition("${b.name} == 'y' or ${a.n} == 4", results) is False
+    assert eval_condition("${b.flag}", results) is True
+    assert eval_condition("${b.name}", results) is True
+
+    from psrmcp.errors import PsrmcpError
+
+    with pytest.raises(PsrmcpError):
+        eval_condition("${a.n} >", results)
+    with pytest.raises(PsrmcpError):
+        eval_condition("", results)
+
+
+async def test_workflow_when_skip_and_expect(ctx, registry, tmp_path, monkeypatch):
+    """`when` skips a step without failing the chain; a failing `expect`
+    marks the step failed."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")})
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "list", "tool": "artifact_list", "args": {}},
+            {"id": "skipped", "tool": "pulsar_environment",
+             "when": "${list.count} > 5"},
+            {"id": "runs", "tool": "profile_measure",
+             "args": {"archive": "obs.ar", "metrics": ["snr"], "generate_plot": False},
+             "when": "${list.count} == 0", "expect": "${runs.metrics.snr} > 10"},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert [s["status"] for s in body["steps"]] == ["ok", "skipped", "ok"]
+    assert "condition false" in body["steps"][1]["detail"]
+    assert body["run_id"].startswith("wf_") and body["run_artifact"]["artifact_id"]
+
+    # failing expect -> step failed, chain stops
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "meas", "tool": "profile_measure",
+             "args": {"archive": "obs.ar", "metrics": ["snr"], "generate_plot": False},
+             "expect": "${meas.metrics.snr} > 100"},
+            {"id": "after", "tool": "pulsar_environment"},
+        ],
+        "execution_mode": "sync",
+    })
+    body = out.structured_content
+    assert body["succeeded"] is False
+    assert [s["status"] for s in body["steps"]] == ["failed", "skipped"]
+    assert body["steps"][0]["detail"] == "expectation failed"
+    assert body["steps"][0]["error"]["code"] == ErrorCode.PROCESS_FAILED.value
+
+
+async def test_workflow_foreach_over_list(ctx, registry, tmp_path, monkeypatch):
+    """foreach runs one tool per list element; results are collected in order
+    and each element is reported in `items`."""
+    data = _archive_env(ctx, tmp_path)
+    # create two artifacts to list
+    from datetime import datetime, timezone
+
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    prov = Provenance(tool="t", tool_version="0", backend="b", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    for i in range(2):
+        ctx.store.commit_text(text=f"x{i}", filename=f"a{i}.ar",
+                              kind=ArtifactKind.ARCHIVE, format_name="PSRARCHIVE",
+                              provenance=prov)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")})
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "list", "tool": "artifact_list", "args": {}},
+            {"id": "meas", "tool": "profile_measure",
+             "foreach": "${list.artifacts[*].artifact_id}",
+             "args": {"archive": "${item}", "metrics": ["snr"], "generate_plot": False}},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    meas = body["steps"][1]
+    assert meas["status"] == "ok"
+    assert len(meas["result"]) == 2
+    assert all(r["metrics"]["snr"] == 42.5 for r in meas["result"])
+    assert [it["index"] for it in meas["items"]] == [0, 1]
+    assert meas["summary"] == "2/2 element(s) ok"
+
+
+async def test_workflow_on_error_skip_and_retry(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.rmfit._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    # skip: failing step tolerated, chain continues, workflow succeeded
+    ctx.runner = _ScriptedRunner({"psrmodel": (0, "", "Error::InvalidState\nincomplete polarization information\n")})
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "rvm", "tool": "rvm_fit", "args": {"archive": "obs.ar"},
+             "on_error": "skip"},
+            {"id": "after", "tool": "pulsar_environment"},
+        ],
+        "execution_mode": "sync",
+    })
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert body["steps"][0]["status"] == "failed"
+    assert body["steps"][0]["tolerated"] is True
+    assert body["steps"][1]["status"] == "ok"
+    assert any(w["code"] == "W_WORKFLOW_STEP_TOLERATED" for w in body["warnings"])
+
+    # retry: first psrmodel attempt fails, second succeeds
+    rvm_sample = (
+        "chisq=312.345/nfree=4 = 78.0863\n"
+        "psi_0=-12.5 deg\nphi_0=140.2 deg\nbeta =6.75 deg\nalpha=50.25 deg\n"
+    )
+
+    class _RetryRunner(_ScriptedRunner):
+        def __init__(self):
+            super().__init__({"psrmodel": (0, "", rvm_sample)})
+            self.n = 0
+
+        async def run(self, argv, **kw):
+            from psrmcp.execution.runner import CommandRecord, RunResult
+
+            if Path(argv[0]).name == "psrmodel":
+                self.n += 1
+                if self.n == 1:
+                    self.calls.append(list(argv))
+                    self.history.append(CommandRecord(
+                        argv=list(argv), cwd=None, exit_code=0, duration_s=0.01))
+                    return RunResult(
+                        argv=list(argv), exit_code=0, stdout=b"",
+                        stderr=b"Error::InvalidState\nincomplete polarization information\n",
+                        duration_s=0.01)
+            return await super().run(argv, **kw)
+
+    ctx.runner = _RetryRunner()
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "rvm", "tool": "rvm_fit", "args": {"archive": "obs.ar"},
+             "on_error": "retry", "retries": 1},
+        ],
+        "execution_mode": "sync",
+    })
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert body["steps"][0]["status"] == "ok"
+    assert body["steps"][0]["attempts"] == 2
+    assert body["steps"][0]["result"]["alpha_deg"] == 50.25
+
+
+async def test_workflow_resume_continues_stopped_run(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.rmfit._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _smooth_produce(name, cwd):
+        if name == "psrsmooth" and cwd:
+            (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({"psrsmooth": (0, "", ""),
+                              "psrmodel": (0, "", "Error::InvalidState\nincomplete polarization information\n"),
+                              "psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")},
+                             produce=_smooth_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "smooth", "tool": "profile_smooth", "args": {"archive": "obs.ar"}},
+            {"id": "rvm", "tool": "rvm_fit",
+             "args": {"archive": "${smooth.smoothed_archive.artifact_id}"}},
+            {"id": "measure", "tool": "profile_measure",
+             "args": {"archive": "${smooth.smoothed_archive.artifact_id}",
+                      "metrics": ["snr"], "generate_plot": False}},
+        ],
+        "execution_mode": "sync",
+    })
+    body = out.structured_content
+    assert body["succeeded"] is False
+    assert [s["status"] for s in body["steps"]] == ["ok", "failed", "skipped"]
+    run_id = body["run_id"]
+    state_id = body["run_artifact"]["artifact_id"]
+    assert state_id.startswith("art_")
+    smooth_calls = sum(1 for c in runner.calls if c[0] == "/fake/psrsmooth")
+    assert smooth_calls == 1
+
+    # fix the rvm step and resume
+    rvm_sample = (
+        "chisq=312.345/nfree=4 = 78.0863\n"
+        "psi_0=-12.5 deg\nphi_0=140.2 deg\nbeta =6.75 deg\nalpha=50.25 deg\n"
+    )
+    runner.responses["psrmodel"] = (0, "", rvm_sample)
+    out = await registry.dispatch("workflow_resume", {
+        "state_artifact": state_id,
+        "step_args": {"rvm": {"use_beta": True}},
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True and body["resumed"] is True
+    assert body["run_id"] == run_id
+    assert [s["status"] for s in body["steps"]] == ["ok", "ok", "ok"]
+    assert body["steps"][1]["result"]["alpha_deg"] == 50.25
+    assert body["steps"][2]["result"]["metrics"]["snr"] == 42.5
+    # the completed smooth step was NOT re-run
+    assert sum(1 for c in runner.calls if c[0] == "/fake/psrsmooth") == 1
+    # rvm call received the override
+    rvm_call = [c for c in runner.calls if c[0] == "/fake/psrmodel"][-1]
+    assert "--use_beta" in rvm_call
+
+    # resuming again reports nothing pending
+    out = await registry.dispatch("workflow_resume", {
+        "state_artifact": body["run_artifact"]["artifact_id"],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False
+    body2 = out.structured_content
+    assert any(w["code"] == "W_WORKFLOW_NOTHING_TO_RESUME" for w in body2["warnings"])
