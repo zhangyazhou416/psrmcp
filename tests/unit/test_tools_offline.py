@@ -2398,3 +2398,56 @@ async def test_profile_measure_width_and_polarization(ctx, registry, tmp_path, m
     body = out.structured_content
     assert body["metrics"]["polarization"] is None
     assert any(w["code"] == "W_POLARIZATION_UNAVAILABLE" for w in body["warnings"])
+
+
+async def test_flow_language_follows_env_and_config(ctx, registry, tmp_path, monkeypatch):
+    """Response flow headings/labels follow PSRMCP_LANG / server.language;
+    English is used outside Chinese settings."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5", "")})
+
+    # English via PSRMCP_LANG
+    monkeypatch.setenv("PSRMCP_LANG", "en")
+    out = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
+    text = out.content[0].text
+    assert "**Call flow**" in text and "**Reproduction commands**" in text
+    assert "**Processing flow**" in text
+    assert "📥 Input: obs.ar" in text
+    assert "📊 Result: Profile measurement: S/N = 42.5" in text
+    assert "调用流程" not in text and "复现命令" not in text and "处理流程" not in text
+
+    # pure internal tool also uses the English fallback note
+    out = await registry.dispatch("session_summary", {})
+    text = out.content[0].text
+    assert "No external command line was executed" in text
+
+    # config setting (auto env cleared) controls language
+    monkeypatch.delenv("PSRMCP_LANG", raising=False)
+    ctx.cfg.server.language = "zh"
+    out = await registry.dispatch("session_summary", {})
+    assert "**调用流程**" in out.content[0].text
+    ctx.cfg.server.language = "en"
+    out = await registry.dispatch("session_summary", {})
+    assert "**Call flow**" in out.content[0].text
+
+    # resource follows the same language
+    from psrmcp.resources import read_resource
+    md = (await read_resource(ctx, "pulsar://calls"))[0].text
+    assert "Session call flow" in md and "Processing flow" in md
+
+
+def test_resolve_language_precedence(monkeypatch):
+    from psrmcp import flow
+
+    monkeypatch.delenv("PSRMCP_LANG", raising=False)
+    assert flow.resolve_language("zh") == "zh"
+    assert flow.resolve_language("en") == "en"
+    monkeypatch.setenv("PSRMCP_LANG", "en")
+    assert flow.resolve_language("zh") == "en"  # env overrides config
+    monkeypatch.delenv("PSRMCP_LANG", raising=False)
+    monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
+    assert flow.resolve_language("auto") == "zh"
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    assert flow.resolve_language("auto") == "en"

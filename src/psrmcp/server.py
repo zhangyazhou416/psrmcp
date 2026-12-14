@@ -89,17 +89,24 @@ def create_server(cfg: Config):
         SERVER_NAME,
         version=__version__,
         instructions=(
-            "Every tool response from this server ends with a '**调用流程**' section "
-            "(a plain-text flow: 📥 input → ⚙️ tool · backend → 📤 output / 📊 result / "
-            "❌ error), a '**复现命令**' section with the exact command lines (argv, "
-            "working directory, env overrides, exit code, duration) that the user can "
-            "copy and run to reproduce the step — or a short note when no shell command "
-            "ran — and a '**处理流程**' section: ①, ②, ③ ... each step names the tool, "
-            "what it did (outcome summary) and its key parameters, so the user sees "
-            "what happened in each processing step. "
-            "ALWAYS relay ALL these blocks verbatim in your final answer — the "
-            "reproduction commands are the most important part. After chaining several "
-            "tools, also read the pulsar://calls "
+            "Every tool response from this server ends with a call-flow section "
+            "('**调用流程**' in Chinese mode, '**Call flow**' in English mode; a "
+            "plain-text flow: 📥 input → ⚙️ tool · backend → 📤 output / 📊 result / "
+            "❌ error), a reproduction-commands section ('**复现命令**' / '**Reproduction "
+            "commands**') with the exact command lines (argv, working directory, env "
+            "overrides, exit code, duration) that the user can copy and run to reproduce "
+            "the step — or a short note when no shell command ran — and a "
+            "processing-flow section ('**处理流程**' / '**Processing flow**'): ①, ②, ③ "
+            "... each step names the tool, what it did (outcome summary) and its key "
+            "parameters, so the user sees what happened in each processing step. "
+            "ALWAYS relay ALL these blocks in your final answer — the "
+            "reproduction commands are the most important part. The server's flow "
+            "headings/labels follow server.language (auto = process locale; PSRMCP_LANG "
+            "overrides); if the user's question is in another language, translate those "
+            "headings/labels/notes into the user's language when presenting them, while "
+            "keeping commands, paths, file names and artifact IDs unchanged. Always "
+            "answer the user in the same language as their question. After "
+            "chaining several tools, also read the pulsar://calls "
             "resource and include the session-wide diagram. "
             "For complex multi-step tasks prefer this expert flow: (1) plan_processing gives a "
             "validated workflow_run step plan for the goal and actual data; (2) run it "
@@ -149,6 +156,7 @@ def _init_config_template() -> str:
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2
+        language = "auto"        # auto | zh | en (auto: PSRMCP_LANG, else process locale)
 
         [data]
         read_roots = ["~/data"]

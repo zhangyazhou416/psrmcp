@@ -210,8 +210,10 @@ tempo2 on the same par/tim.
 - DM mismatch between par and header > 1% -> refold at the par DM or edit the header.
 - Signal processing errors: missing standard alignment (0 TOAs), npol<4 for polarization,
   no CAL info in archive (uncalibrated), psrstat chan loop only resolves `snr`.
-- Every response carries `**调用流程**` (a plain-text flow diagram), `**复现命令**` (copy-paste shell commands) and
-  `**处理流程**`; use the reproduction commands to reproduce any step manually.
+- Every response carries a call-flow section (`**调用流程**` / `**Call flow**` in Chinese/English mode),
+  a reproduction-commands section (`**复现命令**` / `**Reproduction commands**`) and a processing-flow
+  section (`**处理流程**` / `**Processing flow**`); headings/labels follow server.language
+  (auto/zh/en). Use the reproduction commands to reproduce any step manually.
 """
 
 def list_resources(ctx: AppContext) -> list[Resource]:
@@ -263,10 +265,12 @@ async def read_resource(ctx: AppContext, uri: str) -> list[TextResourceContents 
         return [TextResourceContents(uri=uri, mimeType=MIME_JSON, text=result.model_dump_json(indent=2))]
 
     if uri == "pulsar://calls":
-        md = flow.session_diagram(ctx.flow_log)
-        steps = flow.steps_diagram(ctx.flow_log)
+        lang = flow.resolve_language(getattr(ctx.cfg.server, "language", "auto"))
+        md = flow.session_diagram(ctx.flow_log, lang=lang)
+        steps = flow.steps_diagram(ctx.flow_log, lang=lang)
         if steps:
-            md += "\n\n## 处理流程（逐步）\n\n" + steps
+            heading = flow.get_text("steps_resource_heading", lang)
+            md += f"\n\n## {heading}\n\n" + steps
         return [TextResourceContents(uri=uri, mimeType=MIME_MD, text=md)]
 
     if parts and parts[0] == "docs":

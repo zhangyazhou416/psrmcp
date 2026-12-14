@@ -114,7 +114,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 ## 工程特性
 
 - **产物溯源**:每个结果都是 `art_xxx` 产物,记录 sha256、完整 provenance(命令 argv、参数、后端版本、父子谱系),工具间用 artifact ID 串流水线。
-- **调用流程与可复现命令**:每次工具响应末尾都附终端友好的纯文本 `调用流程` 流程(📥 输入 → ⚙️ 工具 · 后端 → 📤 输出/结果),并有始终存在的 `复现命令` 段落逐条列出实际执行的 shell 命令行(argv、工作目录、环境变量、退出码、耗时;未执行外部命令时明确说明),用户可手动复现任意一步;`处理流程` 步骤图逐步展示每步做了什么(工具、结果摘要、关键参数),会话级时间顺序视图与步骤图见 `pulsar://calls` 资源。
+- **调用流程与可复现命令**:每次工具响应末尾都附终端友好的纯文本 `调用流程` 流程(📥 输入 → ⚙️ 工具 · 后端 → 📤 输出/结果),并有始终存在的 `复现命令` 段落逐条列出实际执行的 shell 命令行(argv、工作目录、环境变量、退出码、耗时;未执行外部命令时明确说明),用户可手动复现任意一步;`处理流程` 步骤图逐步展示每步做了什么(工具、结果摘要、关键参数),会话级时间顺序视图与步骤图见 `pulsar://calls` 资源;流程图标签跟随 `server.language`/`PSRMCP_LANG`(auto/zh/en,默认按 locale),语言不一致时由客户端翻译为用户语言。
 - **安全沙盒**:路径白名单(拒 `..`/控制字符/symlink 逃逸)、命令只走 argv 数组不进 shell、rlimits、超时先 SIGTERM 后 SIGKILL 进程组、stderr 尾部落 log 产物。
 - **结构化输出**:每个工具返回 Markdown 摘要(content)+ 结构化 JSON(structuredContent);错误统一信封 `code/message/hint/retryable/log_artifact_id`,不暴露裸 traceback。
 - **绘图**:所有图走 Python matplotlib,以 PNG plot artifact 交付(轮廓、残差等),无 PGPLOT 依赖。

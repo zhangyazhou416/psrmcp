@@ -23,6 +23,7 @@ class ServerConfig:
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
+    language: str = "auto"  # auto | zh | en (auto: PSRMCP_LANG env, else process locale)
 
 
 @dataclass
@@ -122,6 +123,7 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("long_job_threshold_s", "long_job_threshold_s"),
             ("job_timeout_s", "job_timeout_s"),
             ("max_concurrent_jobs", "max_concurrent_jobs"),
+            ("language", "language"),
         ):
             if key in section:
                 _set(section, key, target, srv, bad)

@@ -143,17 +143,19 @@ class ToolRegistry:
                 job = structured.get("job") or {}
                 cmds = self.ctx.job_commands.get(job.get("job_id") or "", [])
             text = out.content[0].text if out.content else ""
+            lang = flow.resolve_language(getattr(self.ctx.cfg.server, "language", "auto"))
             summary_line = flow.first_line(text)
             diagram = flow.call_diagram(name, arguments, structured,
                                         ok=not out.is_error,
                                         error=structured.get("error"),
-                                        commands=cmds, summary=summary_line)
+                                        commands=cmds, summary=summary_line, lang=lang)
             self.ctx.flow_log.append(flow.record(
                 name, arguments, structured, ok=not out.is_error, commands=cmds,
                 summary=summary_line,
             ))
             if text:
-                text = text + "\n\n**调用流程**\n\n" + diagram
+                call_heading = flow.get_text("call_heading", lang)
+                text = text + f"\n\n**{call_heading}**\n\n" + diagram
                 accepted = structured.get("result_type") == "accepted"
                 if name == "job_get":
                     job = structured.get("job") or {}
@@ -161,13 +163,14 @@ class ToolRegistry:
                                                           "JobStatus.QUEUED",
                                                           "JobStatus.WORKING")
                 repro = flow.reproduction_block(cmds, self.ctx.ws.root,
-                                                tool=name, accepted=accepted)
+                                                tool=name, accepted=accepted, lang=lang)
                 if repro:
                     text += "\n\n" + repro
-                # 处理流程: step-by-step view — what each step did, in order
-                steps = flow.steps_diagram(self.ctx.flow_log)
+                # step-by-step view — what each step did, in order
+                steps = flow.steps_diagram(self.ctx.flow_log, lang=lang)
                 if steps:
-                    text += "\n\n**处理流程**\n\n" + steps
+                    steps_heading = flow.get_text("steps_heading", lang)
+                    text += f"\n\n**{steps_heading}**\n\n" + steps
                 out.content[0].text = text
         except Exception:  # noqa: BLE001
             log.debug("flow diagram failed for %s", name, exc_info=True)

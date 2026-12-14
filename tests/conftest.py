@@ -30,6 +30,13 @@ def _no_real_backends(monkeypatch):
     monkeypatch.setenv("PATH", clean)
 
 
+@pytest.fixture(autouse=True)
+def _default_language(monkeypatch):
+    """Pin the response language for deterministic assertions; i18n tests
+    override or clear PSRMCP_LANG explicitly."""
+    monkeypatch.setenv("PSRMCP_LANG", "zh")
+
+
 @dataclass
 class FakeRunner:
     """Records argv; returns canned results per binary basename."""

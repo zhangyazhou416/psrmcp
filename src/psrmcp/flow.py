@@ -16,6 +16,7 @@ result.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from datetime import datetime, timezone
@@ -29,6 +30,69 @@ _MAX_NODE = 70
 _SESSION_CAP = 50  # session diagram keeps the most recent N calls
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _STEPS_CAP = 30
+
+_STRINGS: dict[str, dict[str, str]] = {
+    "zh": {
+        "call_heading": "调用流程",
+        "repro_heading": "复现命令",
+        "steps_heading": "处理流程",
+        "input": "输入",
+        "output": "产物",
+        "result": "结果",
+        "done": "完成",
+        "more": "… 共 {n} 个",
+        "repro_copy": "**复现命令**（可直接复制执行）",
+        "repro_internal": "**复现命令**\n\n本次调用未执行外部命令行（`{tool}` 为 psrmcp 内部操作）；调用参数见 structuredContent。",
+        "repro_accepted": "**复现命令**\n\n任务已在后台运行；完成后调用 `job_get` 查看本次任务的复现命令。",
+        "staged_note": "> 注：`{ws}` 下的文件是本次调用复制的输入副本；复现时把该路径换成你的原文件，或先把它复制到该路径。",
+        "session_empty": "本会话还没有工具调用",
+        "session_header": "本会话调用流程（{n} 次调用，按时间顺序）：",
+        "steps_header": "处理流程（{n} 步，按执行顺序）：",
+        "steps_resource_heading": "处理流程（逐步）",
+        "params_paren": "（{p}）",
+    },
+    "en": {
+        "call_heading": "Call flow",
+        "repro_heading": "Reproduction commands",
+        "steps_heading": "Processing flow",
+        "input": "Input",
+        "output": "Output",
+        "result": "Result",
+        "done": "done",
+        "more": "… {n} total",
+        "repro_copy": "**Reproduction commands** (copy-paste to run)",
+        "repro_internal": "**Reproduction commands**\n\nNo external command line was executed (`{tool}` is an internal psrmcp operation); the call parameters are in structuredContent.",
+        "repro_accepted": "**Reproduction commands**\n\nThe task is running in the background; call `job_get` after it finishes to see its reproduction commands.",
+        "staged_note": "> Note: files under `{ws}` are staged input copies from this call; replace that path with your original file, or copy it there first.",
+        "session_empty": "No tool calls in this session yet",
+        "session_header": "Session call flow ({n} most recent calls, chronological):",
+        "steps_header": "Processing flow ({n} steps, in order):",
+        "steps_resource_heading": "Processing flow (step by step)",
+        "params_paren": " ({p})",
+    },
+}
+
+
+def resolve_language(setting: str | None = None) -> str:
+    """Resolve the response language: explicit config/env setting (zh/en)
+    wins over the process locale; anything else falls back to the locale
+    (zh* -> zh, otherwise en)."""
+    for candidate in (os.environ.get("PSRMCP_LANG"), setting):
+        value = (candidate or "").strip().lower()
+        if value and value != "auto":
+            if value.startswith("zh"):
+                return "zh"
+            if value.startswith("en"):
+                return "en"
+    loc = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
+           or os.environ.get("LANG") or "en").lower()
+    return "zh" if loc.startswith("zh") else "en"
+
+
+def get_text(key: str, lang: str | None = None, **fmt: object) -> str:
+    code = lang if lang in _STRINGS else resolve_language(lang)
+    template = _STRINGS[code][key]
+    return template.format(**fmt) if fmt else template
 
 
 def _clean(text: str, limit: int = _MAX_NODE) -> str:
@@ -133,9 +197,11 @@ def _output_names(artifacts: list[dict[str, Any]]) -> list[str]:
 def call_diagram(tool: str, arguments: dict[str, Any] | None,
                  structured: Any, *, ok: bool, error: dict[str, Any] | None = None,
                  commands: list[dict[str, Any]] | None = None,
-                 summary: str | None = None) -> str:
+                 summary: str | None = None, lang: str | None = None) -> str:
     """Terminal-friendly flow of ONE tool invocation:
     📥 input -> ⚙️ tool · backend -> 📤 output / 📊 result / ❌ error."""
+    code = lang if lang in _STRINGS else resolve_language(lang)
+    s = _STRINGS[code]
     args = arguments or {}
     artifacts = collect_artifacts(structured)
     inputs = _artifact_inputs(args)
@@ -151,55 +217,56 @@ def call_diagram(tool: str, arguments: dict[str, Any] | None,
     if not inputs:
         params = param_summary(args)
         if params:
-            tool_line += f"（{_label(params, 50)}）"
+            tool_line += s["params_paren"].format(p=_label(params, 50))
 
     blocks: list[list[str]] = []
     if inputs:
         if len(inputs) == 1:
-            blocks.append([f"📥 输入: {_label(inputs[0], 60)}"])
+            blocks.append([f"📥 {s['input']}: {_label(inputs[0], 60)}"])
         else:
             items = [f"   • {_label(name, 60)}" for name in inputs[:4]]
             if len(inputs) > 4:
-                items.append(f"   • … 共 {len(inputs)} 个")
-            blocks.append(["📥 输入:"] + items)
+                items.append(f"   • {s['more'].format(n=len(inputs))}")
+            blocks.append([f"📥 {s['input']}:"] + items)
     blocks.append([tool_line])
 
     if ok:
         if artifacts:
             names = _output_names(artifacts)
             if len(artifacts) == 1:
-                blocks.append([f"📤 产物: {names[0]}"])
+                blocks.append([f"📤 {s['output']}: {names[0]}"])
             else:
                 items = [f"   • {name}" for name in names]
                 if len(artifacts) > 4:
-                    items.append(f"   • … 共 {len(artifacts)} 个")
-                blocks.append([f"📤 产物（{len(artifacts)}）:"] + items)
+                    items.append(f"   • {s['more'].format(n=len(artifacts))}")
+                blocks.append([f"📤 {s['output']} ({len(artifacts)}):"] + items)
         else:
-            blocks.append([f"📊 结果: {_label(summary or '完成', 80)}"])
+            blocks.append([f"📊 {s['result']}: {_label(summary or s['done'], 80)}"])
     else:
-        code = _label((error or {}).get("code", "ERROR"), 30)
+        err_code = _label((error or {}).get("code", "ERROR"), 30)
         msg = _label((error or {}).get("message", ""), 90)
-        blocks.append([f"❌ {code}: {msg}"])
+        blocks.append([f"❌ {err_code}: {msg}"])
     return _fenced(_chain(blocks))
 
 
 def reproduction_block(commands: list[dict[str, Any]] | None,
                        ws_root: Any = None, *, tool: str | None = None,
-                       accepted: bool = False) -> str:
+                       accepted: bool = False, lang: str | None = None) -> str:
     """Copy-pasteable shell block of every command the call executed.
 
     Always returns a section when the call went through the tool layer: when
     no shell command ran it says so explicitly instead of omitting the block."""
+    code = lang if lang in _STRINGS else resolve_language(lang)
+    s = _STRINGS[code]
     cmds = commands or []
     if not cmds:
         if accepted:
-            return ("**复现命令**\n\n任务已在后台运行；完成后调用 `job_get` 查看本次任务的复现命令。")
+            return s["repro_accepted"]
         if tool:
-            return (f"**复现命令**\n\n本次调用未执行外部命令行（`{tool}` 为 psrmcp 内部操作）；"
-                    "调用参数见 structuredContent。")
+            return s["repro_internal"].format(tool=tool)
         return ""
     ws = str(ws_root) if ws_root is not None else ""
-    out: list[str] = ["**复现命令**（可直接复制执行）", "", "```bash"]
+    out: list[str] = [s["repro_copy"], "", "```bash"]
     staged = False
     for cmd in cmds[:8]:
         argv = cmd.get("argv") or []
@@ -231,8 +298,7 @@ def reproduction_block(commands: list[dict[str, Any]] | None,
     out.append("```")
     if staged:
         out.append("")
-        out.append(f"> 注：`{ws}` 下的文件是本次调用复制的输入副本；复现时把该路径换成你的原文件，"
-                   f"或先把它复制到该路径。")
+        out.append(s["staged_note"].format(ws=ws))
     return "\n".join(out)
 
 
@@ -264,11 +330,13 @@ def record(tool: str, arguments: dict[str, Any] | None, structured: Any, *,
     return entry
 
 
-def session_diagram(records: list[dict[str, Any]]) -> str:
+def session_diagram(records: list[dict[str, Any]], *, lang: str | None = None) -> str:
     """Chronological terminal-friendly flow of the session's tool calls."""
+    code = lang if lang in _STRINGS else resolve_language(lang)
+    s = _STRINGS[code]
     recent = records[-_SESSION_CAP:]
     if not recent:
-        return "```text\n本会话还没有工具调用\n```"
+        return f"```text\n{s['session_empty']}\n```"
     id_name: dict[str, str] = {}
     for rec in recent:
         for out in rec.get("outputs") or []:
@@ -301,7 +369,7 @@ def session_diagram(records: list[dict[str, Any]]) -> str:
         if first:
             lines.append("   " + _label(first, 70))
         blocks.append(lines)
-    header = f"本会话调用流程（{len(recent)} 次调用，按时间顺序）：\n\n"
+    header = s["session_header"].format(n=len(recent)) + "\n\n"
     return header + _fenced(_chain(blocks))
 
 
@@ -324,9 +392,11 @@ def param_summary(arguments: dict[str, Any] | None, limit: int = 3) -> str:
     return _clean(", ".join(parts), 70)
 
 
-def steps_diagram(records: list[dict[str, Any]]) -> str:
+def steps_diagram(records: list[dict[str, Any]], *, lang: str | None = None) -> str:
     """Step-by-step processing chain: ①, ②, ③ ... each line names the tool,
     what it did (outcome summary) and its key parameters; failed steps carry ❌."""
+    code = lang if lang in _STRINGS else resolve_language(lang)
+    s = _STRINGS[code]
     recent = records[-_STEPS_CAP:]
     if not recent:
         return ""
@@ -340,7 +410,7 @@ def steps_diagram(records: list[dict[str, Any]]) -> str:
             parts.append(f"— {_label(first, 80)}")
         params = rec.get("params")
         if params and params not in first:
-            parts.append(f"  （{_label(params, 60)}）")
+            parts.append(s["params_paren"].format(p=_label(params, 60)))
         blocks.append([" ".join(parts)])
-    header = f"处理流程（{len(recent)} 步，按执行顺序）：\n\n"
+    header = s["steps_header"].format(n=len(recent)) + "\n\n"
     return header + _fenced(_chain(blocks))

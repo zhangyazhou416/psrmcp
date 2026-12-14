@@ -39,6 +39,7 @@ Configuration is a single TOML file (the `PSRMCP_CONFIG` environment variable se
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # where artifacts and the job store live; job_timeout_s caps each task
+language = "auto"                   # flow-diagram language: auto | zh | en
 
 [data]
 read_roots = [                      # ★ security boundary: the server can only read data under these directories

@@ -39,6 +39,7 @@ uv run psrmcp --init-config ~/.psrmcp.toml      # 生成带注释的默认配置
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # 产物/任务库落点;job_timeout_s 控制单任务超时
+language = "auto"                   # 流程图语言:auto | zh | en
 
 [data]
 read_roots = [                      # ★ 安全边界:服务器只能读这些目录里的数据
