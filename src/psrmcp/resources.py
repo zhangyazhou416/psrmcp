@@ -210,7 +210,7 @@ tempo2 on the same par/tim.
 - DM mismatch between par and header > 1% -> refold at the par DM or edit the header.
 - Signal processing errors: missing standard alignment (0 TOAs), npol<4 for polarization,
   no CAL info in archive (uncalibrated), psrstat chan loop only resolves `snr`.
-- Every response carries `**调用流程**`, `**复现命令**` (copy-paste shell commands) and
+- Every response carries `**调用流程**` (a plain-text flow diagram), `**复现命令**` (copy-paste shell commands) and
   `**处理流程**`; use the reproduction commands to reproduce any step manually.
 """
 
@@ -226,8 +226,8 @@ def list_resources(ctx: AppContext) -> list[Resource]:
         Resource(
             uri="pulsar://calls",
             name="Session call flow",
-            description="Mermaid diagram of every tool call made in this session "
-                        "(inputs -> tool -> outputs); read after chaining tools to "
+            description="Terminal-friendly flow of every tool call made in this session "
+                        "(inputs -> tool -> outputs) plus the step-by-step processing chain; read after chaining tools to "
                         "review the pipeline as executed",
             mimeType=MIME_MD,
         ),

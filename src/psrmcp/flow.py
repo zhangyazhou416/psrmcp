@@ -1,14 +1,17 @@
 """Call-flow + reproducibility reporting (TOOLS.md 1.3).
 
-Every tool response carries:
-  - `**调用流程**`: a Mermaid flowchart of the invocation (inputs -> tool ->
-    executed commands -> outputs / error), and
-  - `**复现命令**`: the exact shell command lines the call executed (absolute
-    argv, working directory, env overrides, exit code, duration), so the user
-    can reproduce the step by hand.
+Every tool response carries terminal-friendly plain-text flow diagrams:
 
-`pulsar://calls` renders the accumulated session graph. All of this is
-best-effort decoration: generation must never break a tool result.
+  - `**调用流程**`: input -> tool -> output/result (or error) as an arrow chain
+  - `**复现命令**`: the exact shell command lines the call executed (argv,
+    working directory, env overrides, exit code, duration); always present —
+    pure internal calls explain that no shell command ran
+  - `**处理流程**`: the chronological step chain of the session (tool, outcome
+    summary, key parameters)
+
+`pulsar://calls` renders the accumulated session view in the same text form.
+All of this is best-effort decoration: generation must never break a tool
+result.
 """
 
 from __future__ import annotations
@@ -24,7 +27,8 @@ _SANITIZE = str.maketrans({
 })
 _MAX_NODE = 70
 _SESSION_CAP = 50  # session diagram keeps the most recent N calls
-_TASK = {"<": "‹", ">": "›"}  # keep mermaid node text safe
+_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+_STEPS_CAP = 30
 
 
 def _clean(text: str, limit: int = _MAX_NODE) -> str:
@@ -32,10 +36,21 @@ def _clean(text: str, limit: int = _MAX_NODE) -> str:
     return text[: limit - 1] + "…" if len(text) > limit else text
 
 
-def _clean_cmdtext(text: str, limit: int = 150) -> str:
-    """Command text for a mermaid node: sanitize, keep it readable."""
-    text = re.sub(r"\s+", " ", str(text)).strip().translate(_TASK)
-    return text[: limit - 1] + "…" if len(text) > limit else text
+def _label(text: Any, limit: int = _MAX_NODE) -> str:
+    return _clean(str(text), limit)
+
+
+def _step_no(i: int) -> str:
+    return _CIRCLED[i] if i < len(_CIRCLED) else f"({i + 1})"
+
+
+def first_line(text: str, limit: int = 90) -> str:
+    """First non-empty line of a response summary — the step's outcome."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return _clean(stripped, limit)
+    return ""
 
 
 def command_text(cmd: dict[str, Any]) -> str:
@@ -94,60 +109,94 @@ def _backend_of(artifacts: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _chain(blocks: list[list[str]]) -> list[str]:
+    """Join text blocks into a vertical flowchart with │/▼ connectors."""
+    lines: list[str] = []
+    for i, block in enumerate(blocks):
+        if i:
+            lines += ["      │", "      ▼"]
+        lines.extend(block)
+    return lines
+
+
+def _fenced(lines: list[str]) -> str:
+    return "```text\n" + "\n".join(lines) + "\n```"
+
+
+def _output_names(artifacts: list[dict[str, Any]]) -> list[str]:
+    return [
+        _label((a.get("path") or a["artifact_id"]).rsplit("/", 1)[-1], 48)
+        for a in artifacts[:4]
+    ]
+
+
 def call_diagram(tool: str, arguments: dict[str, Any] | None,
                  structured: Any, *, ok: bool, error: dict[str, Any] | None = None,
-                 commands: list[dict[str, Any]] | None = None) -> str:
-    """Mermaid flow of ONE tool invocation, including every executed command."""
+                 commands: list[dict[str, Any]] | None = None,
+                 summary: str | None = None) -> str:
+    """Terminal-friendly flow of ONE tool invocation:
+    📥 input -> ⚙️ tool · backend -> 📤 output / 📊 result / ❌ error."""
     args = arguments or {}
     artifacts = collect_artifacts(structured)
-    backend = _backend_of(artifacts)
-
-    lines = ["```mermaid", "flowchart LR"]
     inputs = _artifact_inputs(args)
-    for i, name in enumerate(inputs):
-        lines.append(f'  I{i}["📥 {name}"]')
-    label = f"⚙️ {tool}"
-    if backend:
-        label += f"\\n[{backend}]"
-    if not inputs and args:
-        params = _clean(str(args), 80)
-        label += f"\\n{params}"
-    lines.append(f'  T["{label}"]')
+    backend = _backend_of(artifacts)
+    if not backend and commands:
+        argv = (commands[0] or {}).get("argv") or []
+        if argv:
+            backend = str(argv[0]).rsplit("/", 1)[-1]
 
-    cmds = commands or []
-    for k, cmd in enumerate(cmds[:4]):
-        text = _clean_cmdtext(command_text(cmd), 100)
-        if text:
-            lines.append(f'  C{k}["💻 {text}"]')
-            lines.append(f"  T --> C{k}")
+    tool_line = f"⚙️ {tool}"
+    if backend:
+        tool_line += f" · {backend}"
+    if not inputs:
+        params = param_summary(args)
+        if params:
+            tool_line += f"（{_label(params, 50)}）"
+
+    blocks: list[list[str]] = []
+    if inputs:
+        if len(inputs) == 1:
+            blocks.append([f"📥 输入: {_label(inputs[0], 60)}"])
+        else:
+            items = [f"   • {_label(name, 60)}" for name in inputs[:4]]
+            if len(inputs) > 4:
+                items.append(f"   • … 共 {len(inputs)} 个")
+            blocks.append(["📥 输入:"] + items)
+    blocks.append([tool_line])
 
     if ok:
         if artifacts:
-            for j, a in enumerate(artifacts[:6]):
-                name = _clean((a.get("path") or a["artifact_id"]).rsplit("/", 1)[-1])
-                kind = _clean(a.get("kind", ""), 20)
-                lines.append(f'  O{j}["📤 {a["artifact_id"]}\\n{name} · {kind}"]')
-                lines.append(f"  T --> O{j}")
+            names = _output_names(artifacts)
+            if len(artifacts) == 1:
+                blocks.append([f"📤 产物: {names[0]}"])
+            else:
+                items = [f"   • {name}" for name in names]
+                if len(artifacts) > 4:
+                    items.append(f"   • … 共 {len(artifacts)} 个")
+                blocks.append([f"📤 产物（{len(artifacts)}）:"] + items)
         else:
-            rtype = structured.get("result_type", "completed") if isinstance(structured, dict) else "completed"
-            lines.append(f'  R["📤 {rtype}（只读结果）"]')
-            lines.append("  T --> R")
+            blocks.append([f"📊 结果: {_label(summary or '完成', 80)}"])
     else:
-        code = (error or {}).get("code", "ERROR")
-        msg = _clean((error or {}).get("message", ""), 80)
-        lines.append(f'  E["❌ {code}\\n{msg}"]')
-        lines.append("  T --> E")
-    for i in range(len(inputs)):
-        lines.append(f"  I{i} --> T")
-    lines.append("```")
-    return "\n".join(lines)
+        code = _label((error or {}).get("code", "ERROR"), 30)
+        msg = _label((error or {}).get("message", ""), 90)
+        blocks.append([f"❌ {code}: {msg}"])
+    return _fenced(_chain(blocks))
 
 
 def reproduction_block(commands: list[dict[str, Any]] | None,
-                       ws_root: Any = None) -> str:
-    """Copy-pasteable shell block of every command the call executed."""
+                       ws_root: Any = None, *, tool: str | None = None,
+                       accepted: bool = False) -> str:
+    """Copy-pasteable shell block of every command the call executed.
+
+    Always returns a section when the call went through the tool layer: when
+    no shell command ran it says so explicitly instead of omitting the block."""
     cmds = commands or []
     if not cmds:
+        if accepted:
+            return ("**复现命令**\n\n任务已在后台运行；完成后调用 `job_get` 查看本次任务的复现命令。")
+        if tool:
+            return (f"**复现命令**\n\n本次调用未执行外部命令行（`{tool}` 为 psrmcp 内部操作）；"
+                    "调用参数见 structuredContent。")
         return ""
     ws = str(ws_root) if ws_root is not None else ""
     out: list[str] = ["**复现命令**（可直接复制执行）", "", "```bash"]
@@ -202,7 +251,7 @@ def record(tool: str, arguments: dict[str, Any] | None, structured: Any, *,
         "inputs": _artifact_inputs(arguments or {}),
         "outputs": [
             {"id": a["artifact_id"],
-             "name": _clean((a.get("path") or a["artifact_id"]).rsplit("/", 1)[-1])}
+             "name": _label((a.get("path") or a["artifact_id"]).rsplit("/", 1)[-1])}
             for a in artifacts[:6]
         ],
         "backend": backend,
@@ -216,63 +265,44 @@ def record(tool: str, arguments: dict[str, Any] | None, structured: Any, *,
 
 
 def session_diagram(records: list[dict[str, Any]]) -> str:
-    """Combined Mermaid graph of the session's tool calls (most recent
-    _SESSION_CAP entries), edges chaining parent artifacts into later calls."""
+    """Chronological terminal-friendly flow of the session's tool calls."""
     recent = records[-_SESSION_CAP:]
-    lines = ["```mermaid", "flowchart TD"]
     if not recent:
-        lines.append('  EMPTY["本会话还没有工具调用"]')
-        lines.append("```")
-        return "\n".join(lines)
-    known_outputs: set[str] = set()
+        return "```text\n本会话还没有工具调用\n```"
+    id_name: dict[str, str] = {}
+    for rec in recent:
+        for out in rec.get("outputs") or []:
+            if isinstance(out, dict) and out.get("id"):
+                id_name[out["id"]] = out.get("name") or out["id"]
+    blocks: list[list[str]] = []
     for i, rec in enumerate(recent):
-        call = f"T{i}"
-        label = f"⚙️ {rec['tool']}"
-        if rec.get("backend"):
-            label += f"\\n[{rec['backend']}]"
-        if rec.get("command"):
-            label += f"\\n{_clean(rec['command'], 60)}"
-        if not rec.get("ok"):
-            label += f"\\n❌ {rec.get('error') or 'failed'}"
-        lines.append(f'  {call}["{_clean(label, 110)}"]')
-        for name in rec.get("inputs", []):
-            node = f"A_{re.sub(r'[^A-Za-z0-9]', '_', name)}"[:40]
-            if name not in known_outputs:
-                lines.append(f'  {node}["📥 {name}"]')
-            lines.append(f"  {node} --> {call}")
-            known_outputs.add(name)
-        for out in rec.get("outputs", []):
-            out_id = out["id"] if isinstance(out, dict) else out
-            out_name = out.get("name") if isinstance(out, dict) else out_id
-            node = f"A_{re.sub(r'[^A-Za-z0-9]', '_', out_id)}"[:40]
-            if out_id not in known_outputs:
-                lines.append(f'  {node}["📤 {out_id}\\n{_clean(out_name, 40)}"]')
-            lines.append(f"  {call} --> {node}")
-            known_outputs.add(out_id)
-    lines.append("```")
-    header = f"本会话调用流程（最近 {len(recent)} 次调用，完整 provenance 见各 artifact）：\n\n"
-    return header + "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# 处理流程: step-by-step view — what each step DID (action + params + result)
-# ---------------------------------------------------------------------------
-
-_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
-_STEPS_CAP = 30
-
-
-def _step_no(i: int) -> str:
-    return _CIRCLED[i] if i < len(_CIRCLED) else f"({i + 1})"
-
-
-def first_line(text: str, limit: int = 90) -> str:
-    """First non-empty line of a response summary — the step's outcome."""
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if stripped:
-            return _clean(stripped, limit)
-    return ""
+        mark = "" if rec.get("ok", True) else "❌ "
+        lines = [f"{_step_no(i)} {mark}{rec['tool']}"]
+        inputs: list[str] = []
+        for name in rec.get("inputs") or []:
+            disp = _label(id_name.get(name, name), 40)
+            if disp not in inputs:
+                inputs.append(disp)
+        outputs: list[str] = []
+        for out in rec.get("outputs") or []:
+            nm = out.get("name") if isinstance(out, dict) else out
+            nm = _label(nm or out, 40)
+            if nm and nm not in outputs:
+                outputs.append(nm)
+        flow_bits = []
+        if inputs:
+            flow_bits.append("📥 " + ", ".join(inputs[:3]) + ("…" if len(inputs) > 3 else ""))
+        if outputs:
+            flow_bits.append("📤 " + ", ".join(outputs[:3]) + ("…" if len(outputs) > 3 else ""))
+        if flow_bits:
+            lines.append("   " + " → ".join(flow_bits))
+        summary = rec.get("summary") or (rec.get("error") or "")
+        first = summary.splitlines()[0] if summary else ""
+        if first:
+            lines.append("   " + _label(first, 70))
+        blocks.append(lines)
+    header = f"本会话调用流程（{len(recent)} 次调用，按时间顺序）：\n\n"
+    return header + _fenced(_chain(blocks))
 
 
 def param_summary(arguments: dict[str, Any] | None, limit: int = 3) -> str:
@@ -295,26 +325,22 @@ def param_summary(arguments: dict[str, Any] | None, limit: int = 3) -> str:
 
 
 def steps_diagram(records: list[dict[str, Any]]) -> str:
-    """Step-by-step processing flowchart: one node per executed step, in
-    order, each labelled with WHAT the step did (tool action), the key
-    parameters it was given, and the outcome summary."""
+    """Step-by-step processing chain: ①, ②, ③ ... each line names the tool,
+    what it did (outcome summary) and its key parameters; failed steps carry ❌."""
     recent = records[-_STEPS_CAP:]
     if not recent:
         return ""
-    lines = ["```mermaid", "flowchart TD"]
+    blocks: list[list[str]] = []
     for i, rec in enumerate(recent):
         mark = "" if rec.get("ok", True) else "❌ "
         summary = rec.get("summary") or (rec.get("error") or "")
+        first = summary.splitlines()[0] if summary else ""
         parts = [f"{_step_no(i)} {mark}{rec['tool']}"]
-        if summary:
-            parts.append(_clean(summary, 80))
+        if first:
+            parts.append(f"— {_label(first, 80)}")
         params = rec.get("params")
-        if params and params not in summary:
-            parts.append(_clean(params, 60))
-        label = "<br/>".join(parts)
-        lines.append(f'  S{i}["{label}"]')
-        if i:
-            lines.append(f"  S{i - 1} --> S{i}")
-    lines.append("```")
+        if params and params not in first:
+            parts.append(f"  （{_label(params, 60)}）")
+        blocks.append([" ".join(parts)])
     header = f"处理流程（{len(recent)} 步，按执行顺序）：\n\n"
-    return header + "\n".join(lines)
+    return header + _fenced(_chain(blocks))

@@ -142,18 +142,26 @@ class ToolRegistry:
             if name == "job_get" and not cmds:
                 job = structured.get("job") or {}
                 cmds = self.ctx.job_commands.get(job.get("job_id") or "", [])
+            text = out.content[0].text if out.content else ""
+            summary_line = flow.first_line(text)
             diagram = flow.call_diagram(name, arguments, structured,
                                         ok=not out.is_error,
                                         error=structured.get("error"),
-                                        commands=cmds)
-            text = out.content[0].text if out.content else ""
+                                        commands=cmds, summary=summary_line)
             self.ctx.flow_log.append(flow.record(
                 name, arguments, structured, ok=not out.is_error, commands=cmds,
-                summary=flow.first_line(text),
+                summary=summary_line,
             ))
             if text:
                 text = text + "\n\n**调用流程**\n\n" + diagram
-                repro = flow.reproduction_block(cmds, self.ctx.ws.root)
+                accepted = structured.get("result_type") == "accepted"
+                if name == "job_get":
+                    job = structured.get("job") or {}
+                    accepted = str(job.get("status")) in ("queued", "working",
+                                                          "JobStatus.QUEUED",
+                                                          "JobStatus.WORKING")
+                repro = flow.reproduction_block(cmds, self.ctx.ws.root,
+                                                tool=name, accepted=accepted)
                 if repro:
                     text += "\n\n" + repro
                 # 处理流程: step-by-step view — what each step did, in order

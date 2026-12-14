@@ -1349,9 +1349,16 @@ async def test_dynamic_spectra_commits_table(ctx, registry, tmp_path, monkeypatc
 async def test_flow_diagram_appended_to_success(ctx, registry):
     out = await registry.dispatch("pulsar_environment", {})
     text = out.content[0].text
-    assert "```mermaid" in text and "调用流程" in text
-    assert "pulsar_environment" in text and "flowchart" in text
+    assert "**调用流程**" in text and "```text" in text
+    assert "⚙️ pulsar_environment" in text and "📊 结果:" in text
+    # 复现命令 section is always present (probe commands or the explicit note)
+    assert "**复现命令**" in text
     assert len(ctx.flow_log) == 1 and ctx.flow_log[0]["tool"] == "pulsar_environment"
+
+    # a pure internal tool explains that no external command ran
+    out = await registry.dispatch("session_summary", {})
+    text = out.content[0].text
+    assert "**复现命令**" in text and "未执行外部命令行" in text
 
 
 async def test_flow_diagram_on_error(ctx, registry):
@@ -1379,9 +1386,8 @@ async def test_flow_diagram_chains_artifacts(ctx, registry):
     from psrmcp.resources import read_resource
     blocks = await read_resource(ctx, "pulsar://calls")
     md = blocks[0].text
-    assert "flowchart TD" in md and "artifact_list" in md and "a.tim" in md or \
-        "📥" in md
-    assert "本会话调用流程" in md
+    assert "本会话调用流程" in md and "```text" in md
+    assert "artifact_list" in md and "a.tim" in md
 
 
 async def test_response_carries_reproduction_commands(ctx, registry, tmp_path, monkeypatch):
@@ -1401,8 +1407,10 @@ async def test_response_carries_reproduction_commands(ctx, registry, tmp_path, m
     assert "exit 0" in text
     # the command runs on the absolute resolved path, no cd needed
     assert f"/fake/psrstat -c snr {data / 'obs.ar'}" in text
-    # the command text also appears as a 💻 node in the diagram
-    assert "💻 /fake/psrstat" in text
+    # the terminal-friendly flow shows input -> tool -> result summary
+    assert "📥 输入: obs.ar" in text
+    assert "⚙️ profile_measure · psrstat" in text
+    assert "📊 结果: Profile measurement: S/N = 42.5" in text
 
 
 async def test_error_response_carries_reproduction_commands(ctx, registry, tmp_path, monkeypatch):
@@ -1416,7 +1424,7 @@ async def test_error_response_carries_reproduction_commands(ctx, registry, tmp_p
     assert out.is_error is True
     text = out.content[0].text
     assert "**复现命令**" in text and "/fake/psrmodel" in text
-    assert "💻 /fake/psrmodel" in text
+    assert "❌ E_INVALID_INPUT" in text and "⚙️ rvm_fit" in text
 
 
 async def test_job_get_reports_job_commands(ctx, registry, tmp_path, monkeypatch):
@@ -1464,7 +1472,7 @@ async def test_steps_diagram_describes_each_step(ctx, registry, tmp_path, monkey
     assert "② profile_measure" in text
     # what the step did: the outcome summary from the response
     assert "S/N = 42.5" in text
-    assert "S0 --> S1" in text          # steps chained in order
+    assert "      │\n      ▼" in text   # steps chained in order
     assert "archive=obs.ar" in text     # key parameter recorded
 
 

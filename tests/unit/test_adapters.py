@@ -695,11 +695,15 @@ def test_flow_diagram_escaping_and_session():
     commands = [{"argv": ["/opt/pulsar/bin/pam", "-f", "2", "-e", "tr", "src.ar"],
                  "cwd": "/ws/tmp/job1", "exit_code": 0, "duration_s": 0.4, "env": None}]
     diagram = flow.call_diagram("archive_transform", {"archive": "obs.ar"},
-                                structured, ok=True, commands=commands)
-    assert "flowchart LR" in diagram and "💻" in diagram
-    assert "/opt/pulsar/bin/pam -f 2" in diagram
-    assert "[" not in diagram.split("📥")[1].split("]")[0]  # node text sanitized
-    assert "art_x" in diagram and "a(1).ar" in diagram
+                                structured, ok=True, commands=commands,
+                                summary="Archive transform complete")
+    # simple three-node plain-text flow: input -> tool -> output
+    assert "```text" in diagram
+    assert "📥 输入: obs.ar" in diagram
+    assert "⚙️ archive_transform · pam" in diagram
+    assert "📤 产物: a(1).ar" in diagram  # node text sanitized ([ ] -> ( ))
+    assert "      │\n      ▼" in diagram
+    assert "pam -f 2" not in diagram  # commands live in the 复现命令 block
 
     # reproduction block: copy-pasteable, with cd + exit code comment
     repro = flow.reproduction_block(commands, ws_root="/ws")
@@ -721,21 +725,32 @@ def test_flow_diagram_escaping_and_session():
                             ok=False, error={"code": "E_INVALID_INPUT",
                                              "message": 'needs "Stokes" Q/U [npol<4]'})
     assert "❌ E_INVALID_INPUT" in err
-    label = err.split('E["')[1].split('"]')[0]  # the node label only
-    assert '"' not in label and "[npol<4]" not in label and "(npol<4)" in label
+    assert "(npol<4)" in err and "[npol<4]" not in err
+    assert "❌ E_INVALID_INPUT: needs 'Stokes' Q/U (npol<4)" in err
+
+    # fallback reproduction text when no external command ran
+    assert "未执行外部命令行" in flow.reproduction_block([], ws_root="/ws", tool="pulsar_environment")
+    assert "job_get" in flow.reproduction_block([], ws_root="/ws", tool="profile_smooth", accepted=True)
 
     records = [
         {"tool": "archive_merge", "ok": True, "inputs": ["a.ar", "b.ar"],
-         "outputs": ["art_1"], "backend": "psradd", "command": "psradd -o m.ar",
+         "outputs": [{"id": "art_1", "name": "merged.ar"}],
+         "backend": "psradd", "command": "psradd -o m.ar",
+         "summary": "Merged 2 archives -> art_1",
          "at": "2026-11-16T00:00:00+00:00"},
         {"tool": "profile_stability", "ok": True, "inputs": ["art_1"],
-         "outputs": ["art_2", "art_3"], "backend": "psrstability", "command": "",
+         "outputs": [{"id": "art_2", "name": "stable.0.ar"},
+                     {"id": "art_3", "name": "stable.1.ar"}],
+         "backend": "psrstability", "command": "",
+         "summary": "Profile stability: 2 averaged profile(s)",
          "at": "2026-11-16T00:01:00+00:00"},
     ]
     md = flow.session_diagram(records)
-    assert "archive_merge" in md and "profile_stability" in md
-    assert md.count("A_art_1") >= 2  # output of T0 feeds T1
-    assert flow.session_diagram([]).endswith("本会话还没有工具调用\"]\n```")
+    assert "① archive_merge" in md and "② profile_stability" in md
+    assert "📥 a.ar, b.ar → 📤 merged.ar" in md
+    assert "📥 merged.ar → 📤 stable.0.ar, stable.1.ar" in md
+    assert "      │\n      ▼" in md  # chronological chain
+    assert flow.session_diagram([]) == "```text\n本会话还没有工具调用\n```"
 
 
 def test_pam_never_emits_o_flag():
