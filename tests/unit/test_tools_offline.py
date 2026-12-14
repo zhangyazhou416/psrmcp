@@ -2355,3 +2355,38 @@ async def test_session_summary_overview(ctx, registry, tmp_path):
     # empty session suggests starting with plan_processing
     out = await registry.dispatch("session_summary", {})
     assert out.structured_content["recent_calls"] is not None
+
+
+async def test_profile_measure_width_and_polarization(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    vap4 = "J0437-4715 12:34 43:56 2.64 5.75e-3 1400.5 256 64 4 1024 16 600 PKS"
+    line = ("obs.ar snr=12.5 width=0.25 sumI=(1000+-5) sumP=(200+-3) "
+            "sumL=(150+-2) sumV=(30+-1)")
+    ctx.runner = _ScriptedRunner({"vap": (0, vap4, ""), "psrstat": (0, line, "")})
+
+    out = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr", "width", "polarization"],
+        "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    m = out.structured_content["metrics"]
+    assert m["snr"] == 12.5
+    assert m["width"]["fwhm_bins"] == 256.0
+    assert m["width"]["fwhm_deg"] == 90.0
+    assert m["width"]["fwhm_ms"] == pytest.approx(1.4375)
+    pol = m["polarization"]
+    assert pol["total_intensity"] == 1000.0
+    assert pol["degree_of_polarization"] == 0.2
+    assert pol["linear_fraction"] == 0.15
+    assert pol["circular_fraction"] == 0.03
+    assert out.structured_content["warnings"] == []
+
+    # npol=2 archive: polarization unavailable warning, no polarization dict
+    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, ""), "psrstat": (0, line, "")})
+    out = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr", "polarization"],
+        "generate_plot": False})
+    body = out.structured_content
+    assert body["metrics"]["polarization"] is None
+    assert any(w["code"] == "W_POLARIZATION_UNAVAILABLE" for w in body["warnings"])

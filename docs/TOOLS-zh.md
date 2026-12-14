@@ -2831,7 +2831,7 @@ MCP `tools/call` 返回：
 
 ### 5.18 `profile_measure`
 
-**用途**：测量 archive 的轮廓指标，例如 S/N、FWHM、流量和偏振参数。只读。`generate_plot=true` 时用 psrplot 的免显示 PNG 设备渲染（`profile` -> 流量-相位图，`phase_frequency` -> 频率-相位图）；渲染失败降级为 `W_PLOT_UNAVAILABLE` 警告。
+**用途**：测量 archive 的轮廓指标。只读。`snr` 来自 psrstat `snr`；`width` 查询 psrstat `width`（以 turn 为单位的脉宽，峰值 50% 处的 FWHM），并用档案 nbin 与周期换算为 `fwhm_bins`/`fwhm_deg`/`fwhm_ms`（psrstat 无有效宽度时给 `W_WIDTH_UNAVAILABLE`——此 PSRCHIVE 构建没有 `w50` 属性）；`dm` 读档案头部 DM；`polarization` 需要 4 个 Stokes 参数（npol=4），报告 psrstat `sumI/sumP/sumL/sumV` 的 on-pulse 原始 Stokes 和以及 `degree_of_polarization`/`linear_fraction`/`circular_fraction`（未偏振定标时分数为仪器值；npol<4 给 `W_POLARIZATION_UNAVAILABLE`）；`flux` 返回 `flux_mjy=null` 并给 `W_FLUX_UNCALIBRATED`，因为流量密度需要已流量定标的档案（来自 pac 的系统 scale/SEFD）——可用带 calibrator 的 `polarization_calibrate`，或用 `dynamic_spectra` 获取相对流量。`generate_plot=true` 时用 psrplot 的免显示 PNG 设备渲染（`profile` -> 流量-相位图，`phase_frequency` -> 频率-相位图）；渲染失败降级为 `W_PLOT_UNAVAILABLE` 警告。
 
 **后端**：psrstat / vap / psrchive Python 绑定  
 **长任务**：否  

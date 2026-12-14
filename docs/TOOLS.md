@@ -2830,7 +2830,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 ### 5.18 `profile_measure`
 
-**Purpose**: Measures profile metrics of an archive, such as S/N, FWHM, flux density, and polarization parameters. Read-only. With `generate_plot=true` the archive is rendered via psrplot's headless PNG device (`profile` -> flux-vs-phase, `phase_frequency` -> frequency-phase map); rendering failures degrade to a `W_PLOT_UNAVAILABLE` warning.
+**Purpose**: Measures profile metrics of an archive. Read-only. `snr` comes from psrstat `snr`; `width` queries psrstat `width` (pulse width in turns, FWHM at 50% of the peak) and converts to `fwhm_bins`/`fwhm_deg`/`fwhm_ms` using the archive nbin and period (`W_WIDTH_UNAVAILABLE` when psrstat returns no valid width — there is no `w50` attribute in this PSRCHIVE build); `dm` reads the archive header DM; `polarization` needs 4 Stokes parameters (npol=4) and reports the raw on-pulse Stokes sums from psrstat `sumI/sumP/sumL/sumV` plus `degree_of_polarization`/`linear_fraction`/`circular_fraction` (fractions are instrumental unless the archive is polarization-calibrated; npol<4 gives `W_POLARIZATION_UNAVAILABLE`); `flux` returns `flux_mjy=null` with `W_FLUX_UNCALIBRATED` because flux density requires a flux-calibrated archive (system scale/SEFD from pac) — use `polarization_calibrate` with calibrators, or `dynamic_spectra` for relative flux. With `generate_plot=true` the archive is rendered via psrplot's headless PNG device (`profile` -> flux-vs-phase, `phase_frequency` -> frequency-phase map); rendering failures degrade to a `W_PLOT_UNAVAILABLE` warning.
 
 **Backend**: psrstat / vap / psrchive Python bindings  
 **Long-running**: no  

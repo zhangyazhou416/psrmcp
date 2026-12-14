@@ -178,6 +178,26 @@ async def _standardize(ctx: AppContext, inp: ProfileStandardizeInput, progress) 
     return ProfileStandardizeResult(artifact=ref, nbin=nbin, snr=snr, warnings=warnings)
 
 
+def _estimate_value(raw: object) -> float | None:
+    """psrstat prints Estimate<double> values as "(value+-error)" (or
+    "(value +/- error)"); extract the value."""
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = s[1:-1]
+    try:
+        if "+/-" in s:
+            return float(s.split("+/-")[0].strip())
+        if "+-" in s:
+            return float(s.split("+-")[0].strip())
+        return float(s)
+    except ValueError:
+        return None
+
+
 async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> ProfileMeasureResult:
     started = utcnow()
     t0 = time.monotonic()
@@ -185,17 +205,36 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
     resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
     warnings: list[WarningInfo] = []
 
+    # archive metadata used for dm + width unit conversion + npol
+    meta: dict = {}
+    if any(m in inp.metrics for m in ("dm", "width", "polarization", "flux")):
+        from .dedispersion import _vap_meta
+
+        meta = await _vap_meta(ctx, resolved.resolved)
+
+    npol = int(meta.get("npol") or 0) if meta else 0
+    want_pol = "polarization" in inp.metrics
+    if want_pol and npol != 4:
+        warnings.append(WarningInfo(
+            code="W_POLARIZATION_UNAVAILABLE",
+            message=f"polarization metrics need 4 Stokes parameters (npol=4); "
+                    f"this archive has npol={npol or 'unknown'}",
+            severity="warning",
+        ))
+        want_pol = False
+
     expressions: list[str] = []
-    metric_by_index: list[str] = []
     if "snr" in inp.metrics:
         expressions.append("snr")
-        metric_by_index.append("snr")
     if "width" in inp.metrics:
-        expressions.append("w50")
-        metric_by_index.append("w50")
+        # psrstat's width attribute (turns, FWHM at 50% of the peak minus
+        # baseline); there is no "w50" attribute in this PSRCHIVE build
+        expressions.append("width")
+    if want_pol:
+        expressions.extend(["sumI", "sumP", "sumL", "sumV"])
 
     stats_binary = _psrchive_tool(ctx, "psrstat")
-    snr = width = None
+    parsed: dict = {}
     if expressions:
         progress("measuring", 0.4)
         try:
@@ -203,33 +242,69 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
                 psa.psrstat_cmd(stats_binary, str(resolved.resolved), expressions), timeout_s=120.0
             )
             parsed = psa.parse_psrstat(run.stdout_text)
-            for metric in metric_by_index:
-                if metric == "snr":
-                    snr = _optf(parsed.get("snr"))
-                else:
-                    w = _optf(parsed.get(metric))
-                    if w is not None:
-                        width = WidthInfo(fwhm_bins=w)
         except PsrmcpError as exc:
             warnings.append(WarningInfo(code="W_MEASURE_FAILED", message=str(exc.message), severity="warning"))
 
-    dm = None
-    if "dm" in inp.metrics:
-        from .dedispersion import _vap_meta
+    snr = _optf(parsed.get("snr")) if "snr" in inp.metrics else None
 
-        meta = await _vap_meta(ctx, resolved.resolved)
-        dm = _optf(meta.get("archive_dm"))
+    width: WidthInfo | None = None
+    if "width" in inp.metrics:
+        wturns = _optf(parsed.get("width"))
+        if wturns is not None and wturns > 0:
+            nbin = _optf(meta.get("nbin"))
+            period_s = _optf(meta.get("period_s"))
+            width = WidthInfo(
+                fwhm_bins=round(wturns * nbin, 3) if nbin else None,
+                fwhm_deg=round(wturns * 360.0, 4),
+                fwhm_ms=round(wturns * period_s * 1000.0, 6) if period_s else None,
+            )
+        else:
+            warnings.append(WarningInfo(
+                code="W_WIDTH_UNAVAILABLE",
+                message=f"psrstat returned no valid pulse width "
+                        f"(width={parsed.get('width')!r}); no width reported",
+                severity="warning",
+            ))
+
+    dm = _optf(meta.get("archive_dm")) if "dm" in inp.metrics else None
+
+    polarization = None
+    if want_pol:
+        sumI = _estimate_value(parsed.get("sumI"))
+        sumP = _estimate_value(parsed.get("sumP"))
+        sumL = _estimate_value(parsed.get("sumL"))
+        sumV = _estimate_value(parsed.get("sumV"))
+        if sumI is None:
+            warnings.append(WarningInfo(
+                code="W_POLARIZATION_UNAVAILABLE",
+                message="psrstat returned no polarization sums (sumI/sumP/sumL/sumV)",
+                severity="warning",
+            ))
+        else:
+            def _ratio(a: float | None, b: float | None) -> float | None:
+                if a is None or b is None or b == 0:
+                    return None
+                return round(a / b, 6)
+
+            polarization = {
+                "total_intensity": sumI,
+                "total_polarized": sumP,
+                "total_linear": sumL,
+                "total_circular": sumV,
+                "degree_of_polarization": _ratio(sumP, sumI),
+                "linear_fraction": _ratio(sumL, sumI),
+                "circular_fraction": _ratio(sumV, sumI),
+                "note": "raw on-pulse Stokes sums from psrstat (sumI/sumP/sumL/sumV); "
+                        "fractions are instrumental unless the archive is polarization-calibrated",
+            }
 
     if "flux" in inp.metrics:
         warnings.append(WarningInfo(
             code="W_FLUX_UNCALIBRATED",
-            message="flux calibration requires a calibrator; flux_mjy is not provided yet",
-            severity="warning",
-        ))
-    if "polarization" in inp.metrics:
-        warnings.append(WarningInfo(
-            code="W_POLARIZATION_SKIPPED",
-            message="polarization parameters depend on pac calibration; deferred to a later release",
+            message="flux_mjy requires a flux-calibrated archive (system scale/SEFD from pac); "
+                    "uncalibrated profile amplitudes are arbitrary units. Calibrate with "
+                    "polarization_calibrate (calibrators or calibrator_database), or use "
+                    "dynamic_spectra for relative flux; flux_mjy stays null",
             severity="warning",
         ))
 
@@ -247,7 +322,8 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
     )
     _ = prov
     return ProfileMeasureResult(
-        metrics=MeasureMetrics(snr=snr, width=width, flux_mjy=None, polarization=None, dm=dm),
+        metrics=MeasureMetrics(snr=snr, width=width, flux_mjy=None,
+                               polarization=polarization, dm=dm),
         plot_artifact=plot_artifact,
         warnings=warnings,
     )
