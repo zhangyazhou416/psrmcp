@@ -30,12 +30,11 @@ _DEFS: dict[str, PromptDef] = {
             "{pulsar_name_line}{dm_line}"
             "RFI policy: {rfi_policy}.\n\n"
             "Requirements:\n"
-            "1. First confirm backend availability with the environment and data discovery tools, then inspect the data metadata.\n"
-            "2. Before dedispersing, confirm the DM source (data header / catalog / user-supplied); ask when unsure.\n"
+            "1. Start with plan_processing (goal=reduce) on the input to obtain a validated workflow_run step plan; execute it with workflow_run. Consult pulsar://docs/handbook when in doubt.\n"
+            "2. Confirm backend availability and data metadata; before dedispersing confirm the DM source (header / catalog / user-supplied); ask when unsure.\n"
             "3. For RFI, scan first then clean; under the conservative policy prefer zapping fewer channels and record the mask.\n"
-            "4. Generate the standard profile and measure S/N and width; reference all products by artifact ID.\n"
-            "5. For long tasks use execution_mode=auto and poll with job_get; on failure read the log artifact first.\n"
-            "6. Report the key numbers from structured results at each step; never invent unmeasured values."
+            "4. After the run call quality_check on the cleaned archive and act on its recommendations (e.g. low S/N -> profile_optimize/pdmp).\n"
+            "5. Reference all products by artifact ID; report the key numbers from structured results at each step; never invent unmeasured values."
         ),
     ),
     "timing_analysis": PromptDef(
@@ -48,8 +47,8 @@ _DEFS: dict[str, PromptDef] = {
         template=(
             "Please run a timing analysis on par={par} and tim={tim} (backend: {backend}).\n\n"
             "Requirements:\n"
-            "1. Fit first; report n_toas, chi2/dof, RMS/WRMS, and the fitted parameters with uncertainties.\n"
-            "2. Then diagnose: outliers, JUMPs, DM information, residual distribution; watch for anomalous reduced chi2.\n"
+            "1. Check inputs with quality_check (par/tim) first, then fit with timing_fit; report n_toas, chi2/dof, RMS/WRMS, and the fitted parameters with uncertainties.\n"
+            "2. Run timing_diagnose: outliers, JUMPs, DM information, residual distribution; watch for anomalous reduced chi2; consult pulsar://docs/handbook.\n"
             "3. Clean the data following the diagnostics recommendations and refit, comparing RMS before and after.\n"
             "4. When interpreting parameters, give physical reasoning (spin/proper motion/binary) and note which parameters are held fixed without fitting.\n"
             "5. Reference all intermediate products (par/residuals/plot) by artifact ID."
@@ -79,6 +78,23 @@ _DEFS: dict[str, PromptDef] = {
             "1. Query the catalog for parameters and report key values (RA/Dec/DM/period).\n"
             "2. Export the .par and check the parameters it contains; if binary parameters are missing, advise on handling the W_BINARY_PARAMS_INCOMPLETE warning.\n"
             "3. State which downstream processing the par suits (dedispersion/timing) and its limitations (no proper motion, etc.)."
+        ),
+    ),
+    "expert_workflow": PromptDef(
+        description="Plan, run and verify a complex processing task (plan_processing -> workflow_run -> quality_check)",
+        arguments=(
+            ("goal", "Processing goal: fold|reduce|timing|polarization|single_pulse|stability|rfi_clean", True),
+            ("input", "Input data file or artifact ID", True),
+            ("pulsar_name", "Pulsar name (optional; inferred when omitted)", False),
+        ),
+        template=(
+            "Please execute a complex pulsar processing task: goal={goal}, input={input}.\n"
+            "{pulsar_name_line}\n"
+            "Requirements:\n"
+            "1. Call plan_processing with the goal and input (and pulsar_name if given); present the returned step plan and rationale.\n"
+            "2. Only if the plan's required inputs are satisfied, execute its steps with workflow_run; otherwise ask for the missing items first.\n"
+            "3. Call quality_check on the final archive (and standard_profile/par/tim when available); act on error-level issues and explain warning-level ones.\n"
+            "4. Report artifacts by ID, the reproduction commands, and the validation checks that passed or failed. Consult pulsar://docs/handbook for parameter choices."
         ),
     ),
     "compare_timing_models": PromptDef(
@@ -126,13 +142,15 @@ def get_prompt(name: str, arguments: dict[str, str] | None) -> list[PromptMessag
             kwargs[arg_name] = "(not provided)"
         else:
             kwargs[arg_name] = val
-    # Optional-context lines for reduce_observation; empty when unsupplied.
+    # Optional-context lines (only templates that mention them use these);
+    # absent arguments must yield an empty line, not a KeyError.
+    pname = kwargs.get("pulsar_name")
     kwargs["pulsar_name_line"] = (
-        "" if kwargs.get("pulsar_name") == "(not provided)"
-        else f"Pulsar: {kwargs['pulsar_name']}.\n"
+        "" if not pname or pname == "(not provided)" else f"Pulsar: {pname}.\n"
     )
+    dm = kwargs.get("dm")
     kwargs["dm_line"] = (
-        "" if kwargs.get("dm") == "(not provided)" else f"DM: {kwargs['dm']} pc cm^-3.\n"
+        "" if not dm or dm == "(not provided)" else f"DM: {dm} pc cm^-3.\n"
     )
     text = d.template.format(**kwargs)
     return [PromptMessage(role="user", content=TextContent(type="text", text=text))]

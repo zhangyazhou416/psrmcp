@@ -1,4 +1,4 @@
-"""Output models for all 37 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 39 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -1032,4 +1032,82 @@ class WorkflowRunResult(ToolResult):
             lines.append(line)
         for w in self.warnings:
             lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PlanStep(BaseModel):
+    """One planned workflow_run step (id, tool, args) — pass `steps` straight
+    to workflow_run."""
+    model_config = FORBID
+    id: str
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+class PlanProcessingResult(ToolResult):
+    """A ready-to-run workflow_run plan for the requested goal, with
+    per-step rationale, validation checkpoints and suggestions."""
+    model_config = FORBID
+    goal: str
+    input_summary: dict[str, Any] = Field(default_factory=dict)
+    steps: list[PlanStep] = Field(default_factory=list)
+    rationale: list[str] = Field(default_factory=list)
+    validation: list[str] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"Processing plan for goal '{self.goal}': {len(self.steps)} step(s)"]
+        if self.input_summary:
+            bits = [f"{k}={v}" for k, v in self.input_summary.items()
+                    if k in ("input", "format", "source_name", "pulsar_name", "nsubint",
+                             "nchan", "npol", "nbin", "freq_mhz")]
+            if bits:
+                lines.append("- Input: " + ", ".join(bits))
+        for i, step in enumerate(self.steps, 1):
+            why = f" — {self.rationale[i - 1]}" if i - 1 < len(self.rationale) else ""
+            lines.append(f"- {i}. `{step.id}` = {step.tool}{why}")
+        for v in self.validation:
+            lines.append(f"- ✓ check: {v}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        for s in self.suggestions:
+            lines.append(f"- 💡 {s}")
+        return "\n".join(lines)
+
+
+class QualityIssue(BaseModel):
+    model_config = FORBID
+    severity: Literal["info", "warning", "error"]
+    code: str
+    message: str
+    suggestion: str | None = None
+
+
+class QualityCheckResult(ToolResult):
+    """Quality assessment of an archive: measured metrics, issues with
+    severities and concrete next-step recommendations. `ok` is False when at
+    least one error-severity issue was found."""
+    model_config = FORBID
+    ok: bool
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    issues: list[QualityIssue] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        status = "OK" if self.ok else "ISSUES FOUND"
+        lines = [f"Quality check: {status}"]
+        if self.metrics:
+            bits = ", ".join(f"{k}={v}" for k, v in self.metrics.items() if v is not None)
+            if bits:
+                lines.append(f"- metrics: {bits}")
+        for issue in self.issues:
+            mark = {"info": "ℹ", "warning": "⚠", "error": "✗"}[issue.severity]
+            line = f"- {mark} [{issue.code}] {issue.message}"
+            if issue.suggestion:
+                line += f" -> {issue.suggestion}"
+            lines.append(line)
+        for rec in self.recommendations:
+            lines.append(f"- 💡 {rec}")
         return "\n".join(lines)

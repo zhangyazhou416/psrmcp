@@ -1,4 +1,4 @@
-"""Input models for all 37 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 39 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -1012,6 +1012,55 @@ class WorkflowRunInput(BaseModel):
             if step.tool == "workflow_run":
                 raise ValueError("workflow_run cannot call itself recursively")
         return self
+
+
+class PlanProcessingInput(BaseModel):
+    """Produce an executable workflow_run plan (step list with ${id.path}
+    placeholders) for a pulsar-processing goal, tailored to the actual input
+    data. The planner inspects the input (metadata/dimensions when it is a
+    folded archive), infers the pulsar name from the header or filename,
+    and returns steps + rationale + validation checkpoints. Read-only: it
+    does not run any processing."""
+
+    model_config = FORBID
+    goal: Literal["fold", "reduce", "timing", "polarization", "single_pulse",
+                  "stability", "rfi_clean"]
+    input: str = Field(description="Data file (raw .dada/.fil or folded archive) or artifact ID")
+    root: str | None = None
+    pulsar_name: str | None = Field(
+        default=None, description="Pulsar name; inferred from the archive header or filename when omitted")
+    ephemeris: str | None = Field(
+        default=None, description=".par path/artifact or pulsar name to fold/timing with")
+    dm: float | None = Field(default=None, gt=0, description="Explicit DM override for folding")
+    nchan: int | None = Field(default=None, ge=1, le=8192,
+                              description="Output channels for folding (default 1024)")
+    nbin: int | None = Field(default=None, ge=1, le=1048576,
+                             description="Phase bins for folding (default 1024)")
+    cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$",
+                             description="CUDA device list for GPU folding (-cuda)")
+    calibrators: list[str] | None = Field(
+        default=None, max_length=64,
+        description="Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)")
+    model: str | None = Field(
+        default=None, description="Polarization goal: pcm/pacv solution archive (alternative to calibrators)")
+
+
+class QualityCheckInput(BaseModel):
+    """Assess the processing quality of an archive (and optional standard
+    profile / par / tim): measures S/N, channel/sub-integration dimensions,
+    RFI outlier fraction, checks DM consistency against a par and TOA counts.
+    Returns metrics, issues (info/warning/error) and concrete next-step
+    recommendations. Read-only: creates no artifacts."""
+
+    model_config = FORBID
+    archive: str = Field(description="Archive file or artifact ID to assess")
+    root: str | None = None
+    standard_profile: str | None = Field(
+        default=None, description="Optional standard profile: adds a template chi^2 comparison")
+    par: str | None = Field(
+        default=None, description="Optional .par file/artifact: checks DM consistency with the header")
+    tim: str | None = Field(
+        default=None, description="Optional .tim file/artifact: checks TOA count and format")
 
 
 class JobGetInput(BaseModel):

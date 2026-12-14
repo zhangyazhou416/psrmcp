@@ -436,6 +436,8 @@ MCP `tools/call` 返回：
 | `timing_diagnose` | true | false | true | false | 否 |
 | `pipeline_reduce` | false | false | true | false | 是 |
 | `workflow_run` | false | false | true | false | 是 |
+| `plan_processing` | true | false | true | false | 否 |
+| `quality_check` | true | false | true | false | 否 |
 | `artifact_list` | true | false | true | false | 否 |
 | `artifact_delete` | false | true | false | false | 否 |
 | `job_get` | true | false | true | false | 否 |
@@ -4841,6 +4843,320 @@ MCP `tools/call` 返回：
 #### 错误码
 
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
+
+---
+
+
+### 5.38 `plan_processing`
+
+**用途**：面向复杂工作流的专家规划器。给定 `goal`（`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_clean`）和实际输入数据，先检查输入（已折叠 archive 读取格式/维度/源/频率/DM），从头部或文件名推断脉冲星名，返回可直接作为 `workflow_run` 的 `steps` 参数使用的步骤计划，附带每步 `rationale`、`validation` 校验点（如 `measure.metrics.snr > 8`、`toa.n_toas > 0`、`fit.fit.reduced_chi2 close to 1`）与 `suggestions`。原始数据得到 dspsr `fold` 步骤（`nchan`/`nbin` 默认 1024，给 `cuda` 时透传）；已折叠档案 `goal=timing` 串联 `ephemeris_export -> profile_standardize -> toa_extract -> timing_fit -> timing_diagnose`；`goal=polarization` 串联 `polarization_calibrate -> rotation_measure_fit -> rvm_fit`；其他目标遵循手册配方（`pulsar://docs/handbook`）。缺少脉冲星名/DM 来源、输入已折叠、缺少 calibrator、sub-integration 过少等都有警告。只读：不执行处理，不产生 artifact。
+
+**后端**：psrmcp（规划器；元数据检查委托 psrchive/psrcat）
+**长任务**：否
+**Annotations**：`readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
+  "type": "object",
+  "required": [
+    "goal",
+    "input"
+  ],
+  "properties": {
+    "goal": {
+      "enum": [
+        "fold",
+        "reduce",
+        "timing",
+        "polarization",
+        "single_pulse",
+        "stability",
+        "rfi_clean"
+      ],
+      "type": "string"
+    },
+    "input": {
+      "description": "Data file (raw .dada/.fil or folded archive) or artifact ID",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pulsar_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Pulsar name; inferred from the archive header or filename when omitted"
+    },
+    "ephemeris": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": ".par path/artifact or pulsar name to fold/timing with"
+    },
+    "dm": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Explicit DM override for folding"
+    },
+    "nchan": {
+      "anyOf": [
+        {
+          "maximum": 8192,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Output channels for folding (default 1024)"
+    },
+    "nbin": {
+      "anyOf": [
+        {
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Phase bins for folding (default 1024)"
+    },
+    "cuda": {
+      "anyOf": [
+        {
+          "maxLength": 32,
+          "pattern": "^\\d+(,\\d+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "CUDA device list for GPU folding (-cuda)"
+    },
+    "calibrators": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/plan_processing.output.json",
+  "type": "object",
+  "required": ["result_type", "goal", "steps", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "goal": {"type": "string"},
+    "input_summary": {"type": "object", "additionalProperties": true},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "args"],
+        "properties": {
+          "id": {"type": "string"},
+          "tool": {"type": "string"},
+          "args": {"type": "object", "additionalProperties": true}
+        },
+        "additionalProperties": false
+      }
+    },
+    "rationale": {"type": "array", "items": {"type": "string"}},
+    "validation": {"type": "array", "items": {"type": "string"}},
+    "suggestions": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`
+
+---
+
+### 5.39 `quality_check`
+
+**用途**：评估 archive（可选标准轮廓、par、tim）的处理质量并给出可执行的下一步建议。内部委托 `archive_inspect`（维度/源/频率/DM）、`profile_measure`（S/N、宽度）、`rfi_scan`（逐通道 S/N 离群比例）、`archive_compare`（给定 `standard_profile` 时给出加权归约卡方），读取 `par` 的 DM 行并与头部 DM 比较（差异 >1% 报 `W_QC_DM_MISMATCH`），统计 `tim` 中可解析的 TOA 数（0 个报 `E_QC_NO_TOAS`）。规则化问题及级别：`W_QC_VERY_LOW_SNR`（S/N<4，error）/`W_QC_LOW_SNR`（<8，warning）、`W_QC_SINGLE_CHANNEL`（nchan<=1）、`W_QC_NO_FULL_STOKES`（npol<4）、`W_QC_SINGLE_SUBINT`（nsub<2）、`W_QC_MANY_RFI`（>20% 通道被标）/`W_QC_MOSTLY_RFI`（>50%，error）、`W_QC_STANDARD_MISMATCH`（chi^2>2）。存在 error 级问题时 `ok=false`。只读：只调用只读检查，不产生 artifact。在 `workflow_run`/`pipeline_reduce` 之后调用，并按 `recommendations` 行动（如低 S/N → `profile_optimize` pdmp；高 RFI → `rfi_scan`/`rfi_zap`）。
+
+**后端**：组合（archive_inspect / profile_measure / rfi_scan / archive_compare）
+**长任务**：否
+**Annotations**：`readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/quality_check.input.json",
+  "type": "object",
+  "required": [
+    "archive"
+  ],
+  "properties": {
+    "archive": {
+      "description": "Archive file or artifact ID to assess",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "standard_profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional standard profile: adds a template chi^2 comparison"
+    },
+    "par": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional .par file/artifact: checks DM consistency with the header"
+    },
+    "tim": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional .tim file/artifact: checks TOA count and format"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/quality_check.output.json",
+  "type": "object",
+  "required": ["result_type", "ok", "metrics", "issues", "recommendations", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "ok": {"type": "boolean"},
+    "metrics": {"type": "object", "additionalProperties": true},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "code", "message"],
+        "properties": {
+          "severity": {"enum": ["info", "warning", "error"]},
+          "code": {"type": "string"},
+          "message": {"type": "string"},
+          "suggestion": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "recommendations": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`
 
 ---
 

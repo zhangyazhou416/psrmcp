@@ -93,6 +93,105 @@ _DOCS: dict[str, str] = {
 }
 
 
+_DOCS["handbook"] = """# Pulsar data processing handbook (expert playbook)
+
+Golden loop for complex tasks: **plan_processing** (validated step plan for the goal and
+actual data) -> **workflow_run** (execute the returned `steps`) -> **quality_check**
+(diagnose the result and act on recommendations). `pulsar://docs/workflows` has runnable
+step JSON examples.
+
+## 1. Folding and dedispersion (dspsr / dedisperse)
+- Raw voltage data (e.g. .dada) is coherently dedispersed; filterbank (.fil) input is
+  incoherently dedispersed (mode=coherent is ignored with a warning).
+- DM sources: `ephemeris` (.par path, par artifact, or pulsar name auto-exported from
+  psrcat) or `dm_override`. Never fold with DM=0 by accident: if neither is known, fetch
+  the ephemeris first (ephemeris_export) or query catalog_get.
+- Output channels: `nchan=N` emits `-F N:D` (dedispersion during the filterbank);
+  `filterbank_when` picks after/during/before; `inverse_filterbank` for -IF.
+- GPU: `cuda="0"` (or "0,1") can be 10x faster than CPU; `threads` picks CPU threads.
+- Time division: `integration_turns` (-turns, spin periods), `integration_length_s`
+  (-L seconds), `single_pulse` (-s), `nsubint` (-nsub, integrations per output archive),
+  `single_archive` (-A). These may emit multiple archives; the result lists all in
+  `artifacts`.
+- `output_format=psrfits` (recommended downstream) or `psrarchive`.
+- Check after fold: dimensions match the request (nchan/nbin/npol), warnings empty.
+
+## 2. RFI handling
+- `rfi_scan` (default psrchive_median) flags per-channel S/N outliers of the first
+  sub-integration using median/MAD: |snr - median| > threshold * 1.4826 * MAD, plus
+  missing/zero channels. Threshold guide: conservative 4-5, default 3, aggressive 2.5.
+  spectral_kurtosis needs clfd (E_ENV_MISSING if absent); bandpass is unsupported in
+  this PSRCHIVE build.
+- `rfi_zap` accepts explicit channels (from rfi_scan `suggested_mask.channels`) or auto.
+  Zapping is a flag write producing a new `.paz` archive; the input is never modified.
+- Sanity gates: flagged fraction > 50% is an error-level problem (band/receiver issue,
+  not just RFI); 20-50% warning. Re-scan after zapping and compare S/N.
+
+## 3. Profiles: standard, smoothing, measuring
+- Standard profile for TOAs: `profile_standardize` (pam -T, tscrunch to one subint).
+  Optionally `profile_smooth` first (sinc default or wavelet) to denoise.
+- `profile_measure`: S/N, width, DM; `generate_plot=true` renders via psrplot PNG.
+- S/N gates: >8 good; 4-8 low (try profile_optimize/pdmp, more data, lower RFI);
+  <4 error. `profile_optimize` searches period/DM by maximizing S/N (read-only,
+  returns corrections with errors).
+- `archive_compare` gives the weighted reduced chi2 between two archives
+  (e.g. archive vs standard); pre-scrunch flags p/f/t reconcile dimensions.
+
+## 4. TOAs and timing
+- Chain: ephemeris_export (par from psrcat) -> profile_standardize -> toa_extract
+  (pat, algorithm default PGS; include_snr=true adds per-TOA S/N; min_snr filters)
+  -> timing_fit (backend=pint recommended; weighting default 1/sigma^2) ->
+  timing_diagnose.
+- pat TOA algorithms: PGS (phase gradient, default), GIS, PIS, ZPS, SIS, FDM — pick a
+  different algorithm if the default yields noisy TOAs or 0 TOAs.
+- "pat: got 0 TOAs" means the standard profile does not match the archive (shape,
+  alignment, or wrong file): rebuild the standard at the same nbin/nsub conventions.
+- timing_fit PINT outputs the post-fit par artifact (`par_artifact`), fit statistics
+  (chi2/dof, RMS, WRMS) and parameters. tempo2 backend output parsing is partial;
+  prefer PINT unless tempo2 is specifically requested.
+- timing_diagnose checks outliers (MAD), reduced chi2, JUMP parameters, DM info and
+  residual distribution. Large reduced chi2 -> exclude outliers/JUMPs or add noise
+  parameters, then refit. Uniform weighting changes the statistics (W_UNIFORM_WEIGHTING).
+
+## 5. Polarization
+- Prerequisites: full Stokes (npol>=4 or calibrated data); npol=2 archives give
+  "incomplete polarization information" from psrmodel.
+- Calibration chain: `calibrator_database` (optional summary) then
+  `polarization_calibrate` with either `calibrators` (PolnCal/FluxCal scans) or `model`
+  (pcm/pacv solution) — exactly one source. Model types: singleaxis (default), polar
+  (-s), reception (-S). Matching criteria flags only relax pac's defaults.
+- pac exits 0 even on per-file errors; the tool verifies the output file. A 'P' suffix
+  means only polarization calibration matched (no flux calibrator); when
+  flux_calibration=false this is expected and silent.
+- `rotation_measure_fit` needs calibrated, tscrunched, dedispersed data; methods:
+  brute force, rm_range search, refine, quadratic (Noutsos+2008); save_rm_archive
+  writes the RM-corrected archive.
+- `rvm_fit` fits the rotating vector model (psrmodel): alpha, beta or zeta, psi0, phi0,
+  chi2. Use include/exclude/opm phase ranges to exclude orthogonal-mode regions.
+
+## 6. Profile variability and single pulses
+- `profile_pca`: PCA of sub-integration differences against a standard (needs multiple
+  sub-integrations); products include difference/eigenvector archives and eigenvalue
+  tables (one per phase bin).
+- `profile_stability`: chunked running-mean study over per-sub-int archives
+  (archive_split per_subint=1 first); n_profiles = n_archives - turns.
+- `single_pulse_analyze`: psrspa histograms (flux/poldeg/...), find_max_amplitude in
+  phase ranges, scatter_linear_pa, or find_pulses (giant-pulse search; exclusive of
+  histogram modes).
+- `dynamic_spectra`: psrflux per-pulse flux table (sub-int x channel ASCII).
+
+## 7. Quality gates and common failures
+- Low S/N -> profile_optimize (pdmp), longer integration, cleanup RFI, cuda for speed.
+- High RFI fraction -> rfi_scan/rfi_zap; re-check with quality_check.
+- Single channel (nchan=1) -> re-fold with nchan=1024; single subint -> multiple
+  integrations for timing/weights.
+- DM mismatch between par and header > 1% -> refold at the par DM or edit the header.
+- Signal processing errors: missing standard alignment (0 TOAs), npol<4 for polarization,
+  no CAL info in archive (uncalibrated), psrstat chan loop only resolves `snr`.
+- Every response carries `**调用流程**`, `**复现命令**` (copy-paste shell commands) and
+  `**处理流程**`; use the reproduction commands to reproduce any step manually.
+"""
+
 def list_resources(ctx: AppContext) -> list[Resource]:
     """Static entries plus artifacts from the current session."""
     items: list[Resource] = [

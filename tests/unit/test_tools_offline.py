@@ -1639,3 +1639,172 @@ async def test_workflow_validation(ctx, registry):
     assert out.is_error is False
     assert out.structured_content["succeeded"] is False
     assert out.structured_content["steps"][0]["error"]["code"] == ErrorCode.INVALID_INPUT.value
+
+
+# ------------------------------------------------------- plan_processing
+
+async def test_plan_processing_raw_reduce(ctx, registry, tmp_path):
+    data = _archive_env(ctx, tmp_path)
+    (data / "J0437-4715.dada").write_bytes(b"raw")
+
+    out = await registry.dispatch("plan_processing", {
+        "goal": "reduce", "input": "J0437-4715.dada", "nchan": 1024, "cuda": "0"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "reduce"
+    assert body["input_summary"]["folded"] is False
+    assert body["input_summary"]["source_name"] == "J0437-4715"
+    ids = [s["id"] for s in body["steps"]]
+    assert ids == ["fold", "scan", "zap", "standard", "measure"]
+    assert [s["tool"] for s in body["steps"]] == [
+        "dedisperse", "rfi_scan", "rfi_zap", "profile_standardize", "profile_measure"]
+    fold = body["steps"][0]["args"]
+    assert fold["input"] == "J0437-4715.dada"
+    assert fold["nchan"] == 1024 and fold["nbin"] == 1024
+    assert fold["ephemeris"] == "J0437-4715"  # inferred from filename
+    assert fold["cuda"] == "0"
+    assert body["steps"][2]["args"]["archive"] == "${fold.artifact.artifact_id}"
+    assert body["steps"][4]["args"]["standard_profile"] == "${standard.artifact.artifact_id}"
+    assert len(body["rationale"]) == len(body["steps"]) == 5
+    assert body["validation"] and body["suggestions"]
+
+
+async def test_plan_processing_folded_timing(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, "")})
+
+    out = await registry.dispatch("plan_processing", {"goal": "timing", "input": "obs.ar"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["input_summary"]["folded"] is True
+    assert body["input_summary"]["nchan"] == 64
+    ids = [s["id"] for s in body["steps"]]
+    assert ids == ["par", "standard", "toa", "fit", "diag"]
+    assert body["steps"][0]["tool"] == "ephemeris_export"
+    assert body["steps"][0]["args"]["pulsar"] == "J0437-4715"
+    fit = body["steps"][3]["args"]
+    assert fit["par"] == "${par.artifact.artifact_id}"
+    assert fit["tim"] == "${toa.tim_artifact.artifact_id}"
+    assert body["steps"][4]["args"]["par"] == "${fit.par_artifact.artifact_id}"
+
+
+async def test_plan_processing_polarization_and_fold_warning(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, "")})
+
+    out = await registry.dispatch("plan_processing", {
+        "goal": "polarization", "input": "obs.ar", "calibrators": ["hydra.pcal"]})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert [s["id"] for s in body["steps"]] == ["cal", "rm", "rvm"]
+    assert body["steps"][0]["args"]["calibrators"] == ["hydra.pcal"]
+    assert body["steps"][1]["args"]["archive"] == "${cal.calibrated_archive.artifact_id}"
+    assert body["steps"][2]["args"]["archive"] == "${rm.rm_archive.artifact_id}"
+
+    # already folded + goal=fold -> no steps and a clear warning
+    out = await registry.dispatch("plan_processing", {"goal": "fold", "input": "obs.ar"})
+    assert out.is_error is False
+    body = out.structured_content
+    assert body["steps"] == []
+    assert any(w["code"] == "W_PLAN_ALREADY_FOLDED" for w in body["warnings"])
+
+    # invalid goal rejected
+    out = await registry.dispatch("plan_processing", {"goal": "nope", "input": "obs.ar"})
+    assert out.is_error is True
+    assert out.structured_content["error"]["code"] == ErrorCode.INVALID_INPUT.value
+
+
+# ---------------------------------------------------------- quality_check
+
+async def test_quality_check_reports_issues_and_metrics(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    (data / "j0437.par").write_text("PSRJ J0437-4715\nDM 99.0\n", encoding="utf-8")
+    (data / "empty.tim").write_text("FORMAT 1\n", encoding="utf-8")
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    # VAP_DIMS gives nchan=64, npol=2, nbin=1024, nsub=16, dm=2.64
+    lines = []
+    for i in range(64):
+        lines.append(f"obs.ar chan={i} {90.0 if i < 20 else 10.0}")
+    lines.append("obs.ar snr=3.5 w50=0.1")
+    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, ""),
+                                  "psrstat": (0, "\n".join(lines) + "\n", "")})
+
+    out = await registry.dispatch("quality_check", {
+        "archive": "obs.ar", "par": "j0437.par", "tim": "empty.tim"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    metrics = body["metrics"]
+    assert metrics["nchan"] == 64 and metrics["npol"] == 2
+    assert abs(metrics["snr"] - 3.5) < 1e-6
+    assert abs(metrics["rfi_fraction"] - 20 / 64) < 1e-6
+    assert metrics["par_dm"] == 99.0
+    assert metrics["n_toas"] == 0
+    codes = {i["code"] for i in body["issues"]}
+    assert "W_QC_VERY_LOW_SNR" in codes
+    assert "W_QC_NO_FULL_STOKES" in codes
+    assert "W_QC_MANY_RFI" in codes
+    assert "W_QC_DM_MISMATCH" in codes
+    assert "E_QC_NO_TOAS" in codes
+    assert body["ok"] is False
+    assert body["recommendations"]
+
+
+async def test_quality_check_clean_archive_ok(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    # 4-pol multi-subint archive with strong S/N and no RFI outliers: use a
+    # custom vap row (nsub=8 nchan=64 npol=4 nbin=1024)
+    vap4 = "J0437-4715 12:34 43:56 2.64 5.75e-3 1400.5 256 64 4 1024 8 600 PKS"
+    lines = [f"obs.ar chan={i} 50.0" for i in range(64)]
+    lines.append("obs.ar snr=42.5 w50=0.1")
+    ctx.runner = _ScriptedRunner({"vap": (0, vap4, ""),
+                                  "psrstat": (0, "\n".join(lines) + "\n", "")})
+
+    out = await registry.dispatch("quality_check", {"archive": "obs.ar"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["ok"] is True
+    assert body["metrics"]["snr"] == 42.5
+    assert body["metrics"]["rfi_fraction"] == 0.0
+    codes = {i["code"] for i in body["issues"]}
+    assert codes == set()  # no issues for a clean 4-pol multi-subint profile
+
+
+def test_all_prompts_render_with_required_args():
+    """Every MCP prompt renders with its required arguments (optional ones
+    omitted) — guards the optional-context line handling."""
+    from psrmcp.prompts import _DEFS, get_prompt
+
+    for name, d in _DEFS.items():
+        args = {n: "x" for n, _desc, req in d.arguments if req}
+        msgs = get_prompt(name, args)
+        assert msgs and msgs[0].content.text
+
+
+async def test_plan_processing_steps_use_registered_tools_and_valid_args(ctx, registry, tmp_path):
+    """Every plan step names a registered tool and only uses that tool's
+    declared input fields."""
+    data = _archive_env(ctx, tmp_path)
+    (data / "J0437-4715.dada").write_bytes(b"raw")
+
+    for goal in ("fold", "reduce", "timing", "polarization", "single_pulse",
+                 "stability", "rfi_clean"):
+        out = await registry.dispatch("plan_processing", {
+            "goal": goal, "input": "J0437-4715.dada",
+            **({"calibrators": ["hydra.pcal"]} if goal == "polarization" else {})})
+        assert out.is_error is False, (goal, out.structured_content)
+        body = out.structured_content
+        assert body["steps"], goal
+        for step in body["steps"]:
+            spec = registry.spec(step["tool"])
+            assert spec is not None, (goal, step["tool"])
+            bad = set(step["args"]) - set(spec.input_model.model_fields)
+            assert not bad, (goal, step["tool"], bad)

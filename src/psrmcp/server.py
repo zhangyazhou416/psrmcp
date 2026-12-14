@@ -31,6 +31,7 @@ from .tools import (
     system as tools_system,
     timing as tools_timing,
     workflow as tools_workflow,
+    advisor as tools_advisor,
 )
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ _TOOL_MODULES = (
     tools_system, tools_data, tools_catalog, tools_archive,
     tools_dedispersion, tools_rfi, tools_profile, tools_singlepulse,
     tools_rmfit, tools_calibration, tools_timing, tools_pipeline,
-    tools_workflow, tools_artifacts,
+    tools_workflow, tools_advisor, tools_artifacts,
 )
 
 
@@ -52,7 +53,7 @@ def build_registry(ctx) -> ToolRegistry:
 
 
 def create_server(cfg: Config):
-    """Assemble the low-level MCP Server with all 37 tools / resources / prompts.
+    """Assemble the low-level MCP Server with all 39 tools / resources / prompts.
 
     SDK >= 2 takes handler callables in the constructor (the decorator API is
     gone): on_list_tools / on_call_tool / on_list_resources / on_read_resource /
@@ -98,6 +99,11 @@ def create_server(cfg: Config):
             "reproduction commands are the most important part. After chaining several "
             "tools, also read the pulsar://calls "
             "resource and include the session-wide diagram. "
+            "For complex multi-step tasks prefer this expert flow: (1) plan_processing gives a "
+            "validated workflow_run step plan for the goal and actual data; (2) run it "
+            "with workflow_run; (3) quality_check the result and act on its "
+            "recommendations. Consult the pulsar://docs/handbook and "
+            "pulsar://docs/workflows resources for processing knowledge and recipes. "
             "For complex multi-step tasks use workflow_run: compose the steps once with "
             "ordered {id, tool, args} entries and chain outputs with ${id.path} placeholders "
             "(e.g. ${fold.artifact.artifact_id}) instead of calling tools one by one. "
