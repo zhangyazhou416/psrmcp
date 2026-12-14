@@ -939,3 +939,40 @@ def test_dedisperse_option_defaults_emit_nothing():
     import pytest as _pytest
     with _pytest.raises(Exception):
         DedisperseInput(input="in.dada", ephemeris="p.par", set_attributes=["bad"])
+
+
+def test_tempo2_real_parsers():
+    """tempo2 2026.09.1 stdout table / RMS / residuals.dat parsing."""
+    stdout = (
+        "Results for PSR J0437-4715\n\n"
+        "RMS pre-fit residual = 191.536 (us), RMS post-fit residual = 8.000 (us)\n"
+        "Number of fit parameters: 1\n"
+        "Number of points in fit = 1023\n\n"
+        "PARAMETER       Pre-fit                   Post-fit                  Uncertainty   Difference   Fit\n"
+        "---------------------------------------------------------------------------------------------------\n"
+        "ELONG           50.469059178              50.469059178              0             0             N\n"
+        "F0 (s^-1)       173.687945664944          173.687945664944          1e-13         0             Y\n"
+        "DM (cm^-3 pc)   2.64539                   2.64539                   3e-05         0             N\n"
+        "TZRSITE         pks\n"
+    )
+    stats = t2a.parse_tempo2_output(stdout)
+    assert stats["rms_us"] == pytest.approx(8.0)
+    assert stats["n_toas"] == 1023 and stats["n_fit_params"] == 1
+    params = t2a.parse_tempo2_parameters(stdout)
+    names = {p["name"]: p for p in params}
+    assert set(names) == {"ELONG", "F0", "DM"}
+    assert names["F0"]["units"] == "s^-1" and names["F0"]["fitted"] is True
+    assert names["DM"]["units"] == "cm^-3 pc" and names["DM"]["fitted"] is False
+    assert names["F0"]["value"] == pytest.approx(173.687945664944)
+
+    rows = t2a.parse_tempo2_residuals(
+        "377.8992865 -0.0001019342167 3.59e-06\n"
+        "377.8992865 -3.899700132e-05 2.495e-06\n"
+        "garbage\n")
+    assert len(rows) == 2
+    assert rows[0][0] == pytest.approx(-0.0001019342167)
+    assert rows[1][1] == pytest.approx(2.495e-06)
+
+    assert t2a.tempo2_fit_cmd("tempo2", "p.par", "t.tim", outpar="out.par") == \
+        ["tempo2", "-f", "p.par", "t.tim", "-outpar", "out.par", "-residuals"]
+    assert t2a.parse_tempo2_parameters("no table here") == []

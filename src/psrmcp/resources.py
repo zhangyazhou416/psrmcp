@@ -39,6 +39,8 @@ _DOCS: dict[str, str] = {
         "3. `timing_fit` (backend=pint recommended) fits; inspect parameters and reduced chi2.\n"
         "4. `timing_diagnose` checks outliers/JUMPs/DM/residual distribution; clean per recommendations and refit.\n\n"
         "uniform weighting changes the statistics (W_UNIFORM_WEIGHTING warning); the default is 1/sigma^2.\n\n"
+        "Use `compare_timing_models` to fit with both PINT and tempo2 and compare parameters/residuals; "
+        "`session_summary` summarizes the session's artifacts and reusable products.\n\n"
         "For multiple epochs/archives use `pipeline_timing` (ephemeris -> standard profile -> "
         "pat TOA extraction per archive -> toa_merge -> timing_fit -> timing_diagnose; per-archive "
         "failures are tolerated). To combine existing .tim artifacts use `toa_merge`."
@@ -114,8 +116,10 @@ _DOCS["handbook"] = """# Pulsar data processing handbook (expert playbook)
 
 Golden loop for complex tasks: **plan_processing** (validated step plan for the goal and
 actual data) -> **workflow_run** (execute the returned `steps`) -> **quality_check**
-(diagnose the result and act on recommendations). `pulsar://docs/workflows` has runnable
-step JSON examples.
+(diagnose the result and act on recommendations). **session_summary** gives the current
+session's artifacts, reusable products and suggested next steps. `pulsar://docs/workflows`
+has runnable step JSON examples. Use **compare_timing_models** to cross-check PINT and
+tempo2 on the same par/tim.
 
 ## 1. Folding and dedispersion (dspsr / dedisperse)
 - Raw voltage data (e.g. .dada) is coherently dedispersed; filterbank (.fil) input is
@@ -163,9 +167,10 @@ step JSON examples.
   different algorithm if the default yields noisy TOAs or 0 TOAs.
 - "pat: got 0 TOAs" means the standard profile does not match the archive (shape,
   alignment, or wrong file): rebuild the standard at the same nbin/nsub conventions.
-- timing_fit PINT outputs the post-fit par artifact (`par_artifact`), fit statistics
-  (chi2/dof, RMS, WRMS) and parameters. tempo2 backend output parsing is partial;
-  prefer PINT unless tempo2 is specifically requested.
+- timing_fit outputs the post-fit par artifact (`par_artifact`), fit statistics
+  (chi2/dof, RMS, WRMS) and parameters for both PINT and tempo2 (tempo2 parsing
+  verified on 2026.09.1: -outpar/-residuals and the stdout parameter table). Use
+  compare_timing_models to fit with both and compare parameters/residuals.
 - timing_diagnose checks outliers (MAD), reduced chi2, JUMP parameters, DM info and
   residual distribution. Large reduced chi2 -> exclude outliers/JUMPs or add noise
   parameters, then refit. Uniform weighting changes the statistics (W_UNIFORM_WEIGHTING).

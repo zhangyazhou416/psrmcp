@@ -18,7 +18,7 @@ Design principles: **task-oriented, controlled parameters, structured results, f
 
 Missing backends do not crash the server: `pulsar_environment` reports available/reason for each one, and tools that depend on a missing backend return `E_ENV_MISSING` with a hint.
 
-## The 42 tools (grouped by processing pipeline)
+## The 44 tools (grouped by processing pipeline)
 
 **Environment and data discovery**
 
@@ -88,6 +88,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 | `workflow_resume` ⏱ | continue a stopped workflow_run from its failed/skipped steps, keeping completed results; step_args merges new arguments for a step before resuming |
 | `plan_processing` | expert planner: inspects the input and returns a ready-to-run workflow_run step plan for a goal (fold/reduce/timing/polarization/...) with rationale, validation checkpoints and suggestions |
 | `quality_check` | archive quality assessment: S/N, dimensions, RFI outlier fraction, standard-profile chi^2, par DM consistency, TOA count; returns issues and next-step recommendations |
+| `session_summary` | session overview: artifact counts/recent list with provenance, latest reusable products, recent calls, rule-based next-step suggestions |
 
 **Timing**
 
@@ -97,6 +98,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 | `toa_merge` | merge multiple TEMPO .tim files into one .tim artifact, sorted by MJD |
 | `timing_fit` ⏱ | PINT weighted fit (1/σ² or uniform); outputs a parameter table, reduced χ², WRMS, a residual plot, and the post-fit par |
 | `timing_diagnose` | residual diagnostics: outlier TOAs (MAD-based), high/low reduced χ², presence of JUMP parameters, DM information, distribution skewness/kurtosis, plus processing recommendations |
+| `compare_timing_models` ⏱ | fit the same par/tim with PINT and tempo2, compare per-backend statistics, common parameters (PINT − tempo2) and residuals |
 
 **Artifacts and job management**
 
@@ -141,5 +143,5 @@ The artifacts of every step (archives, .tim/.par, plots, logs) carry provenance 
 
 - [TUTORIAL.md](TUTORIAL.md) — usage tutorial (from installation to a full processing-chain walkthrough)
 - [DESIGN.md](DESIGN.md) — architecture and execution model
-- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 42 tools
+- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 44 tools
 - [INSTALL.md](INSTALL.md) — one-click installation of the software stack

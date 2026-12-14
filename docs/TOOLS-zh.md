@@ -435,12 +435,14 @@ MCP `tools/call` 返回：
 | `toa_merge` | false | false | true | false | 否 |
 | `timing_fit` | false | false | true | false | 是 |
 | `timing_diagnose` | true | false | true | false | 否 |
+| `compare_timing_models` | false | false | true | false | 是 |
 | `pipeline_timing` | false | false | true | false | 是 |
 | `pipeline_reduce` | false | false | true | false | 是 |
 | `workflow_run` | false | false | true | false | 是 |
 | `workflow_resume` | false | false | true | false | 是 |
 | `plan_processing` | true | false | true | false | 否 |
 | `quality_check` | true | false | true | false | 否 |
+| `session_summary` | true | false | true | false | 否 |
 | `artifact_list` | true | false | true | false | 否 |
 | `artifact_delete` | false | true | false | false | 否 |
 | `job_get` | true | false | true | false | 否 |
@@ -5736,17 +5738,297 @@ MCP `tools/call` 返回：
 ---
 
 
+### 5.43 `compare_timing_models`
+
+**用途**：对同一组 par/tim 分别用 PINT 和 tempo2 拟合后比较结果。两次拟合都通过 `timing_fit` 执行（PINT worker；tempo2 使用已验证的 `-outpar`/`-residuals` 契约——统计量来自 stdout 与 residuals 表，参数来自 stdout 参数表）。结果包含各后端摘要（`pint`、`tempo2`：n_toas、chi2、dof、reduced_chi2、rms_us、wrms_us、拟合后 par artifact、残差 artifact、图、参数表、警告）、两套输出共有参数的差异 `parameter_differences`（PINT − tempo2，含相对差异与不确定度）以及残差统计差异（`rms_difference_us`、`wrms_difference_us`、`reduced_chi2_difference`）。任一后端失败时 `succeeded=false`，另一后端的结果仍返回并附 `W_COMPARE_BACKEND_FAILED` 警告。推荐项会标出 RMS 差异超过 10% 或两者一致。
+
+**后端**：PINT + tempo2
+**长任务**：是
+**Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/compare_timing_models.input.json",
+  "type": "object",
+  "required": [
+    "par",
+    "tim"
+  ],
+  "properties": {
+    "par": {
+      "description": "Initial timing model .par (path or par artifact ID)",
+      "type": "string"
+    },
+    "tim": {
+      "description": "TOA .tim file (path or tim artifact ID)",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fit_params": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Parameters to fit (default: the par's FIT flags)"
+    },
+    "weighting": {
+      "default": "1/sigma^2",
+      "enum": [
+        "uniform",
+        "1/sigma^2"
+      ],
+      "type": "string"
+    },
+    "max_iterations": {
+      "default": 100,
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "generate_plot": {
+      "default": true,
+      "type": "boolean"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/compare_timing_models.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "parameter_differences", "recommendations", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "pint": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["backend"],
+          "properties": {
+            "backend": {"const": "pint"},
+            "n_toas": {"type": ["integer", "null"]},
+            "chi2": {"type": ["number", "null"]},
+            "dof": {"type": ["integer", "null"]},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "wrms_us": {"type": ["number", "null"]},
+            "par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+            "residuals_artifact": {"type": ["string", "null"]},
+            "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+            "parameters": {"type": "array", "items": {"type": "object"}},
+            "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "tempo2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["backend"],
+          "properties": {
+            "backend": {"const": "tempo2"},
+            "n_toas": {"type": ["integer", "null"]},
+            "chi2": {"type": ["number", "null"]},
+            "dof": {"type": ["integer", "null"]},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "wrms_us": {"type": ["number", "null"]},
+            "par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+            "residuals_artifact": {"type": ["string", "null"]},
+            "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+            "parameters": {"type": "array", "items": {"type": "object"}},
+            "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "parameter_differences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "pint_value", "tempo2_value", "difference"],
+        "properties": {
+          "name": {"type": "string"},
+          "pint_value": {"type": "number"},
+          "tempo2_value": {"type": "number"},
+          "difference": {"type": "number"},
+          "relative_difference": {"type": ["number", "null"]},
+          "pint_uncertainty": {"type": ["number", "null"]},
+          "tempo2_uncertainty": {"type": ["number", "null"]},
+          "units": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "rms_difference_us": {"type": ["number", "null"]},
+    "wrms_difference_us": {"type": ["number", "null"]},
+    "reduced_chi2_difference": {"type": ["number", "null"]},
+    "recommendations": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_TIMEOUT`
+
+---
+
+### 5.44 `session_summary`
+
+**用途**：一次只读调用总结当前会话：artifact 总数与 `counts_by_kind`；最近 `limit` 个 artifact（最新在前，含文件名、类型、格式、大小、provenance 工具与父级）；`reusable` —— 各可复用角色的最新 artifact ID（`latest_archive`、`latest_standard_profile`、`latest_ephemeris`（含 ephemeris/par）、`latest_tim`、`latest_mask`、`latest_plot`、`latest_workflow_state`（workflow-state artifact））；`include_calls=true` 时最近 10 次调用的 `recent_calls`（工具、成功标志、摘要、输出 artifact ID、时间）；以及规则化的 `suggested_next`（最新 workflow 状态 `succeeded=false` 时建议 `workflow_resume`；对最新 archive 建议 `quality_check`/`plan_processing`；有标准轮廓但无 tim 时建议 `toa_extract`；有 tim 与星历时建议 `timing_fit`/`compare_timing_models`；空会话给起步提示）。列表省略旧 artifact 时附 `W_SESSION_TRUNCATED` info 警告。
+
+**后端**：psrmcp（工作区存储 + 调用日志）
+**长任务**：否
+**Annotations**：`readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/session_summary.input.json",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "limit": {
+      "default": 100,
+      "description": "Maximum number of recent artifacts to list (counts cover all artifacts)",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_calls": {
+      "default": true,
+      "description": "Include the most recent tool calls",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/session_summary.output.json",
+  "type": "object",
+  "required": ["result_type", "total_artifacts", "counts_by_kind", "artifacts",
+               "reusable", "recent_calls", "suggested_next", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "total_artifacts": {"type": "integer", "minimum": 0},
+    "counts_by_kind": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["artifact_id", "filename", "kind", "format", "size_bytes"],
+        "properties": {
+          "artifact_id": {"type": "string"},
+          "filename": {"type": "string"},
+          "kind": {"type": "string"},
+          "format": {"type": "string"},
+          "size_bytes": {"type": "integer", "minimum": 0},
+          "tool": {"type": ["string", "null"]},
+          "parents": {"type": "array", "items": {"type": "string"}},
+          "created_at": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "reusable": {
+      "type": "object",
+      "properties": {
+        "latest_archive": {"type": ["string", "null"]},
+        "latest_standard_profile": {"type": ["string", "null"]},
+        "latest_ephemeris": {"type": ["string", "null"]},
+        "latest_tim": {"type": ["string", "null"]},
+        "latest_mask": {"type": ["string", "null"]},
+        "latest_plot": {"type": ["string", "null"]},
+        "latest_workflow_state": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "recent_calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool", "ok"],
+        "properties": {
+          "tool": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "summary": {"type": ["string", "null"]},
+          "outputs": {"type": "array", "items": {"type": "string"}},
+          "at": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_next": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`
+
+---
+
+
 ## 6. 未来工具
 
 以下工具不进入 MVP，但预留接口方向。
 
-### 6.1 `compare_timing_models`
-
-- **用途**：同一组 par/tim 分别用 PINT 和 tempo2 拟合，比较参数和残差
-- **输入**：`par`、`tim`、`fit_params?`
-- **输出**：两套拟合结果、参数差异、残差差异和 warnings
-
-### 6.2 `search_mode_process`
+### 6.1 `search_mode_process`
 
 - **用途**：搜索模式数据处理（PRESTO / SIGPROC / heimdall）
 - **输入**：`filterbank`、`dm_range`、`algorithm`

@@ -3,7 +3,7 @@
 Usage:
     uv run python examples/client_stdio.py [--config path/to/config.toml]
 
-Exits non-zero if fewer than 42 tools are listed or the round-trip fails.
+Exits non-zero if fewer than 44 tools are listed or the round-trip fails.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ EXPECTED_TOOLS = {
     "rfi_scan", "rfi_zap", "profile_standardize", "profile_measure", "profile_optimize", "profile_smooth", "profile_stability", "profile_pca", "single_pulse_analyze", "dynamic_spectra", "rotation_measure_fit",
     "rvm_fit",
     "polarization_calibrate", "calibrator_database",
-    "toa_extract", "toa_merge", "timing_fit", "timing_diagnose", "pipeline_timing",
+    "toa_extract", "toa_merge", "timing_fit", "timing_diagnose", "compare_timing_models", "pipeline_timing",
     "pipeline_reduce", "workflow_run", "workflow_resume", "plan_processing", "quality_check",
+    "session_summary",
     "artifact_list", "artifact_delete", "job_get", "job_cancel",
 }
 

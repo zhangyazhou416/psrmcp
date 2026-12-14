@@ -1,4 +1,4 @@
-"""Output models for all 42 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 44 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -1215,4 +1215,145 @@ class PipelineTimingResult(ToolResult):
             lines.append(f"- recommendation: {rec}")
         for w in self.warnings:
             lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class TimingModelSummary(BaseModel):
+    """One timing backend's fit result inside compare_timing_models."""
+    model_config = FORBID
+    backend: Literal["pint", "tempo2"]
+    n_toas: int | None = None
+    chi2: float | None = None
+    dof: int | None = None
+    reduced_chi2: float | None = None
+    rms_us: float | None = None
+    wrms_us: float | None = None
+    par_artifact: ArtifactRef | None = None
+    residuals_artifact: str | None = None
+    plot_artifacts: list[str] = Field(default_factory=list)
+    parameters: list[ParameterRow] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+
+class ParameterDifference(BaseModel):
+    """Difference of one parameter between PINT and tempo2 (pint - tempo2)."""
+    model_config = FORBID
+    name: str
+    pint_value: float
+    tempo2_value: float
+    difference: float
+    relative_difference: float | None = None
+    pint_uncertainty: float | None = None
+    tempo2_uncertainty: float | None = None
+    units: str | None = None
+
+
+class CompareTimingModelsResult(ToolResult):
+    """PINT vs tempo2 fit comparison: per-backend summaries, parameter
+    differences for parameters present in both outputs, and residual
+    statistics differences. succeeded=false when either backend failed."""
+    model_config = FORBID
+    succeeded: bool
+    pint: TimingModelSummary | None = None
+    tempo2: TimingModelSummary | None = None
+    parameter_differences: list[ParameterDifference] = Field(default_factory=list)
+    rms_difference_us: float | None = None
+    wrms_difference_us: float | None = None
+    reduced_chi2_difference: float | None = None
+    recommendations: list[str] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = ["Timing model comparison: " + ("PINT vs tempo2 complete" if self.succeeded
+                                                else "one backend failed")]
+        for label, m in (("PINT", self.pint), ("tempo2", self.tempo2)):
+            if m is None:
+                lines.append(f"- {label}: failed")
+                continue
+            bit = f"- {label}: {m.n_toas if m.n_toas is not None else '?'} TOA"
+            if m.reduced_chi2 is not None:
+                bit += f", reduced chi2 = {m.reduced_chi2:.3f}"
+            if m.rms_us is not None:
+                bit += f", RMS = {m.rms_us:.2f} us"
+            if m.wrms_us is not None:
+                bit += f", WRMS = {m.wrms_us:.2f} us"
+            lines.append(bit)
+        if self.parameter_differences:
+            lines.append(f"- parameter differences: {len(self.parameter_differences)} common parameter(s)")
+            for d in self.parameter_differences[:8]:
+                rel = f" ({d.relative_difference * 100:.2g}%)" if d.relative_difference is not None else ""
+                lines.append(f"  - {d.name}: PINT {d.pint_value:.8g} vs tempo2 {d.tempo2_value:.8g}"
+                             f", diff {d.difference:.3g}{rel}")
+        if self.rms_difference_us is not None:
+            lines.append(f"- RMS difference (PINT - tempo2): {self.rms_difference_us:.3f} us")
+        if self.wrms_difference_us is not None:
+            lines.append(f"- WRMS difference (PINT - tempo2): {self.wrms_difference_us:.3f} us")
+        for r in self.recommendations:
+            lines.append(f"- 💡 {r}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class SessionArtifactSummary(BaseModel):
+    model_config = FORBID
+    artifact_id: str
+    filename: str
+    kind: str
+    format: str
+    size_bytes: int
+    tool: str | None = None
+    parents: list[str] = Field(default_factory=list)
+    created_at: str | None = None
+
+
+class ReusableProducts(BaseModel):
+    """Latest artifact IDs per reusable role in this session."""
+    model_config = FORBID
+    latest_archive: str | None = None
+    latest_standard_profile: str | None = None
+    latest_ephemeris: str | None = None
+    latest_tim: str | None = None
+    latest_mask: str | None = None
+    latest_plot: str | None = None
+    latest_workflow_state: str | None = None
+
+
+class SessionRecentCall(BaseModel):
+    model_config = FORBID
+    tool: str
+    ok: bool
+    summary: str | None = None
+    outputs: list[str] = Field(default_factory=list)
+    at: str | None = None
+
+
+class SessionSummaryResult(ToolResult):
+    """Current session overview: artifact counts and recency, reusable
+    products, recent calls and suggested next steps."""
+    model_config = FORBID
+    total_artifacts: int = Field(ge=0)
+    counts_by_kind: dict[str, int] = Field(default_factory=dict)
+    artifacts: list[SessionArtifactSummary] = Field(default_factory=list)
+    reusable: ReusableProducts
+    recent_calls: list[SessionRecentCall] = Field(default_factory=list)
+    suggested_next: list[str] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"Session summary: {self.total_artifacts} artifact(s)"]
+        if self.counts_by_kind:
+            lines.append("- kinds: " + ", ".join(f"{k}={v}" for k, v in
+                                                  sorted(self.counts_by_kind.items())))
+        r = self.reusable
+        roles = [("archive", r.latest_archive), ("standard profile", r.latest_standard_profile),
+                 ("ephemeris/par", r.latest_ephemeris), ("tim", r.latest_tim),
+                 ("mask", r.latest_mask), ("workflow state", r.latest_workflow_state)]
+        active = [f"{name}: `{aid}`" for name, aid in roles if aid]
+        if active:
+            lines.append("- latest: " + "; ".join(active))
+        if self.suggested_next:
+            lines.append("- suggested next:")
+            for s in self.suggested_next:
+                lines.append(f"  - {s}")
         return "\n".join(lines)

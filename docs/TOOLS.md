@@ -434,12 +434,14 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `toa_merge` | false | false | true | false | no |
 | `timing_fit` | false | false | true | false | yes |
 | `timing_diagnose` | true | false | true | false | no |
+| `compare_timing_models` | false | false | true | false | yes |
 | `pipeline_timing` | false | false | true | false | yes |
 | `pipeline_reduce` | false | false | true | false | yes |
 | `workflow_run` | false | false | true | false | yes |
 | `workflow_resume` | false | false | true | false | yes |
 | `plan_processing` | true | false | true | false | no |
 | `quality_check` | true | false | true | false | no |
+| `session_summary` | true | false | true | false | no |
 | `artifact_list` | true | false | true | false | no |
 | `artifact_delete` | false | true | false | false | no |
 | `job_get` | true | false | true | false | no |
@@ -5735,17 +5737,297 @@ Semantic validation:
 ---
 
 
+### 5.43 `compare_timing_models`
+
+**Purpose**: Fit the same par/tim with PINT and with tempo2 separately and compare the results. Both fits run through `timing_fit` (PINT worker; tempo2 with the verified `-outpar`/`-residuals` contract — stats from stdout and the residuals table, parameters from the stdout parameter table). The result carries per-backend summaries (`pint`, `tempo2`: n_toas, chi2, dof, reduced_chi2, rms_us, wrms_us, post-fit par artifact, residuals artifact, plots, parameters, warnings), `parameter_differences` for the parameters present in both outputs (PINT − tempo2, with relative difference and uncertainties), and the residual-statistics differences (`rms_difference_us`, `wrms_difference_us`, `reduced_chi2_difference`). `succeeded=false` when either backend fails; the other backend's result is still returned and a `W_COMPARE_BACKEND_FAILED` warning is added. Recommendations flag RMS differences above 10% or complete agreement.
+
+**Backend**: PINT + tempo2
+**Long-running**: yes
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/compare_timing_models.input.json",
+  "type": "object",
+  "required": [
+    "par",
+    "tim"
+  ],
+  "properties": {
+    "par": {
+      "description": "Initial timing model .par (path or par artifact ID)",
+      "type": "string"
+    },
+    "tim": {
+      "description": "TOA .tim file (path or tim artifact ID)",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fit_params": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Parameters to fit (default: the par's FIT flags)"
+    },
+    "weighting": {
+      "default": "1/sigma^2",
+      "enum": [
+        "uniform",
+        "1/sigma^2"
+      ],
+      "type": "string"
+    },
+    "max_iterations": {
+      "default": 100,
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "generate_plot": {
+      "default": true,
+      "type": "boolean"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/compare_timing_models.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "parameter_differences", "recommendations", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "pint": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["backend"],
+          "properties": {
+            "backend": {"const": "pint"},
+            "n_toas": {"type": ["integer", "null"]},
+            "chi2": {"type": ["number", "null"]},
+            "dof": {"type": ["integer", "null"]},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "wrms_us": {"type": ["number", "null"]},
+            "par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+            "residuals_artifact": {"type": ["string", "null"]},
+            "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+            "parameters": {"type": "array", "items": {"type": "object"}},
+            "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "tempo2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["backend"],
+          "properties": {
+            "backend": {"const": "tempo2"},
+            "n_toas": {"type": ["integer", "null"]},
+            "chi2": {"type": ["number", "null"]},
+            "dof": {"type": ["integer", "null"]},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "wrms_us": {"type": ["number", "null"]},
+            "par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+            "residuals_artifact": {"type": ["string", "null"]},
+            "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+            "parameters": {"type": "array", "items": {"type": "object"}},
+            "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "parameter_differences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "pint_value", "tempo2_value", "difference"],
+        "properties": {
+          "name": {"type": "string"},
+          "pint_value": {"type": "number"},
+          "tempo2_value": {"type": "number"},
+          "difference": {"type": "number"},
+          "relative_difference": {"type": ["number", "null"]},
+          "pint_uncertainty": {"type": ["number", "null"]},
+          "tempo2_uncertainty": {"type": ["number", "null"]},
+          "units": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "rms_difference_us": {"type": ["number", "null"]},
+    "wrms_difference_us": {"type": ["number", "null"]},
+    "reduced_chi2_difference": {"type": ["number", "null"]},
+    "recommendations": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_TIMEOUT`
+
+---
+
+### 5.44 `session_summary`
+
+**Purpose**: Summarize the current session in one read-only call: total artifact count and `counts_by_kind`; the most recent `limit` artifacts newest-first with filename, kind, format, size, provenance tool and parents; `reusable` — the latest artifact ID per reusable role (`latest_archive`, `latest_standard_profile`, `latest_ephemeris` covering ephemeris/par, `latest_tim`, `latest_mask`, `latest_plot`, `latest_workflow_state` for a workflow-state artifact); the last 10 calls (`recent_calls`: tool, ok, summary, output artifact ids, time) when `include_calls=true`; and rule-based `suggested_next` items (resume a stopped workflow via `workflow_resume` when the latest workflow state has `succeeded=false`; `quality_check`/`plan_processing` on the latest archive; `toa_extract` when a standard profile exists but no tim does; `timing_fit`/`compare_timing_models` when tim and ephemeris are present; or a getting-started hint for an empty session). A `W_SESSION_TRUNCATED` info warning appears when older artifacts are omitted from the listing.
+
+**Backend**: psrmcp (workspace store + call journal)
+**Long-running**: no
+**Annotations**: `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/session_summary.input.json",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "limit": {
+      "default": 100,
+      "description": "Maximum number of recent artifacts to list (counts cover all artifacts)",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_calls": {
+      "default": true,
+      "description": "Include the most recent tool calls",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/session_summary.output.json",
+  "type": "object",
+  "required": ["result_type", "total_artifacts", "counts_by_kind", "artifacts",
+               "reusable", "recent_calls", "suggested_next", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "total_artifacts": {"type": "integer", "minimum": 0},
+    "counts_by_kind": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["artifact_id", "filename", "kind", "format", "size_bytes"],
+        "properties": {
+          "artifact_id": {"type": "string"},
+          "filename": {"type": "string"},
+          "kind": {"type": "string"},
+          "format": {"type": "string"},
+          "size_bytes": {"type": "integer", "minimum": 0},
+          "tool": {"type": ["string", "null"]},
+          "parents": {"type": "array", "items": {"type": "string"}},
+          "created_at": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "reusable": {
+      "type": "object",
+      "properties": {
+        "latest_archive": {"type": ["string", "null"]},
+        "latest_standard_profile": {"type": ["string", "null"]},
+        "latest_ephemeris": {"type": ["string", "null"]},
+        "latest_tim": {"type": ["string", "null"]},
+        "latest_mask": {"type": ["string", "null"]},
+        "latest_plot": {"type": ["string", "null"]},
+        "latest_workflow_state": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "recent_calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool", "ok"],
+        "properties": {
+          "tool": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "summary": {"type": ["string", "null"]},
+          "outputs": {"type": "array", "items": {"type": "string"}},
+          "at": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_next": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`
+
+---
+
+
 ## 6. Future Tools
 
 The following tools are out of MVP scope but reserve the interface direction.
 
-### 6.1 `compare_timing_models`
-
-- **Purpose**: fit the same par/tim with PINT and with tempo2, then compare parameters and residuals
-- **Input**: `par`, `tim`, `fit_params?`
-- **Output**: both fit results, parameter differences, residual differences, and warnings
-
-### 6.2 `search_mode_process`
+### 6.1 `search_mode_process`
 
 - **Purpose**: search-mode data processing (PRESTO / SIGPROC / heimdall)
 - **Input**: `filterbank`, `dm_range`, `algorithm`

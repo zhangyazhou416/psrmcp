@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -15,14 +16,17 @@ from ..errors import ErrorCode, PsrmcpError
 from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
 from ..models.common import ArtifactKind, WarningInfo
-from ..models.inputs import TimingDiagnoseInput, TimingFitInput, ToaExtractInput, ToaMergeInput
+from ..models.inputs import CompareTimingModelsInput, TimingDiagnoseInput, TimingFitInput, ToaExtractInput, ToaMergeInput
 from ..models.results import (
+    CompareTimingModelsResult,
     DiagnoseSummary,
     Finding,
     FitStats,
+    ParameterDifference,
     ParameterRow,
     TimingDiagnoseResult,
     TimingFitResult,
+    TimingModelSummary,
     ToaExtractResult,
     ToaMergeResult,
     ToaSnrStats,
@@ -50,6 +54,19 @@ def register(reg: ToolRegistry) -> None:
         input_model=TimingFitInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_fit,
+        long_task=True,
+    ))
+    reg.add(ToolSpec(
+        name="compare_timing_models",
+        description="Fit the same par/tim with PINT and with tempo2 separately and compare "
+                    "them: per-backend fit statistics (chi2/dof, RMS, WRMS), post-fit par and "
+                    "residual artifacts, the parameters present in both outputs with their "
+                    "differences (PINT - tempo2), and residual-statistics differences. "
+                    "succeeded=false when either backend fails (the other backend's result "
+                    "is still returned). Long task; supports async and cancellation.",
+        input_model=CompareTimingModelsInput,
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        handler=_compare,
         long_task=True,
     ))
     reg.add(ToolSpec(
@@ -260,10 +277,16 @@ async def _fit_pint(ctx: AppContext, inp: TimingFitInput, par_p: Path, tim_p: Pa
 
 async def _fit_tempo2(ctx: AppContext, inp: TimingFitInput, par_p: Path, tim_p: Path,
                       job_tmp: Path, warnings: list):  # noqa: ANN001
-    """Run tempo2 -resid 2; returns (stats, postfit_par_path, argv). TODO(contract) flags."""
+    """Run tempo2 (contract verified on 2026.09.1): `-outpar <name>` writes
+    the post-fit par, `-residuals` writes residuals.dat, and stdout carries
+    the stats lines and the parameter table. Returns (payload, postfit, argv)
+    with the same payload shape as the PINT worker."""
     await ctx.backends.require("tempo2")
     binary = ctx.backends.resolve("tempo2")
-    argv = t2a.tempo2_fit_cmd(binary, str(par_p), str(tim_p))
+    if binary is None:
+        raise PsrmcpError(ErrorCode.ENV_MISSING, "failed to resolve the tempo2 path")
+    outpar_name = "tempo2_postfit.par"
+    argv = t2a.tempo2_fit_cmd(binary, str(par_p), str(tim_p), outpar=outpar_name)
     run = await ctx.runner.run(
         argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook()
     )
@@ -274,17 +297,64 @@ async def _fit_tempo2(ctx: AppContext, inp: TimingFitInput, par_p: Path, tim_p: 
             f"tempo2 failed (exit code {run.exit_code}): {run.stderr_tail(300)}",
             log_artifact_id=log_id,
         )
-    stats = t2a.parse_tempo2_output(run.stdout_text)
-    warnings.append(_winfo(
-        "W_TEMPO2_CONTRACT",
-        "tempo2 flag/output parsing is TODO(contract); statistic fields are best-guess. backend=pint is recommended for full results",
-    ))
-    postfit = job_tmp / "tempo2.par"  # TODO(contract): tempo2 writes tempo2.par in cwd
+    parsed = t2a.parse_tempo2_output(run.stdout_text)
+    parameters = t2a.parse_tempo2_parameters(run.stdout_text)
+    resid_path = job_tmp / "residuals.dat"
+    rows = (t2a.parse_tempo2_residuals(resid_path.read_text(encoding="utf-8", errors="replace"))
+            if resid_path.is_file() else [])
+    payload: dict[str, Any] = {
+        "n_toas": parsed.get("n_toas") or len(rows),
+        "chi2": parsed.get("chi2"),
+        "dof": None,
+        "reduced_chi2": None,
+        "rms_us": parsed.get("rms_us"),
+        "wrms_us": None,
+        "parameters": parameters,
+        "series": None,
+    }
+    if rows:
+        res_us = [r * 1e6 for r, _e in rows]
+        err_us = [e * 1e6 for _r, e in rows]
+        n = len(rows)
+        chi2_sum = 0.0
+        wsum = 0.0
+        for r_us, e_us in zip(res_us, err_us):
+            if e_us > 0:
+                w = 1.0 / (e_us * e_us)
+                chi2_sum += w * r_us * r_us
+                wsum += w
+        n_fit = int(parsed.get("n_fit_params") or 1)
+        dof = max(1, n - n_fit)
+        payload.update(
+            n_toas=n,
+            chi2=chi2_sum,
+            dof=dof,
+            reduced_chi2=chi2_sum / dof,
+            rms_us=math.sqrt(sum(r * r for r in res_us) / n) if n else 0.0,
+            wrms_us=math.sqrt(chi2_sum / wsum) if wsum > 0 else 0.0,
+        )
+        toas = _parse_toa_lines(Path(tim_p).read_text(encoding="utf-8", errors="replace"))
+        if len(toas) == n:
+            payload["series"] = {
+                "mjd": [t["mjd"] for t in toas],
+                "res_us": res_us,
+                "err_us": err_us,
+                "freq_mhz": [t["freq_mhz"] for t in toas],
+            }
+    elif parsed.get("rms_us") is not None:
+        # no residuals.dat: keep what tempo2 printed; no chi2 available
+        payload.update(
+            chi2=parsed.get("chi2") or 0.0,
+            dof=0,
+            reduced_chi2=0.0,
+            wrms_us=parsed.get("rms_us"),
+        )
+    postfit = job_tmp / outpar_name
     if not postfit.is_file():
         postfit = job_tmp / "postfit.par"
         postfit.write_text(par_p.read_text(encoding="utf-8"), encoding="utf-8")
-        warnings.append(_winfo("W_PAR_UNCHANGED", "tempo2 produced no postfit par; returning the input par unchanged"))
-    return stats, postfit, argv
+        warnings.append(_winfo("W_PAR_UNCHANGED", "tempo2 produced no post-fit par; returning the input par unchanged"))
+    return payload, postfit, argv
 
 
 async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResult:  # noqa: ANN001
@@ -296,13 +366,7 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
 
     progress("fitting", 0.3)
     if inp.backend == "tempo2":
-        stats_raw, postfit, argv = await _fit_tempo2(ctx, inp, par_p, tim_p, job_tmp, warnings)
-        payload = {
-            "n_toas": stats_raw.get("n_toas", 0), "chi2": stats_raw.get("chi2"),
-            "dof": stats_raw.get("dof"), "reduced_chi2": None,
-            "rms_us": stats_raw.get("rms_us"), "wrms_us": stats_raw.get("rms_us"),
-            "series": None, "parameters": [],
-        }
+        payload, postfit, argv = await _fit_tempo2(ctx, inp, par_p, tim_p, job_tmp, warnings)
     else:
         payload, postfit, argv = await _fit_pint(ctx, inp, par_p, tim_p, job_tmp, warnings)
 
@@ -328,7 +392,7 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
         parents=parent_ids,
     )
 
-    # Parameters table (PINT only; tempo2 params are TODO(contract)).
+    # Parameters table (PINT and tempo2 both populate payload['parameters']).
     parameters = [
         ParameterRow(
             name=p["name"], value=float(p["value"]), uncertainty=p.get("uncertainty"),
@@ -338,7 +402,7 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
         if p.get("value") is not None
     ]
 
-    # Residuals artifact + plot (PINT only).
+    # Residuals artifact + plot (both backends; tempo2 builds the series from residuals.dat).
     residuals_id = None
     plot_ids: list[str] = []
     series = payload.get("series")
@@ -368,18 +432,18 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
             except Exception as exc:  # plotting is best-effort, never fatal
                 warnings.append(_winfo("W_PLOT_FAILED", f"residual plot generation failed: {exc}"))
     elif inp.backend == "tempo2":
-        resid_files = sorted(job_tmp.glob("resid2*"))  # TODO(contract): -resid 2 naming
-        if resid_files:
+        resid_file = job_tmp / "residuals.dat"
+        if resid_file.is_file():
             residuals_id = ctx.store.commit(
-                src_path=resid_files[0],
-                filename=resid_files[0].name,
+                src_path=resid_file,
+                filename=resid_file.name,
                 kind=ArtifactKind.RESIDUALS,
                 format_name="text",
                 provenance=prov,
                 parents=[par_ref.artifact_id],
             ).artifact_id
         else:
-            warnings.append(_winfo("W_RESIDUALS_UNAVAILABLE", "tempo2 produced no resid2 file"))
+            warnings.append(_winfo("W_RESIDUALS_UNAVAILABLE", "tempo2 produced no residuals.dat"))
 
     progress("complete", 1.0)
     return TimingFitResult(
@@ -529,5 +593,101 @@ async def _merge_toas(ctx: AppContext, inp: ToaMergeInput, progress) -> ToaMerge
         n_inputs=len(inp.tims),
         n_toas=len(toas),
         mjd_range=[min(mjds), max(mjds)],
+        warnings=warnings,
+    )
+
+
+async def _compare(ctx: AppContext, inp: CompareTimingModelsInput, progress) -> CompareTimingModelsResult:  # noqa: ANN001
+    """Run timing_fit with PINT and tempo2 on the same par/tim and compare."""
+    warnings: list[WarningInfo] = []
+    recommendations: list[str] = []
+
+    async def run_backend(backend: str) -> TimingModelSummary | None:
+        try:
+            res = await _fit(ctx, TimingFitInput(
+                par=inp.par, tim=inp.tim, root=inp.root, backend=backend,
+                fit_params=inp.fit_params, weighting=inp.weighting,
+                generate_plot=inp.generate_plot, max_iterations=inp.max_iterations,
+                output_name=f"compare_{backend}",
+            ), progress)
+        except PsrmcpError as exc:
+            warnings.append(WarningInfo(
+                code="W_COMPARE_BACKEND_FAILED",
+                message=f"{backend} fit failed: {exc.message[:250]}",
+                severity="warning",
+            ))
+            return None
+        return TimingModelSummary(
+            backend=backend,
+            n_toas=res.fit.n_toas,
+            chi2=res.fit.chi2,
+            dof=res.fit.dof,
+            reduced_chi2=res.fit.reduced_chi2,
+            rms_us=res.fit.rms_us,
+            wrms_us=res.fit.wrms_us,
+            par_artifact=res.par_artifact,
+            residuals_artifact=res.residuals_artifact,
+            plot_artifacts=res.plot_artifacts,
+            parameters=res.parameters,
+            warnings=res.warnings,
+        )
+
+    pint = await run_backend("pint")
+    tempo2 = await run_backend("tempo2")
+    succeeded = pint is not None and tempo2 is not None
+
+    diffs: list[ParameterDifference] = []
+    rms_diff = wrms_diff = chi2_diff = None
+    if pint is not None and tempo2 is not None:
+        tmap = {p.name: p for p in tempo2.parameters}
+        for pp in pint.parameters:
+            tp = tmap.get(pp.name)
+            if tp is None:
+                continue
+            diff = pp.value - tp.value
+            denom = max(abs(pp.value), abs(tp.value), 1e-300)
+            diffs.append(ParameterDifference(
+                name=pp.name,
+                pint_value=pp.value,
+                tempo2_value=tp.value,
+                difference=diff,
+                relative_difference=abs(diff) / denom,
+                pint_uncertainty=pp.uncertainty,
+                tempo2_uncertainty=tp.uncertainty,
+                units=pp.units or tp.units,
+            ))
+        if not diffs:
+            warnings.append(WarningInfo(
+                code="W_COMPARE_NO_COMMON_PARAMS",
+                message="no common parameter names between the PINT and tempo2 tables",
+                severity="warning",
+            ))
+        if pint.rms_us is not None and tempo2.rms_us is not None:
+            rms_diff = pint.rms_us - tempo2.rms_us
+            base = max(abs(pint.rms_us), abs(tempo2.rms_us), 1e-12)
+            if abs(rms_diff) > 0.1 * base:
+                recommendations.append(
+                    "RMS residuals differ by more than 10% between PINT and tempo2; "
+                    "check time system (TT/TDB), solar-system ephemeris, clock corrections "
+                    "and TOA weighting")
+        if pint.wrms_us is not None and tempo2.wrms_us is not None:
+            wrms_diff = pint.wrms_us - tempo2.wrms_us
+        if pint.reduced_chi2 is not None and tempo2.reduced_chi2 is not None:
+            chi2_diff = pint.reduced_chi2 - tempo2.reduced_chi2
+    if pint is not None and tempo2 is not None and not recommendations:
+        recommendations.append(
+            "PINT and tempo2 agree within the report thresholds; inspect the parameter "
+            "differences and residual plots for any remaining systematics")
+
+    progress("complete", 1.0)
+    return CompareTimingModelsResult(
+        succeeded=succeeded,
+        pint=pint,
+        tempo2=tempo2,
+        parameter_differences=diffs,
+        rms_difference_us=rms_diff,
+        wrms_difference_us=wrms_diff,
+        reduced_chi2_difference=chi2_diff,
+        recommendations=recommendations,
         warnings=warnings,
     )

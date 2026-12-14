@@ -2182,3 +2182,176 @@ async def test_pipeline_timing_tolerates_failed_archive(ctx, registry, tmp_path,
     assert body["archives"][1]["error"]["code"] == ErrorCode.NOT_FOUND.value
     assert any(w["code"] == "W_TIMING_ARCHIVE_FAILED" for w in body["warnings"])
     assert body["merged_tim_artifact"]["artifact_id"].startswith("art_")
+
+
+# ---------------------------------------------- compare_timing_models
+
+class _CompareRunner(_ScriptedRunner):
+    """Answers both the PINT worker (JSON over stdin) and tempo2 (files)."""
+
+    async def run(self, argv, *, cwd=None, env=None, timeout_s=None, cancel=None, stdin_bytes=None):
+        from psrmcp.execution.runner import CommandRecord, RunResult
+
+        name = Path(argv[0]).name
+        if stdin_bytes and b'"op"' in stdin_bytes:
+            import json as _json
+
+            req = _json.loads(stdin_bytes)
+            self.calls.append(list(argv))
+            Path(req["out_par"]).write_text("PSRJ J0437-4715\nF0 100.4\nDM 2.64\n", encoding="utf-8")
+            resp = {
+                "ok": True, "n_toas": 2, "chi2": 1.28, "dof": 1, "reduced_chi2": 1.28,
+                "rms_us": 8.0, "wrms_us": 8.0,
+                "series": {"mjd": [56000.0, 56001.0], "res_us": [8.0, -8.0],
+                           "err_us": [10.0, 10.0], "freq_mhz": [1400.0, 1400.0]},
+                "parameters": [
+                    {"name": "F0", "value": 100.4, "uncertainty": 0.05, "units": "s^-1", "fitted": True},
+                    {"name": "DM", "value": 2.64, "uncertainty": 0.01, "units": "cm^-3 pc", "fitted": False},
+                    {"name": "RAJ", "value": 69.3, "uncertainty": None, "units": "deg", "fitted": False},
+                ],
+                "warnings": [],
+            }
+            out = (_json.dumps(resp) + "\n").encode()
+            self.history.append(CommandRecord(argv=list(argv), cwd=str(cwd) if cwd else None,
+                                              exit_code=0, duration_s=0.01))
+            return RunResult(argv=list(argv), exit_code=0, stdout=out, stderr=b"", duration_s=0.01)
+        if name == "tempo2":
+            self.calls.append(list(argv))
+            outpar = Path(argv[argv.index("-outpar") + 1]) if "-outpar" in argv else Path("tempo2.par")
+            if not outpar.is_absolute() and cwd is not None:
+                outpar = Path(cwd) / outpar
+            outpar.write_text("PSRJ J0437-4715\nF0 100.5\nDM 2.64\n", encoding="utf-8")
+            resid = Path(cwd or ".") / "residuals.dat"
+            resid.write_text("0 8e-6 1e-5\n0 -8e-6 1e-5\n", encoding="utf-8")
+            stdout = (
+                "Results for PSR J0437-4715\n\n"
+                "RMS pre-fit residual = 8.000 (us), RMS post-fit residual = 8.000 (us)\n"
+                "Number of fit parameters: 1\nNumber of points in fit = 2\n\n"
+                "PARAMETER       Pre-fit    Post-fit   Uncertainty   Difference   Fit\n"
+                "-------------------------------------------------------------------\n"
+                "F0 (s^-1)       100.4      100.5      0.1           0.1          Y\n"
+                "DM (cm^-3 pc)   2.64       2.64       0.01          0            N\n"
+            ).encode()
+            self.history.append(CommandRecord(argv=list(argv), cwd=str(cwd) if cwd else None,
+                                              exit_code=0, duration_s=0.01))
+            return RunResult(argv=list(argv), exit_code=0, stdout=stdout, stderr=b"", duration_s=0.01)
+        return await super().run(argv, cwd=cwd, env=env, timeout_s=timeout_s,
+                                 cancel=cancel, stdin_bytes=stdin_bytes)
+
+
+async def test_compare_timing_models(ctx, registry, tmp_path):
+    data = _archive_env(ctx, tmp_path)
+    (data / "p.par").write_text("PSRJ J0437-4715\nF0 100\nDM 2.6\n", encoding="utf-8")
+    (data / "t.tim").write_text("FORMAT 1\n 0001 0001 56000.0 1e-5 1400.0 PKS\n", encoding="utf-8")
+    ctx.backends.resolve = lambda binary: f"/fake/{binary}"
+    runner = _CompareRunner({})
+    ctx.runner = runner
+
+    out = await registry.dispatch("compare_timing_models", {
+        "par": "p.par", "tim": "t.tim", "execution_mode": "sync",
+        "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert body["pint"]["backend"] == "pint" and body["tempo2"]["backend"] == "tempo2"
+    assert body["pint"]["rms_us"] == 8.0 and body["tempo2"]["rms_us"] == 8.0
+    assert body["rms_difference_us"] == 0.0
+    diffs = {d["name"]: d for d in body["parameter_differences"]}
+    assert set(diffs) == {"F0", "DM"}  # RAJ is PINT-only
+    assert diffs["F0"]["difference"] == pytest.approx(100.4 - 100.5)
+    assert diffs["DM"]["difference"] == pytest.approx(0.0)
+    assert body["pint"]["par_artifact"]["artifact_id"].startswith("art_")
+    assert body["tempo2"]["par_artifact"]["artifact_id"].startswith("art_")
+    assert any(c[0] == "/fake/tempo2" for c in runner.calls)
+
+
+async def test_compare_timing_models_backend_failure(ctx, registry, tmp_path):
+    data = _archive_env(ctx, tmp_path)
+    (data / "p.par").write_text("PSRJ J0437-4715\nF0 100\nDM 2.6\n", encoding="utf-8")
+    (data / "t.tim").write_text("FORMAT 1\n 0001 0001 56000.0 1e-5 1400.0 PKS\n", encoding="utf-8")
+    # tempo2 unavailable -> PINT result still returned, succeeded=false
+    ctx.backends.resolve = lambda binary: None if binary == "tempo2" else f"/fake/{binary}"
+
+    class _PintOnlyRunner(_ScriptedRunner):
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None, cancel=None, stdin_bytes=None):
+            from psrmcp.execution.runner import CommandRecord, RunResult
+
+            if stdin_bytes and b'"op"' in stdin_bytes:
+                import json as _json
+
+                req = _json.loads(stdin_bytes)
+                self.calls.append(list(argv))
+                Path(req["out_par"]).write_text("PSRJ J0437-4715\n", encoding="utf-8")
+                resp = {"ok": True, "n_toas": 1, "chi2": 1.0, "dof": 1, "reduced_chi2": 1.0,
+                        "rms_us": 1.0, "wrms_us": 1.0, "series": None, "parameters": [], "warnings": []}
+                out = (_json.dumps(resp) + "\n").encode()
+                self.history.append(CommandRecord(argv=list(argv), cwd=str(cwd) if cwd else None,
+                                                  exit_code=0, duration_s=0.01))
+                return RunResult(argv=list(argv), exit_code=0, stdout=out, stderr=b"", duration_s=0.01)
+            return await super().run(argv, cwd=cwd, env=env, timeout_s=timeout_s,
+                                     cancel=cancel, stdin_bytes=stdin_bytes)
+
+    ctx.runner = _PintOnlyRunner({})
+    out = await registry.dispatch("compare_timing_models", {
+        "par": "p.par", "tim": "t.tim", "execution_mode": "sync", "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is False
+    assert body["pint"] is not None and body["tempo2"] is None
+    assert any(w["code"] == "W_COMPARE_BACKEND_FAILED" for w in body["warnings"])
+
+
+# ------------------------------------------------------- session_summary
+
+def _commit(ctx, filename, kind, format_name="text", text="x"):
+    from datetime import datetime, timezone
+
+    from psrmcp.models.common import Provenance
+
+    prov = Provenance(tool="test_tool", tool_version="0", backend="fake", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    return ctx.store.commit_text(text=text, filename=filename, kind=kind,
+                                 format_name=format_name, provenance=prov)
+
+
+async def test_session_summary_overview(ctx, registry, tmp_path):
+    from psrmcp.models.common import ArtifactKind
+
+    arch = _commit(ctx, "obs_clean.ar", ArtifactKind.ARCHIVE)
+    std = _commit(ctx, "standard.ar", ArtifactKind.PROFILE)
+    par = _commit(ctx, "J0437.par", ArtifactKind.PAR)
+    tim = _commit(ctx, "toas.tim", ArtifactKind.TIM)
+    _commit(ctx, "mask.png", ArtifactKind.PLOT, format_name="png")
+    wf = _commit(ctx, "workflow_wf_1.json", ArtifactKind.OTHER, format_name="workflow-state",
+                 text='{"run_id": "wf_1", "succeeded": false}')
+
+    out = await registry.dispatch("session_summary", {})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["total_artifacts"] == 6
+    assert body["counts_by_kind"]["archive"] == 1
+    assert body["counts_by_kind"]["tim"] == 1
+    r = body["reusable"]
+    assert r["latest_archive"] == arch.artifact_id
+    assert r["latest_standard_profile"] == std.artifact_id
+    assert r["latest_ephemeris"] == par.artifact_id
+    assert r["latest_tim"] == tim.artifact_id
+    assert r["latest_workflow_state"] == wf.artifact_id
+    assert body["artifacts"][0]["artifact_id"] == wf.artifact_id  # newest first
+    assert body["artifacts"][0]["tool"] == "test_tool"
+    joined = "\n".join(body["suggested_next"])
+    assert "workflow_resume" in joined and wf.artifact_id in joined
+    assert "quality_check" in joined and arch.artifact_id in joined
+    assert "timing_fit" in joined and par.artifact_id in joined and tim.artifact_id in joined
+    assert "compare_timing_models" in joined
+
+    # truncation warning + include_calls toggle
+    out = await registry.dispatch("session_summary", {"limit": 2, "include_calls": False})
+    body = out.structured_content
+    assert len(body["artifacts"]) == 2
+    assert body["recent_calls"] == []
+    assert any(w["code"] == "W_SESSION_TRUNCATED" for w in body["warnings"])
+
+    # empty session suggests starting with plan_processing
+    out = await registry.dispatch("session_summary", {})
+    assert out.structured_content["recent_calls"] is not None

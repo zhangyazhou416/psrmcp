@@ -1,4 +1,4 @@
-"""Input models for all 42 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 44 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -1160,6 +1160,34 @@ class PipelineTimingInput(BaseModel):
             raise ValueError(
                 "provide ephemeris (par path/artifact or pulsar name) or pulsar_name")
         return self
+
+
+class CompareTimingModelsInput(BaseModel):
+    """Fit the same par/tim with PINT and tempo2 separately and compare the
+    fitted parameters and residuals."""
+
+    model_config = FORBID
+    par: str = Field(description="Initial timing model .par (path or par artifact ID)")
+    tim: str = Field(description="TOA .tim file (path or tim artifact ID)")
+    root: str | None = None
+    fit_params: list[str] | None = Field(default=None, max_length=50,
+                                         description="Parameters to fit (default: the par's FIT flags)")
+    weighting: Literal["uniform", "1/sigma^2"] = "1/sigma^2"
+    max_iterations: int = Field(default=100, ge=1, le=1000)
+    generate_plot: bool = True
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+
+class SessionSummaryInput(BaseModel):
+    """Summarize the current session: artifacts grouped by kind with their
+    provenance tool/parents, the latest reusable products (archive, standard
+    profile, ephemeris/par, tim, mask, plot, workflow state), recent tool
+    calls from the call journal, and rule-based next-step suggestions."""
+
+    model_config = FORBID
+    limit: int = Field(default=100, ge=1, le=500,
+                       description="Maximum number of recent artifacts to list (counts cover all artifacts)")
+    include_calls: bool = Field(default=True, description="Include the most recent tool calls")
 
 
 class JobGetInput(BaseModel):

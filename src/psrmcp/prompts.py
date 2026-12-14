@@ -98,7 +98,7 @@ _DEFS: dict[str, PromptDef] = {
         ),
     ),
     "compare_timing_models": PromptDef(
-        description="Fit the same par+tim with PINT and tempo2 separately and compare the results (later phase)",
+        description="Fit the same par+tim with PINT and tempo2 separately and compare the results",
         arguments=(
             ("par", "Timing model .par", True),
             ("tim", "TOA .tim", True),
@@ -106,8 +106,8 @@ _DEFS: dict[str, PromptDef] = {
         template=(
             "Please fit par={par} and tim={tim} with both PINT and tempo2, and compare the results.\n\n"
             "Requirements:\n"
-            "1. Produce fit statistics and residuals from each backend; tempo2 output parsing is still a TODO (contract) — report failures as they are.\n"
-            "2. Comparison table: RMS/WRMS, reduced chi2, key parameter values and uncertainty differences.\n"
+            "1. Call compare_timing_models with par and tim; report per-backend fit statistics (reduced chi2, RMS, WRMS) from `pint` and `tempo2`.\n"
+            "2. Comparison table: the common parameters and their differences (PINT - tempo2), plus the residual RMS/WRMS differences.\n"
             "3. Discuss the sources of differences (time ephemerides, solar-system ephemeris, weighting) and recommend a backend with reasons."
         ),
     ),

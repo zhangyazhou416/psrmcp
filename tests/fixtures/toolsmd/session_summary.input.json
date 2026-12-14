@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/session_summary.input.json",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "limit": {
+      "default": 100,
+      "description": "Maximum number of recent artifacts to list (counts cover all artifacts)",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_calls": {
+      "default": true,
+      "description": "Include the most recent tool calls",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}
