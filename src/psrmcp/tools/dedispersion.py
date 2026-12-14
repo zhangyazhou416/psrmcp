@@ -50,16 +50,14 @@ def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="dedisperse",
         description="Dedisperse and fold raw data or an archive with dspsr, producing a new archive artifact. "
-                    "For a plain fold request call this tool once: nchan=1024 emits -F 1024:D, nbin sets -b, "
-                    "cuda='0' runs on GPU (-cuda 0, much faster when CUDA is available), threads sets -t; "
-                    "ephemeris is a .par path/artifact or pulsar name (auto-exported) unless dm_override is given. "
-                    "The full dspsr option set is exposed: input handling (seek/total_seconds/fits_scale_offset/...), "
-                    "memory and processing (ram_limit/minram_mb/cpu_cores/fft_library/...), dispersion removal "
-                    "(filterbank_when/inverse_filterbank/taper/fft_length/rotation_measure/...), source and clock "
-                    "overrides, spectral-kurtosis RFI (sk_zap/...), cyclic spectroscopy, detection (npol/ndim/"
-                    "fourth_moment), folding (folding_period_s/reference_phase/predictor/...), time division "
-                    "(single_archive/integration_length_s/turns/single_pulse/...), and output archive options "
-                    "(archive_class/filename_convention/psrsh_jobs/...). Long task; supports async and cancellation.",
+                    "For a plain fold request call this tool ONCE, e.g. fold X with 1024 channels: "
+                    "input=\"X.dada\", ephemeris=\"<pulsar name or .par path>\" (a pulsar name is "
+                    "auto-exported; or pass dm_override), nchan=1024 (emits -F 1024:D), optional nbin, "
+                    "optional cuda=\"0\" for GPU (-cuda 0, usually much faster). No planning or source "
+                    "inspection is needed for a simple fold. Every dspsr option is available as an "
+                    "optional field (filterbank/taper/fft/rotation measure, RFI spectral kurtosis, cyclic "
+                    "spectroscopy, detection, folding, time division, output archive; see the field "
+                    "descriptions). Long task; supports async and cancellation.",
         input_model=DedisperseInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,

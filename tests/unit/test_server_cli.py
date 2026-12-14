@@ -19,6 +19,7 @@ def test_init_config_writes_loadable_template(tmp_path):
 
     cfg = load_config(target)  # template must load without E_CONFIG
     assert cfg.server.workspace is not None
+    assert cfg.server.language == "auto"
 
     # Refuse to overwrite an existing file.
     rc2 = subprocess.run(
@@ -44,3 +45,25 @@ def test_build_registry_yields_all(tmp_path):
     server = create_server(cfg)
     assert server.pulsar_registry is not None
     assert server.pulsar_ctx is ctx or server.pulsar_ctx.cfg.server.workspace == cfg.server.workspace
+
+
+def test_instructions_put_simple_fast_path_first(tmp_path):
+    """Server instructions must steer simple fold requests to a single
+    dedisperse call and forbid source-code exploration."""
+    from psrmcp.config import load_config
+    from psrmcp.server import create_server
+
+    cfg = load_config(None)
+    cfg.server.workspace = tmp_path / "ws"
+    instr = create_server(cfg).instructions or ""
+    assert "SIMPLE REQUESTS" in instr
+    assert "dedisperse ONCE" in instr
+    assert "NEVER read or analyze source code" in instr
+    # and the dedisperse tool description carries the same one-call hint
+    from psrmcp._context import build_context
+    from psrmcp.server import build_registry
+
+    reg = build_registry(build_context(cfg))
+    tool = {t.name: t for t in reg.mcp_tools()}["dedisperse"]
+    assert "call this tool ONCE" in tool.description
+    assert "nchan=1024" in tool.description
