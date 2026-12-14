@@ -15,7 +15,7 @@ from ..errors import ErrorCode, PsrmcpError
 from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
 from ..models.common import ArtifactKind, WarningInfo
-from ..models.inputs import TimingDiagnoseInput, TimingFitInput, ToaExtractInput
+from ..models.inputs import TimingDiagnoseInput, TimingFitInput, ToaExtractInput, ToaMergeInput
 from ..models.results import (
     DiagnoseSummary,
     Finding,
@@ -24,6 +24,7 @@ from ..models.results import (
     TimingDiagnoseResult,
     TimingFitResult,
     ToaExtractResult,
+    ToaMergeResult,
     ToaSnrStats,
 )
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
@@ -50,6 +51,15 @@ def register(reg: ToolRegistry) -> None:
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_fit,
         long_task=True,
+    ))
+    reg.add(ToolSpec(
+        name="toa_merge",
+        description="Merge TEMPO-format .tim files (paths or TIM artifact IDs) into one .tim "
+                    "artifact, sorted by MJD by default. Empty inputs are skipped with a "
+                    "warning; fails when no TOA is parseable. Read-only inputs.",
+        input_model=ToaMergeInput,
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        handler=_merge_toas,
     ))
     reg.add(ToolSpec(
         name="timing_diagnose",
@@ -452,5 +462,72 @@ async def _diagnose(ctx: AppContext, inp: TimingDiagnoseInput, progress) -> Timi
         findings=findings,
         plots=plots,
         recommendations=recommendations,
+        warnings=warnings,
+    )
+
+
+async def _merge_toas(ctx: AppContext, inp: ToaMergeInput, progress) -> ToaMergeResult:  # noqa: ANN001
+    """Merge TEMPO-format .tim files into a single .tim artifact."""
+    started = utcnow()
+    t0 = time.monotonic()
+    toas: list[dict] = []
+    parents: list[str] = []
+    warnings: list[WarningInfo] = []
+    for ref in inp.tims:
+        if ref.startswith("art_"):
+            p = ctx.store.lookup_id(ref)
+            if p is None:
+                raise PsrmcpError(ErrorCode.NOT_FOUND, f"unknown artifact: {ref}")
+            if ref not in parents:
+                parents.append(ref)
+        else:
+            r = ctx.resolver.resolve(ref, root=inp.root, what="tim")
+            p = r.resolved
+            if r.artifact_id and r.artifact_id not in parents:
+                parents.append(r.artifact_id)
+        parsed = _parse_toa_lines(p.read_text(encoding="utf-8", errors="replace"))
+        if not parsed:
+            warnings.append(WarningInfo(
+                code="W_TOA_MERGE_EMPTY",
+                message=f"no parseable TOAs in {ref}; skipped",
+                severity="warning",
+            ))
+            continue
+        toas.extend(parsed)
+    if not toas:
+        raise PsrmcpError(
+            ErrorCode.INVALID_INPUT,
+            "tim files contain no parseable TOAs",
+            hint="check the toa_extract output (pat may report 0 TOAs when the standard does not match)",
+        )
+    if inp.sort_by_mjd:
+        toas.sort(key=lambda t: t["mjd"])
+    tim_text = "FORMAT 1\n" + "".join(t["raw"] + "\n" for t in toas)
+    job_tmp = ctx.ws.new_job_tmp(f"toamerge_{time.time_ns()}")
+    tim_path = job_tmp / "merged.tim"
+    tim_path.write_text(tim_text, encoding="utf-8")
+    prov = make_provenance(
+        tool="toa_merge",
+        backend="psrmcp",
+        backend_version=None,
+        params=inp.model_dump(mode="json"),
+        started=started,
+        duration_s=time.monotonic() - t0,
+    )
+    ref_out = ctx.store.commit(
+        src_path=tim_path,
+        filename=(inp.output_name or "merged") + ".tim",
+        kind=ArtifactKind.TIM,
+        format_name="tempo2",
+        provenance=prov,
+        parents=parents or None,
+    )
+    mjds = [t["mjd"] for t in toas]
+    progress("complete", 1.0)
+    return ToaMergeResult(
+        artifact=ref_out,
+        n_inputs=len(inp.tims),
+        n_toas=len(toas),
+        mjd_range=[min(mjds), max(mjds)],
         warnings=warnings,
     )

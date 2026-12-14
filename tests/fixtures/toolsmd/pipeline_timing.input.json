@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/pipeline_timing.input.json",
+  "type": "object",
+  "required": [
+    "archives"
+  ],
+  "properties": {
+    "archives": {
+      "description": "Folded archive files or artifact IDs (one per epoch)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pulsar_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Pulsar name (for ephemeris export when ephemeris is omitted)"
+    },
+    "ephemeris": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": ".par path/artifact or pulsar name (exported)"
+    },
+    "standard_profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Standard profile shared by all archives; built from the first archive when omitted"
+    },
+    "toa_algorithm": {
+      "default": "PGS",
+      "enum": [
+        "PGS",
+        "GIS",
+        "PIS",
+        "ZPS",
+        "SIS",
+        "FDM"
+      ],
+      "type": "string"
+    },
+    "min_snr": {
+      "default": 0,
+      "minimum": 0,
+      "type": "number"
+    },
+    "include_snr": {
+      "default": false,
+      "type": "boolean"
+    },
+    "backend": {
+      "default": "pint",
+      "enum": [
+        "pint",
+        "tempo2"
+      ],
+      "type": "string"
+    },
+    "fit_params": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "weighting": {
+      "default": "1/sigma^2",
+      "enum": [
+        "uniform",
+        "1/sigma^2"
+      ],
+      "type": "string"
+    },
+    "max_iterations": {
+      "default": 100,
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

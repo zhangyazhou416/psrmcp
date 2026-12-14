@@ -30,6 +30,7 @@ from .tools import (
     singlepulse as tools_singlepulse,
     system as tools_system,
     timing as tools_timing,
+    timing_pipeline as tools_timing_pipeline,
     workflow as tools_workflow,
     advisor as tools_advisor,
 )
@@ -39,8 +40,8 @@ log = logging.getLogger(__name__)
 _TOOL_MODULES = (
     tools_system, tools_data, tools_catalog, tools_archive,
     tools_dedispersion, tools_rfi, tools_profile, tools_singlepulse,
-    tools_rmfit, tools_calibration, tools_timing, tools_pipeline,
-    tools_workflow, tools_advisor, tools_artifacts,
+    tools_rmfit, tools_calibration, tools_timing, tools_timing_pipeline,
+    tools_pipeline, tools_workflow, tools_advisor, tools_artifacts,
 )
 
 

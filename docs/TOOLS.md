@@ -431,8 +431,10 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `polarization_calibrate` | false | false | true | false | yes |
 | `calibrator_database` | false | false | true | false | yes |
 | `toa_extract` | false | false | true | false | yes |
+| `toa_merge` | false | false | true | false | no |
 | `timing_fit` | false | false | true | false | yes |
 | `timing_diagnose` | true | false | true | false | no |
+| `pipeline_timing` | false | false | true | false | yes |
 | `pipeline_reduce` | false | false | true | false | yes |
 | `workflow_run` | false | false | true | false | yes |
 | `workflow_resume` | false | false | true | false | yes |
@@ -5374,6 +5376,361 @@ Semantic validation:
 #### Error Codes
 
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
+
+---
+
+
+### 5.41 `toa_merge`
+
+**Purpose**: Merge TEMPO-format `.tim` files (paths under a read root, or TIM artifact IDs) into a single `.tim` artifact. TOA lines are parsed with the same tempo-format heuristic used by `toa_extract` and re-serialized verbatim under one `FORMAT 1` header, sorted by MJD by default (`sort_by_mjd=false` keeps the input order). Files with no parseable TOAs are skipped with a `W_TOA_MERGE_EMPTY` warning; if nothing is parseable the call fails with `E_INVALID_INPUT`. Input artifacts become provenance parents.
+
+**Backend**: psrmcp (tim merge)
+**Long-running**: no
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/toa_merge.input.json",
+  "type": "object",
+  "required": [
+    "tims"
+  ],
+  "properties": {
+    "tims": {
+      "description": ".tim files (paths under a read root) or TIM artifact IDs to merge",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "sort_by_mjd": {
+      "default": true,
+      "description": "Sort the merged TOAs by MJD (stable)",
+      "type": "boolean"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/toa_merge.output.json",
+  "type": "object",
+  "required": ["result_type", "artifact", "n_inputs", "n_toas", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "artifact": {"$ref": "#/$defs/ArtifactRef"},
+    "n_inputs": {"type": "integer", "minimum": 1},
+    "n_toas": {"type": "integer", "minimum": 0},
+    "mjd_range": {"type": ["array", "null"], "items": {"type": "number"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`
+
+---
+
+### 5.42 `pipeline_timing`
+
+**Purpose**: Multi-archive timing pipeline in one call: ephemeris (a `.par` path/artifact is used directly; a pulsar name is exported via `ephemeris_export`) -> standard profile (given `standard_profile`, or built from the first archive with `profile_standardize`) -> `toa_extract` (pat) for every archive -> `toa_merge` -> `timing_fit` (PINT default or tempo2) -> `timing_diagnose`. Per-archive TOA failures (e.g. unreadable archive) are reported in `archives` with their error and tolerated while at least one archive yields TOAs; archives producing 0 TOAs are excluded with `W_TIMING_NO_TOAS`. When no archive yields TOAs or the fit fails, `succeeded=false` and the artifacts produced so far remain in the result. On success the result carries the standard profile, exported par, merged tim, post-fit par, fit statistics (`fit`), parameters, residuals/plots and the diagnosis summary/findings/recommendations. `output_name` prefixes the generated artifact names.
+
+**Backend**: composite (catalog / psrchive pam+pat / psrmcp tim merge / PINT or tempo2)
+**Long-running**: yes
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/pipeline_timing.input.json",
+  "type": "object",
+  "required": [
+    "archives"
+  ],
+  "properties": {
+    "archives": {
+      "description": "Folded archive files or artifact IDs (one per epoch)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pulsar_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Pulsar name (for ephemeris export when ephemeris is omitted)"
+    },
+    "ephemeris": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": ".par path/artifact or pulsar name (exported)"
+    },
+    "standard_profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Standard profile shared by all archives; built from the first archive when omitted"
+    },
+    "toa_algorithm": {
+      "default": "PGS",
+      "enum": [
+        "PGS",
+        "GIS",
+        "PIS",
+        "ZPS",
+        "SIS",
+        "FDM"
+      ],
+      "type": "string"
+    },
+    "min_snr": {
+      "default": 0,
+      "minimum": 0,
+      "type": "number"
+    },
+    "include_snr": {
+      "default": false,
+      "type": "boolean"
+    },
+    "backend": {
+      "default": "pint",
+      "enum": [
+        "pint",
+        "tempo2"
+      ],
+      "type": "string"
+    },
+    "fit_params": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "weighting": {
+      "default": "1/sigma^2",
+      "enum": [
+        "uniform",
+        "1/sigma^2"
+      ],
+      "type": "string"
+    },
+    "max_iterations": {
+      "default": 100,
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/pipeline_timing.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "n_archives", "archives", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "n_archives": {"type": "integer", "minimum": 0},
+    "archives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["archive", "status"],
+        "properties": {
+          "archive": {"type": "string"},
+          "status": {"enum": ["ok", "failed"]},
+          "tim_artifact": {"type": ["string", "null"]},
+          "n_toas": {"type": ["integer", "null"]},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "standard_profile": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "ephemeris_par": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "merged_tim_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "fit_par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "fit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["n_toas", "chi2", "dof", "reduced_chi2", "rms_us", "wrms_us"],
+          "properties": {
+            "n_toas": {"type": "integer", "minimum": 0},
+            "chi2": {"type": "number", "minimum": 0},
+            "dof": {"type": "integer", "minimum": 0},
+            "reduced_chi2": {"type": "number", "minimum": 0},
+            "rms_us": {"type": "number", "minimum": 0},
+            "wrms_us": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "value", "fitted"],
+        "properties": {
+          "name": {"type": "string"},
+          "value": {"type": "number"},
+          "uncertainty": {"type": ["number", "null"]},
+          "units": {"type": ["string", "null"]},
+          "fitted": {"type": "boolean"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "residuals_artifact": {"type": ["string", "null"]},
+    "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+    "diagnose_summary": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["n_toas", "n_outliers"],
+          "properties": {
+            "n_toas": {"type": "integer", "minimum": 0},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "n_outliers": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "diagnose_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "message"],
+        "properties": {
+          "code": {"type": "string"},
+          "severity": {"enum": ["info", "warning", "error"]},
+          "message": {"type": "string"},
+          "details": {"type": "object"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "diagnose_recommendations": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_EPHEMERIS_MISMATCH`, `E_PROCESS_FAILED`, `E_TIMEOUT`
 
 ---
 

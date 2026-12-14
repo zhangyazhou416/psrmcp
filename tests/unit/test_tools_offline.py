@@ -2045,3 +2045,140 @@ async def test_workflow_resume_continues_stopped_run(ctx, registry, tmp_path, mo
     assert out.is_error is False
     body2 = out.structured_content
     assert any(w["code"] == "W_WORKFLOW_NOTHING_TO_RESUME" for w in body2["warnings"])
+
+
+# ------------------------------------------------------- toa_merge
+
+async def test_toa_merge_sorts_and_commits(ctx, registry, tmp_path):
+    data = _archive_env(ctx, tmp_path)
+    (data / "a.tim").write_text(
+        "FORMAT 1\n 0001.000 0001.000  56000.5  0.0001 1400.0 PKS\n", encoding="utf-8")
+    (data / "b.tim").write_text(
+        "FORMAT 1\n 0001.000 0001.000  55999.2  0.0001 1400.0 PKS\nFOO bar\n", encoding="utf-8")
+    (data / "empty.tim").write_text("FORMAT 1\n", encoding="utf-8")
+
+    out = await registry.dispatch("toa_merge", {"tims": ["a.tim", "b.tim"]})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["n_inputs"] == 2 and body["n_toas"] == 2
+    assert body["mjd_range"] == [55999.2, 56000.5]
+    art = ctx.store.get(body["artifact"]["artifact_id"])
+    lines = (ctx.ws.root / art.path).read_text().splitlines()
+    assert lines[0] == "FORMAT 1"
+    assert "55999.2" in lines[1] and "56000.5" in lines[2]
+
+    # empty tim contributes a warning and is skipped
+    out = await registry.dispatch("toa_merge", {"tims": ["a.tim", "empty.tim"]})
+    assert out.is_error is False
+    body = out.structured_content
+    assert body["n_toas"] == 1 and body["n_inputs"] == 2
+    assert any(w["code"] == "W_TOA_MERGE_EMPTY" for w in body["warnings"])
+
+    # only empty -> error
+    out = await registry.dispatch("toa_merge", {"tims": ["empty.tim"]})
+    assert out.is_error is True
+    assert out.structured_content["error"]["code"] == ErrorCode.INVALID_INPUT.value
+
+
+# --------------------------------------------------- pipeline_timing
+
+class _PintWorkerRunner(_ScriptedRunner):
+    """Scripted runner that also answers the PINT worker subprocess (JSON over
+    stdin): writes the post-fit par for op=fit and returns fit/diagnose JSON."""
+
+    async def run(self, argv, *, cwd=None, env=None, timeout_s=None, cancel=None, stdin_bytes=None):
+        if stdin_bytes and b'"op"' in stdin_bytes:
+            import json as _json
+
+            from psrmcp.execution.runner import CommandRecord, RunResult
+
+            req = _json.loads(stdin_bytes)
+            self.calls.append(list(argv))
+            if req.get("op") == "fit":
+                Path(req["out_par"]).write_text("PSRJ J0437-4715\nDM 2.64\nF0 173.68\n", encoding="utf-8")
+                resp = {
+                    "ok": True, "n_toas": 2, "chi2": 2.0, "dof": 1, "reduced_chi2": 2.0,
+                    "rms_us": 3.5, "wrms_us": 2.1,
+                    "series": {"mjd": [56000.5, 56001.5], "res_us": [1.0, -1.0],
+                               "err_us": [0.1, 0.1], "freq_mhz": [1400.0, 1400.0]},
+                    "parameters": [{"name": "F0", "value": 173.68, "uncertainty": 1e-9,
+                                    "units": "Hz", "fitted": True}],
+                    "warnings": [],
+                }
+            elif req.get("op") == "diagnose":
+                resp = {"ok": True,
+                        "summary": {"n_toas": 2, "reduced_chi2": 2.0, "rms_us": 3.5, "n_outliers": 0},
+                        "findings": [], "recommendations": ["test rec"], "series": None}
+            else:
+                resp = {"ok": False, "code": "E_PROCESS_FAILED", "message": "unexpected op"}
+            out = (_json.dumps(resp) + "\n").encode()
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=0, duration_s=0.01))
+            return RunResult(argv=list(argv), exit_code=0, stdout=out, stderr=b"",
+                             duration_s=0.01)
+        return await super().run(argv, cwd=cwd, env=env, timeout_s=timeout_s,
+                                 cancel=cancel, stdin_bytes=stdin_bytes)
+
+
+async def test_pipeline_timing_multi_archive(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    (data / "obs2.ar").write_bytes(b"fake")
+    (data / "j0437.par").write_text("PSRJ J0437-4715\nDM 2.64\nF0 173.68\n", encoding="utf-8")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.timing._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _pam_produce(name, cwd):
+        if name == "pam" and cwd:
+            (Path(cwd) / "standard_src.std").write_bytes(b"fake")
+
+    runner = _PintWorkerRunner({
+        "pam": (0, "", ""),
+        "pat": (0, " 0001.000 0001.000  56000.5  0.0001 1400.0 PKS\n", ""),
+    }, produce=_pam_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("pipeline_timing", {
+        "archives": ["obs.ar", "obs2.ar"], "ephemeris": "j0437.par",
+        "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert body["n_archives"] == 2
+    assert [a["status"] for a in body["archives"]] == ["ok", "ok"]
+    assert [a["n_toas"] for a in body["archives"]] == [1, 1]
+    assert body["standard_profile"]["artifact_id"].startswith("art_")
+    assert body["merged_tim_artifact"]["artifact_id"].startswith("art_")
+    assert body["fit_par_artifact"]["artifact_id"].startswith("art_")
+    assert body["fit"]["n_toas"] == 2 and body["fit"]["reduced_chi2"] == 2.0
+    assert body["diagnose_summary"]["n_outliers"] == 0
+    assert body["diagnose_recommendations"] == ["test rec"]
+    assert sum(1 for c in runner.calls if c[0] == "/fake/pat") == 2
+
+
+async def test_pipeline_timing_tolerates_failed_archive(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    (data / "j0437.par").write_text("PSRJ J0437-4715\nDM 2.64\nF0 173.68\n", encoding="utf-8")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.timing._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _pam_produce(name, cwd):
+        if name == "pam" and cwd:
+            (Path(cwd) / "standard_src.std").write_bytes(b"fake")
+
+    runner = _PintWorkerRunner({
+        "pam": (0, "", ""),
+        "pat": (0, " 0001.000 0001.000  56000.5  0.0001 1400.0 PKS\n", ""),
+    }, produce=_pam_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("pipeline_timing", {
+        "archives": ["obs.ar", "missing.ar"], "ephemeris": "j0437.par",
+        "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert [a["status"] for a in body["archives"]] == ["ok", "failed"]
+    assert body["archives"][1]["error"]["code"] == ErrorCode.NOT_FOUND.value
+    assert any(w["code"] == "W_TIMING_ARCHIVE_FAILED" for w in body["warnings"])
+    assert body["merged_tim_artifact"]["artifact_id"].startswith("art_")

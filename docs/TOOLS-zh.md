@@ -432,8 +432,10 @@ MCP `tools/call` 返回：
 | `polarization_calibrate` | false | false | true | false | 是 |
 | `calibrator_database` | false | false | true | false | 是 |
 | `toa_extract` | false | false | true | false | 是 |
+| `toa_merge` | false | false | true | false | 否 |
 | `timing_fit` | false | false | true | false | 是 |
 | `timing_diagnose` | true | false | true | false | 否 |
+| `pipeline_timing` | false | false | true | false | 是 |
 | `pipeline_reduce` | false | false | true | false | 是 |
 | `workflow_run` | false | false | true | false | 是 |
 | `workflow_resume` | false | false | true | false | 是 |
@@ -5375,6 +5377,361 @@ MCP `tools/call` 返回：
 #### 错误码
 
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
+
+---
+
+
+### 5.41 `toa_merge`
+
+**用途**：把一个或多个 TEMPO 格式 `.tim` 文件（读根下的路径或 TIM artifact ID）合并为单个 `.tim` artifact。TOA 行使用与 `toa_extract` 相同的 tempo 格式解析启发式，原文保留在同一个 `FORMAT 1` 头下，默认按 MJD 排序（`sort_by_mjd=false` 保持输入顺序）。没有可解析 TOA 的文件跳过并给出 `W_TOA_MERGE_EMPTY` 警告；全部无可解析 TOA 时以 `E_INVALID_INPUT` 失败。输入的 artifact 作为 provenance 父。
+
+**后端**：psrmcp（tim 合并）
+**长任务**：否
+**Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/toa_merge.input.json",
+  "type": "object",
+  "required": [
+    "tims"
+  ],
+  "properties": {
+    "tims": {
+      "description": ".tim files (paths under a read root) or TIM artifact IDs to merge",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "sort_by_mjd": {
+      "default": true,
+      "description": "Sort the merged TOAs by MJD (stable)",
+      "type": "boolean"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/toa_merge.output.json",
+  "type": "object",
+  "required": ["result_type", "artifact", "n_inputs", "n_toas", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "artifact": {"$ref": "#/$defs/ArtifactRef"},
+    "n_inputs": {"type": "integer", "minimum": 1},
+    "n_toas": {"type": "integer", "minimum": 0},
+    "mjd_range": {"type": ["array", "null"], "items": {"type": "number"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`
+
+---
+
+### 5.42 `pipeline_timing`
+
+**用途**：一次调用完成多档案计时流水线：星历（`.par` 路径/artifact 直接使用；脉冲星名通过 `ephemeris_export` 导出）-> 标准轮廓（给定 `standard_profile` 则复用，否则用第一个档案经 `profile_standardize` 生成）-> 每个档案 `toa_extract`（pat）-> `toa_merge` -> `timing_fit`（默认 PINT 或 tempo2）-> `timing_diagnose`。单个档案的 TOA 失败（如档案不可读）在 `archives` 中带错误报告并被容忍，只要至少一个档案产出 TOA；产出 0 个 TOA 的档案被排除并给 `W_TIMING_NO_TOAS` 警告。无任何 TOA 或拟合失败时 `succeeded=false`，已产出的 artifact 仍保留在结果中。成功时结果携带标准轮廓、导出的 par、合并后的 tim、拟合后 par、拟合统计（`fit`）、参数表、残差/图以及诊断摘要/发现/建议。`output_name` 作为生成 artifact 名称前缀。
+
+**后端**：组合（catalog / psrchive pam+pat / psrmcp tim 合并 / PINT 或 tempo2）
+**长任务**：是
+**Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/pipeline_timing.input.json",
+  "type": "object",
+  "required": [
+    "archives"
+  ],
+  "properties": {
+    "archives": {
+      "description": "Folded archive files or artifact IDs (one per epoch)",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pulsar_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Pulsar name (for ephemeris export when ephemeris is omitted)"
+    },
+    "ephemeris": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": ".par path/artifact or pulsar name (exported)"
+    },
+    "standard_profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Standard profile shared by all archives; built from the first archive when omitted"
+    },
+    "toa_algorithm": {
+      "default": "PGS",
+      "enum": [
+        "PGS",
+        "GIS",
+        "PIS",
+        "ZPS",
+        "SIS",
+        "FDM"
+      ],
+      "type": "string"
+    },
+    "min_snr": {
+      "default": 0,
+      "minimum": 0,
+      "type": "number"
+    },
+    "include_snr": {
+      "default": false,
+      "type": "boolean"
+    },
+    "backend": {
+      "default": "pint",
+      "enum": [
+        "pint",
+        "tempo2"
+      ],
+      "type": "string"
+    },
+    "fit_params": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "weighting": {
+      "default": "1/sigma^2",
+      "enum": [
+        "uniform",
+        "1/sigma^2"
+      ],
+      "type": "string"
+    },
+    "max_iterations": {
+      "default": 100,
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/pipeline_timing.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "n_archives", "archives", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "n_archives": {"type": "integer", "minimum": 0},
+    "archives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["archive", "status"],
+        "properties": {
+          "archive": {"type": "string"},
+          "status": {"enum": ["ok", "failed"]},
+          "tim_artifact": {"type": ["string", "null"]},
+          "n_toas": {"type": ["integer", "null"]},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "standard_profile": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "ephemeris_par": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "merged_tim_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "fit_par_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "fit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["n_toas", "chi2", "dof", "reduced_chi2", "rms_us", "wrms_us"],
+          "properties": {
+            "n_toas": {"type": "integer", "minimum": 0},
+            "chi2": {"type": "number", "minimum": 0},
+            "dof": {"type": "integer", "minimum": 0},
+            "reduced_chi2": {"type": "number", "minimum": 0},
+            "rms_us": {"type": "number", "minimum": 0},
+            "wrms_us": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "value", "fitted"],
+        "properties": {
+          "name": {"type": "string"},
+          "value": {"type": "number"},
+          "uncertainty": {"type": ["number", "null"]},
+          "units": {"type": ["string", "null"]},
+          "fitted": {"type": "boolean"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "residuals_artifact": {"type": ["string", "null"]},
+    "plot_artifacts": {"type": "array", "items": {"type": "string"}},
+    "diagnose_summary": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["n_toas", "n_outliers"],
+          "properties": {
+            "n_toas": {"type": "integer", "minimum": 0},
+            "reduced_chi2": {"type": ["number", "null"]},
+            "rms_us": {"type": ["number", "null"]},
+            "n_outliers": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "diagnose_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "message"],
+        "properties": {
+          "code": {"type": "string"},
+          "severity": {"enum": ["info", "warning", "error"]},
+          "message": {"type": "string"},
+          "details": {"type": "object"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "diagnose_recommendations": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_EPHEMERIS_MISMATCH`, `E_PROCESS_FAILED`, `E_TIMEOUT`
 
 ---
 

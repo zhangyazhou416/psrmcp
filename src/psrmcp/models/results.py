@@ -1,4 +1,4 @@
-"""Output models for all 40 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 42 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -1136,4 +1136,83 @@ class QualityCheckResult(ToolResult):
             lines.append(line)
         for rec in self.recommendations:
             lines.append(f"- 💡 {rec}")
+        return "\n".join(lines)
+
+
+class ToaMergeResult(ToolResult):
+    """Merged .tim artifact plus TOA statistics."""
+    model_config = FORBID
+    artifact: ArtifactRef
+    n_inputs: int = Field(ge=1)
+    n_toas: int = Field(ge=0)
+    mjd_range: list[float] | None = None
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"Merged {self.n_inputs} tim file(s) -> `{self.artifact.artifact_id}` "
+                 f"({self.n_toas} TOA)"]
+        if self.mjd_range:
+            lines.append(f"- MJD {self.mjd_range[0]:.4f} - {self.mjd_range[1]:.4f}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class TimingArchiveReport(BaseModel):
+    """Per-archive outcome of pipeline_timing's TOA extraction."""
+    model_config = FORBID
+    archive: str
+    status: Literal["ok", "failed"]
+    tim_artifact: str | None = None
+    n_toas: int | None = None
+    error: ErrorBody | None = None
+
+
+class PipelineTimingResult(ToolResult):
+    """Multi-archive timing pipeline result: per-archive TOA reports, the
+    merged tim, the PINT/tempo2 fit (par, statistics, residual artifacts) and
+    the diagnostics."""
+    model_config = FORBID
+    succeeded: bool
+    n_archives: int = Field(ge=0)
+    archives: list[TimingArchiveReport] = Field(default_factory=list)
+    standard_profile: ArtifactRef | None = None
+    ephemeris_par: ArtifactRef | None = None
+    merged_tim_artifact: ArtifactRef | None = None
+    fit_par_artifact: ArtifactRef | None = None
+    fit: FitStats | None = None
+    parameters: list[ParameterRow] = Field(default_factory=list)
+    residuals_artifact: str | None = None
+    plot_artifacts: list[str] = Field(default_factory=list)
+    diagnose_summary: DiagnoseSummary | None = None
+    diagnose_findings: list[Finding] = Field(default_factory=list)
+    diagnose_recommendations: list[str] = Field(default_factory=list)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        ok = sum(1 for a in self.archives if a.status == "ok")
+        total = sum(a.n_toas or 0 for a in self.archives if a.status == "ok")
+        lines = [f"Timing pipeline: {'complete' if self.succeeded else 'STOPPED'} "
+                 f"({ok}/{self.n_archives} archive(s) gave TOAs, {total} TOA total)"]
+        if self.standard_profile is not None:
+            lines.append(f"- standard profile: `{self.standard_profile.artifact_id}`")
+        if self.ephemeris_par is not None:
+            lines.append(f"- ephemeris: `{self.ephemeris_par.artifact_id}`")
+        if self.merged_tim_artifact is not None:
+            lines.append(f"- merged tim: `{self.merged_tim_artifact.artifact_id}`")
+        if self.fit_par_artifact is not None:
+            lines.append(f"- post-fit par: `{self.fit_par_artifact.artifact_id}`")
+        if self.fit is not None:
+            f = self.fit
+            lines.append(f"- fit: {f.n_toas} TOA, chi2 = {f.chi2:.2f} / {f.dof} dof "
+                         f"(reduced {f.reduced_chi2:.3f}), RMS = {f.rms_us:.2f} us, "
+                         f"WRMS = {f.wrms_us:.2f} us")
+        if self.diagnose_summary is not None:
+            d = self.diagnose_summary
+            lines.append(f"- diagnose: outliers={d.n_outliers}"
+                         + (f", reduced chi2={d.reduced_chi2:.3f}" if d.reduced_chi2 is not None else ""))
+        for rec in self.diagnose_recommendations[:5]:
+            lines.append(f"- recommendation: {rec}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
         return "\n".join(lines)

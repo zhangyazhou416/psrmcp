@@ -38,7 +38,10 @@ _DOCS: dict[str, str] = {
         "2. `toa_extract` extracts TOAs from each archive against the standard profile and merges them into a .tim.\n"
         "3. `timing_fit` (backend=pint recommended) fits; inspect parameters and reduced chi2.\n"
         "4. `timing_diagnose` checks outliers/JUMPs/DM/residual distribution; clean per recommendations and refit.\n\n"
-        "uniform weighting changes the statistics (W_UNIFORM_WEIGHTING warning); the default is 1/sigma^2."
+        "uniform weighting changes the statistics (W_UNIFORM_WEIGHTING warning); the default is 1/sigma^2.\n\n"
+        "For multiple epochs/archives use `pipeline_timing` (ephemeris -> standard profile -> "
+        "pat TOA extraction per archive -> toa_merge -> timing_fit -> timing_diagnose; per-archive "
+        "failures are tolerated). To combine existing .tim artifacts use `toa_merge`."
     ),
     "rfi": (
         "# RFI handling guide\n\n"

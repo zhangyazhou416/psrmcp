@@ -1,4 +1,4 @@
-"""Input models for all 40 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 42 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -1114,6 +1114,52 @@ class QualityCheckInput(BaseModel):
         default=None, description="Optional .par file/artifact: checks DM consistency with the header")
     tim: str | None = Field(
         default=None, description="Optional .tim file/artifact: checks TOA count and format")
+
+
+class ToaMergeInput(BaseModel):
+    """Merge TEMPO-format .tim files (paths or TIM artifact IDs) into one
+    .tim artifact, sorted by MJD (stable). Input files are read-only."""
+
+    model_config = FORBID
+    tims: list[str] = Field(min_length=1, max_length=200,
+                            description=".tim files (paths under a read root) or TIM artifact IDs to merge")
+    root: str | None = None
+    sort_by_mjd: bool = Field(default=True, description="Sort the merged TOAs by MJD (stable)")
+    output_name: str | None = Field(default=None, max_length=128)
+
+
+class PipelineTimingInput(BaseModel):
+    """Multi-archive timing pipeline: ephemeris export (or given par) ->
+    standard profile (given, or built from the first archive) -> pat TOA
+    extraction for every archive -> merged .tim -> timing_fit ->
+    timing_diagnose. Per-archive TOA failures are reported and tolerated while
+    at least one archive yields TOAs; the merged tim, post-fit par, fit
+    statistics, residual artifacts and diagnostics are returned."""
+
+    model_config = FORBID
+    archives: list[str] = Field(min_length=1, max_length=200,
+                                description="Folded archive files or artifact IDs (one per epoch)")
+    root: str | None = None
+    pulsar_name: str | None = Field(default=None, description="Pulsar name (for ephemeris export when ephemeris is omitted)")
+    ephemeris: str | None = Field(default=None, description=".par path/artifact or pulsar name (exported)")
+    standard_profile: str | None = Field(
+        default=None, description="Standard profile shared by all archives; built from the first archive when omitted")
+    toa_algorithm: Literal["PGS", "GIS", "PIS", "ZPS", "SIS", "FDM"] = "PGS"
+    min_snr: float = Field(default=0, ge=0)
+    include_snr: bool = False
+    backend: Literal["pint", "tempo2"] = "pint"
+    fit_params: list[str] | None = Field(default=None, max_length=50)
+    weighting: Literal["uniform", "1/sigma^2"] = "1/sigma^2"
+    max_iterations: int = Field(default=100, ge=1, le=1000)
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    @model_validator(mode="after")
+    def _check_ephemeris(self) -> "PipelineTimingInput":
+        if not self.ephemeris and not self.pulsar_name:
+            raise ValueError(
+                "provide ephemeris (par path/artifact or pulsar name) or pulsar_name")
+        return self
 
 
 class JobGetInput(BaseModel):

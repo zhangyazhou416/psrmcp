@@ -20,7 +20,7 @@ TOOL_NAMES = sorted(p.name.removesuffix(".input.json") for p in FIXTURES.glob("*
 
 def test_tool_count_matches_registry(registry):
     assert TOOL_NAMES == sorted(registry.names())
-    assert len(TOOL_NAMES) == 40
+    assert len(TOOL_NAMES) == 42
 
 
 def _fixture_schema(name: str) -> dict:
@@ -94,8 +94,10 @@ ANNOTATIONS_TABLE = [
     ("polarization_calibrate", False, False, True, False, True),
     ("calibrator_database", False, False, True, False, True),
     ("toa_extract", False, False, True, False, True),
+    ("toa_merge", False, False, True, False, False),
     ("timing_fit", False, False, True, False, True),
     ("timing_diagnose", True, False, True, False, False),
+    ("pipeline_timing", False, False, True, False, True),
     ("pipeline_reduce", False, False, True, False, True),
     ("workflow_run", False, False, True, False, True),
     ("workflow_resume", False, False, True, False, True),

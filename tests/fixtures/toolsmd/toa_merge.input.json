@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/toa_merge.input.json",
+  "type": "object",
+  "required": [
+    "tims"
+  ],
+  "properties": {
+    "tims": {
+      "description": ".tim files (paths under a read root) or TIM artifact IDs to merge",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "sort_by_mjd": {
+      "default": true,
+      "description": "Sort the merged TOAs by MJD (stable)",
+      "type": "boolean"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}
