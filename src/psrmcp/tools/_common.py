@@ -47,6 +47,9 @@ class AppContext:
     # commands executed inside async jobs, keyed by job_id: job_get reports
     # them so a finished background job is reproducible too
     job_commands: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # the ToolRegistry itself (set by build_registry): composite tools such as
+    # workflow_run dispatch other registered tools through it
+    registry: Any = None
 
 
 def make_provenance(

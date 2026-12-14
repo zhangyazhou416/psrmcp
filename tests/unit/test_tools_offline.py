@@ -1506,3 +1506,136 @@ async def test_dedisperse_emits_full_option_set(ctx, registry, tmp_path, monkeyp
     assert argv.count("-set") == 1 and "name=test" in argv
     # -L is now the seconds flag, never the old (wrong) nsubint pass-through
     assert argv[argv.index("-L") + 1] == "30"
+
+
+# ------------------------------------------------------------- workflow_run
+
+async def test_workflow_run_chains_artifacts(ctx, registry, tmp_path, monkeypatch):
+    """Ordered steps in one call; ${id.path} placeholders feed a later step's
+    input; long-running step tools run inline and the final result is
+    returned."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _smooth_produce(name, cwd):
+        if name == "psrsmooth" and cwd:
+            (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({"psrsmooth": (0, "", ""),
+                              "psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")},
+                             produce=_smooth_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "smooth", "tool": "profile_smooth", "args": {"archive": "obs.ar"}},
+            {"id": "measure", "tool": "profile_measure",
+             "args": {"archive": "${smooth.smoothed_archive.artifact_id}",
+                      "metrics": ["snr"], "generate_plot": False}},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert [s["status"] for s in body["steps"]] == ["ok", "ok"]
+    assert body["steps"][0]["id"] == "smooth"
+    first_artifact = body["steps"][0]["artifacts"][0]
+    assert first_artifact.startswith("art_")
+    assert body["steps"][1]["result"]["metrics"]["snr"] == 42.5
+    assert body["final_result"]["metrics"]["snr"] == 42.5
+    # the second step's psrstat received the smoothed artifact id
+    psrstat_argv = [c for c in runner.calls if c[0] == "/fake/psrstat"][0]
+    assert any(first_artifact in a for a in psrstat_argv)
+    # the workflow response text summarises each step
+    text = out.content[0].text
+    assert "smooth (profile_smooth)" in text and "measure (profile_measure)" in text
+    assert "42.5" in text
+
+
+async def test_workflow_run_stops_on_failing_step(ctx, registry, tmp_path, monkeypatch):
+    """The first failure stops the chain; later steps are skipped and the
+    failing step's error envelope is preserved."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.rmfit._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _smooth_produce(name, cwd):
+        if name == "psrsmooth" and cwd:
+            (Path(cwd) / "smooth_src.ar.sm").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({
+        "psrsmooth": (0, "", ""),
+        "psrmodel": (0, "", "Error::InvalidState\nincomplete polarization information\n"),
+    }, produce=_smooth_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "smooth", "tool": "profile_smooth", "args": {"archive": "obs.ar"}},
+            {"id": "rvm", "tool": "rvm_fit",
+             "args": {"archive": "${smooth.smoothed_archive.artifact_id}"}},
+            {"id": "measure", "tool": "profile_measure", "args": {"archive": "obs.ar",
+                                                                  "metrics": ["snr"],
+                                                                  "generate_plot": False}},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is False
+    assert [s["status"] for s in body["steps"]] == ["ok", "failed", "skipped"]
+    assert body["steps"][1]["error"]["code"] == ErrorCode.INVALID_INPUT.value
+    assert body["steps"][2]["result"] is None
+    assert body["final_result"] is None
+    assert any(w["code"] == "W_WORKFLOW_STEP_FAILED" for w in body["warnings"])
+
+
+def test_workflow_placeholder_resolution_and_errors():
+    from psrmcp.errors import PsrmcpError
+    from psrmcp.tools.workflow import resolve_args
+
+    results = {
+        "a": {"n": 5, "nested": {"x": "v"}, "list": [{"id": "art_1"}, {"id": "art_2"}]},
+        "b": {"flag": True},
+    }
+    resolved = resolve_args({
+        "whole": "${a.n}",
+        "text": "prefix-${a.nested.x}-${b.flag}",
+        "deep": {"ids": ["${a.list.0.id}", "${a.list.1.id}"], "keep": 7},
+    }, results)
+    assert resolved["whole"] == 5  # whole-string placeholder keeps the type
+    assert resolved["text"] == "prefix-v-True"
+    assert resolved["deep"]["ids"] == ["art_1", "art_2"]
+    assert resolved["deep"]["keep"] == 7
+
+    with pytest.raises(PsrmcpError) as exc:
+        resolve_args({"x": "${missing.n}"}, results)
+    assert exc.value.code == ErrorCode.INVALID_INPUT
+    with pytest.raises(PsrmcpError):
+        resolve_args({"x": "${a.no_such_key}"}, results)
+    with pytest.raises(PsrmcpError):
+        resolve_args({"x": "${a.list.9.id}"}, results)
+
+
+async def test_workflow_validation(ctx, registry):
+    """Duplicate ids, recursive workflow_run and unknown tools are rejected."""
+    out = await registry.dispatch("workflow_run", {
+        "steps": [{"id": "a", "tool": "pulsar_environment"},
+                  {"id": "a", "tool": "pulsar_environment"}],
+        "execution_mode": "sync"})
+    assert out.is_error is True
+    assert out.structured_content["error"]["code"] == ErrorCode.INVALID_INPUT.value
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [{"id": "again", "tool": "workflow_run", "args": {"steps": []}}],
+        "execution_mode": "sync"})
+    assert out.is_error is True
+    assert out.structured_content["error"]["code"] == ErrorCode.INVALID_INPUT.value
+
+    out = await registry.dispatch("workflow_run", {
+        "steps": [{"id": "x", "tool": "no_such_tool"}],
+        "execution_mode": "sync"})
+    assert out.is_error is False
+    assert out.structured_content["succeeded"] is False
+    assert out.structured_content["steps"][0]["error"]["code"] == ErrorCode.INVALID_INPUT.value

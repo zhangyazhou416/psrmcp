@@ -435,6 +435,7 @@ MCP `tools/call` 返回：
 | `timing_fit` | false | false | true | false | 是 |
 | `timing_diagnose` | true | false | true | false | 否 |
 | `pipeline_reduce` | false | false | true | false | 是 |
+| `workflow_run` | false | false | true | false | 是 |
 | `artifact_list` | true | false | true | false | 否 |
 | `artifact_delete` | false | true | false | false | 否 |
 | `job_get` | true | false | true | false | 否 |
@@ -4727,6 +4728,122 @@ MCP `tools/call` 返回：
 `E_INVALID_INPUT`, `E_TASK_NOT_FOUND`, `E_JOB_NOT_RUNNING`
 
 ---
+
+### 5.37 `workflow_run`
+
+**用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果——如 `"${fold.artifact.artifact_id}"`、`"${scan.suggested_mask.channels}"`、`"${split.archives.0.artifact_id}"`（列表下标为数字）。步骤 id 缺省为 `step0`、`step1`……且必须唯一；`workflow_run` 不能调用自身。长任务步骤工具被强制以 `execution_mode=sync` 执行，保证链条在本次调用内确定性完成（工作流本身是长任务：`auto` 下在 `long_job_threshold_s` 内完成则直接返回结果，否则返回 `job_id`）。组合工具规则：第一个失败步骤会中止链条，后续步骤报 `skipped`，已完成步骤保留其 `artifacts` 与 `result`（该步骤的完整结构化输出），`succeeded=false` 并带 `W_WORKFLOW_STEP_FAILED` 警告，失败步骤在 `error` 中携带其 `ErrorBody`。成功时 `final_result` 为最后一个已完成步骤的结构化结果。
+
+**后端**：组合（任意已注册工具）
+**长任务**：是
+**Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
+  "type": "object",
+  "required": [
+    "steps"
+  ],
+  "properties": {
+    "steps": {
+      "items": {
+        "additionalProperties": false,
+        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)"
+          },
+          "tool": {
+            "description": "Registered tool name to invoke",
+            "type": "string"
+          },
+          "args": {
+            "additionalProperties": true,
+            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field}",
+            "type": "object"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "type": "object"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_run.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "steps", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "status", "duration_s", "artifacts"],
+        "properties": {
+          "id": {"type": "string"},
+          "tool": {"type": "string"},
+          "status": {"enum": ["ok", "failed", "skipped"]},
+          "duration_s": {"type": "number", "minimum": 0},
+          "summary": {"type": ["string", "null"]},
+          "artifacts": {"type": "array", "items": {"type": "string"}},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+          "result": {"type": ["object", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "final_result": {"type": ["object", "null"]},
+    "warnings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/Warning"}
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
+
+---
+
 
 ## 6. 未来工具
 

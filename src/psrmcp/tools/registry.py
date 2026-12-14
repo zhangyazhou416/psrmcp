@@ -65,13 +65,19 @@ class ToolRegistry:
 
     # -- MCP call_tool --------------------------------------------------------
 
-    async def dispatch(self, name: str, arguments: dict[str, Any] | None) -> CallToolResult:
+    async def dispatch(self, name: str, arguments: dict[str, Any] | None,
+                       *, with_flow: bool = True) -> CallToolResult:
         spec = self._specs.get(name)
         n0 = self._history_len()
-        if spec is None:
-            return self._with_flow(name, arguments,
-                                   _error_result(invalid_input(f"unknown tool: {name}")),
+
+        def emit(out: CallToolResult) -> CallToolResult:
+            if not with_flow:
+                return out
+            return self._with_flow(name, arguments, out,
                                    commands=self._commands_since(n0))
+
+        if spec is None:
+            return emit(_error_result(invalid_input(f"unknown tool: {name}")))
         try:
             try:
                 tool_input = spec.input_model.model_validate(arguments or {})
@@ -85,32 +91,27 @@ class ToolRegistry:
             # slow ones fall back to a job_id.
             if spec.long_task and str(mode) != "sync":
                 out = await self._submit_job(spec, tool_input, mode=str(mode))
-                return self._with_flow(spec.name, arguments, out,
-                                       commands=self._commands_since(n0))
+                return emit(out)
 
             result = await spec.handler(self.ctx, tool_input, DEFAULT_PROGRESS)
             out = _result_envelope(result)
-            return self._with_flow(name, arguments, out,
-                                   commands=self._commands_since(n0))
+            return emit(out)
         except PsrmcpError as exc:
             # commands run before the failure are still reported — they are
             # what the user needs to reproduce the failing step
-            return self._with_flow(name, arguments, _error_result(exc),
-                                   commands=self._commands_since(n0))
+            return emit(_error_result(exc))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.exception("tool %s crashed", name)
-            return self._with_flow(
-                name, arguments,
+            return emit(
                 _error_result(
                     PsrmcpError(
                         ErrorCode.INTERNAL,
                         f"{type(exc).__name__}: {exc}",
                         details={"traceback": traceback.format_exc()[-2000:]},
                     )
-                ),
-                commands=self._commands_since(n0),
+                )
             )
 
     # -- command capture (reproducibility) --------------------------------

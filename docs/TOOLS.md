@@ -434,6 +434,7 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `timing_fit` | false | false | true | false | yes |
 | `timing_diagnose` | true | false | true | false | no |
 | `pipeline_reduce` | false | false | true | false | yes |
+| `workflow_run` | false | false | true | false | yes |
 | `artifact_list` | true | false | true | false | no |
 | `artifact_delete` | false | true | false | false | no |
 | `job_get` | true | false | true | false | no |
@@ -4726,6 +4727,122 @@ Semantic validation:
 `E_INVALID_INPUT`, `E_TASK_NOT_FOUND`, `E_JOB_NOT_RUNNING`
 
 ---
+
+### 5.37 `workflow_run`
+
+**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` — e.g. `"${fold.artifact.artifact_id}"`, `"${scan.suggested_mask.channels}"`, `"${split.archives.0.artifact_id}"` (list indices are numeric). Step ids default to `step0`, `step1`, … and must be unique; `workflow_run` cannot call itself. Long-running step tools are forced to `execution_mode=sync` so the chain completes deterministically inside this call (the workflow itself is one long task: under `auto` it returns directly when it finishes within `long_job_threshold_s`, otherwise a `job_id`). Composite-tool rule: the first failure stops the chain, later steps are reported as `skipped`, completed steps keep their `artifacts` and `result` (the full structured output of that step), `succeeded=false` with a `W_WORKFLOW_STEP_FAILED` warning, and the failing step carries its `ErrorBody` in `error`. `final_result` is the last completed step's structured result when the workflow succeeds.
+
+**Backend**: composite (any registered tool)
+**Long-running**: yes
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
+  "type": "object",
+  "required": [
+    "steps"
+  ],
+  "properties": {
+    "steps": {
+      "items": {
+        "additionalProperties": false,
+        "description": "One step of a workflow_run chain: a registered tool plus its\narguments. Any string argument (recursively inside lists/dicts) may\nreference an earlier step's structured result with the placeholder\n`${<step-id>.<dotted.path>}`, e.g. `\"${fold.artifact.artifact_id}\"` or\n`\"${scan.suggested_mask.channels}\"`. When the whole string is a\nplaceholder the resolved value keeps its JSON type; otherwise it is\ninterpolated as text.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)"
+          },
+          "tool": {
+            "description": "Registered tool name to invoke",
+            "type": "string"
+          },
+          "args": {
+            "additionalProperties": true,
+            "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field}",
+            "type": "object"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "type": "object"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/workflow_run.output.json",
+  "type": "object",
+  "required": ["result_type", "succeeded", "steps", "warnings"],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "succeeded": {"type": "boolean"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "tool", "status", "duration_s", "artifacts"],
+        "properties": {
+          "id": {"type": "string"},
+          "tool": {"type": "string"},
+          "status": {"enum": ["ok", "failed", "skipped"]},
+          "duration_s": {"type": "number", "minimum": 0},
+          "summary": {"type": ["string", "null"]},
+          "artifacts": {"type": "array", "items": {"type": "string"}},
+          "error": {"oneOf": [{"$ref": "#/$defs/ErrorBody"}, {"type": "null"}]},
+          "result": {"type": ["object", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "final_result": {"type": ["object", "null"]},
+    "warnings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/Warning"}
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_TIMEOUT`, `E_CANCELLED`
+
+---
+
 
 ## 6. Future Tools
 

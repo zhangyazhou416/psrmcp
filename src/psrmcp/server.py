@@ -30,6 +30,7 @@ from .tools import (
     singlepulse as tools_singlepulse,
     system as tools_system,
     timing as tools_timing,
+    workflow as tools_workflow,
 )
 
 log = logging.getLogger(__name__)
@@ -38,19 +39,20 @@ _TOOL_MODULES = (
     tools_system, tools_data, tools_catalog, tools_archive,
     tools_dedispersion, tools_rfi, tools_profile, tools_singlepulse,
     tools_rmfit, tools_calibration, tools_timing, tools_pipeline,
-    tools_artifacts,
+    tools_workflow, tools_artifacts,
 )
 
 
 def build_registry(ctx) -> ToolRegistry:
     reg = ToolRegistry(ctx)
+    ctx.registry = reg  # composite tools (workflow_run) dispatch through it
     for mod in _TOOL_MODULES:
         mod.register(reg)
     return reg
 
 
 def create_server(cfg: Config):
-    """Assemble the low-level MCP Server with all 36 tools / resources / prompts.
+    """Assemble the low-level MCP Server with all 37 tools / resources / prompts.
 
     SDK >= 2 takes handler callables in the constructor (the decorator API is
     gone): on_list_tools / on_call_tool / on_list_resources / on_read_resource /
@@ -96,6 +98,9 @@ def create_server(cfg: Config):
             "reproduction commands are the most important part. After chaining several "
             "tools, also read the pulsar://calls "
             "resource and include the session-wide diagram. "
+            "For complex multi-step tasks use workflow_run: compose the steps once with "
+            "ordered {id, tool, args} entries and chain outputs with ${id.path} placeholders "
+            "(e.g. ${fold.artifact.artifact_id}) instead of calling tools one by one. "
             "Be efficient: use the fewest tool calls that satisfy the request. For a "
             "plain fold request (e.g. 'fold X with 1024 channels') call dedisperse once "
             "with input, nchan=1024, ephemeris (par path/artifact or pulsar name) and "

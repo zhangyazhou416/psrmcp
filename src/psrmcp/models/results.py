@@ -1,4 +1,4 @@
-"""Output models for all 36 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 37 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .common import (
     ArtifactRef,
+    ErrorBody,
     CatalogMeta,
     CatalogRecord,
     JobRef,
@@ -978,6 +979,57 @@ class DynamicSpectraResult(ToolResult):
             lines.append(f"- MJD0 = {self.mjd0:.6f}")
         if self.flux_method is not None:
             lines.append(f"- flux method: {self.flux_method}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class WorkflowStepStatus(str, Enum):
+    OK = "ok"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class WorkflowStepReport(BaseModel):
+    """One workflow_run step: status, duration, produced artifact IDs and — for
+    completed steps — the tool's full structured result."""
+    model_config = FORBID
+    id: str
+    tool: str
+    status: WorkflowStepStatus
+    duration_s: float = Field(default=0.0, ge=0)
+    summary: str | None = None
+    artifacts: list[str] = Field(default_factory=list)
+    error: ErrorBody | None = None
+    result: dict[str, Any] | None = None
+
+
+class WorkflowRunResult(ToolResult):
+    """Ordered multi-tool chain. `succeeded=false` means a step failed and
+    the chain stopped; the completed steps keep their artifacts/results and
+    the remaining steps are listed as skipped."""
+    model_config = FORBID
+    succeeded: bool
+    steps: list[WorkflowStepReport]
+    final_result: dict[str, Any] | None = None
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        ok = sum(1 for s in self.steps if s.status == WorkflowStepStatus.OK)
+        lines = [f"Workflow: {ok}/{len(self.steps)} step(s) completed"
+                 + ("" if self.succeeded else " — STOPPED at a failed step")]
+        for i, s in enumerate(self.steps, 1):
+            mark = {"ok": "✓", "failed": "✗", "skipped": "-"}[s.status.value]
+            line = f"- {mark} {i}. {s.id} ({s.tool})"
+            if s.summary:
+                line += f": {s.summary[:200]}"
+            if s.artifacts:
+                line += f" -> {', '.join(s.artifacts[:6])}"
+                if len(s.artifacts) > 6:
+                    line += " ..."
+            if s.error is not None:
+                line += f" — [{s.error.code}] {s.error.message[:200]}"
+            lines.append(line)
         for w in self.warnings:
             lines.append(f"- ⚠ {w.message}")
         return "\n".join(lines)

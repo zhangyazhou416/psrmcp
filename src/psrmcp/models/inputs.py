@@ -1,4 +1,4 @@
-"""Input models for all 36 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 37 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -6,7 +6,7 @@ All models forbid extra properties, mirroring `additionalProperties: false`.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -963,6 +963,54 @@ class PipelineReduceInput(BaseModel):
                     "fold=true needs a DM source: pulsar_name (ephemeris "
                     "auto-exported), ephemeris (par file or artifact ID), or dm"
                 )
+        return self
+
+
+class WorkflowStepInput(BaseModel):
+    """One step of a workflow_run chain: a registered tool plus its
+    arguments. Any string argument (recursively inside lists/dicts) may
+    reference an earlier step's structured result with the placeholder
+    `${<step-id>.<dotted.path>}`, e.g. `"${fold.artifact.artifact_id}"` or
+    `"${scan.suggested_mask.channels}"`. When the whole string is a
+    placeholder the resolved value keeps its JSON type; otherwise it is
+    interpolated as text."""
+
+    model_config = FORBID
+    id: str | None = Field(
+        default=None, max_length=32, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$",
+        description="Step name used by later ${id.path} placeholders "
+                    "(default: step0, step1, ...)")
+    tool: str = Field(description="Registered tool name to invoke")
+    args: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Tool arguments; string values may reference earlier step "
+                    "outputs as ${id.path.to.field}")
+
+
+class WorkflowRunInput(BaseModel):
+    """Run an ordered sequence of tool calls in a single request. Each step's
+    structured result is available to later steps through `${id.path}`
+    placeholders; long-running step tools are forced to run inline so the
+    chain completes deterministically. Composite-tool rule: steps run in
+    order, the first failure stops the chain (later steps are reported as
+    skipped), completed artifacts stay available in `steps`, and
+    `succeeded=false` reports exactly which step failed and why."""
+
+    model_config = FORBID
+    steps: list[WorkflowStepInput] = Field(min_length=1, max_length=20)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    @model_validator(mode="after")
+    def _check_steps(self) -> "WorkflowRunInput":
+        ids: list[str] = []
+        for i, step in enumerate(self.steps):
+            if step.id is None:
+                step.id = f"step{i}"
+            if step.id in ids:
+                raise ValueError(f"duplicate workflow step id: {step.id!r}")
+            ids.append(step.id)
+            if step.tool == "workflow_run":
+                raise ValueError("workflow_run cannot call itself recursively")
         return self
 
 
