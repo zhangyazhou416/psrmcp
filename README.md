@@ -96,7 +96,14 @@ claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
 ```bash
 uv run pytest -q                                  # unit tests (no backends required)
 PSRMCP_CONTRACT=1 uv run pytest tests/contract    # contract tests (needs the installed stack)
+
+# golden workflow regression: fixed data + expected constraints (offline case always runs)
+PSRMCP_GOLDEN_ARCHIVE=/path/to/archive.ar \
+  PSRMCP_GOLDEN_PAR=/path/to/pulsar.par PSRMCP_GOLDEN_COMPARE=1 \
+  uv run pytest tests/golden -q
 ```
+
+Golden env vars: `PSRMCP_GOLDEN_ARCHIVE` (required, a folded archive), `PSRMCP_GOLDEN_PAR` (optional, enables the `pipeline_timing` scenario), `PSRMCP_GOLDEN_COMPARE=1` (optional, also runs the PINT-vs-tempo2 comparison), `PSRMCP_CONFIG` (optional, default `~/.psrmcp.toml`).
 
 ## Publishing to PyPI
 

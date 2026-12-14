@@ -94,7 +94,14 @@ claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
 ```bash
 uv run pytest -q                        # 单元测试(不需要安装任何后端)
 PSRMCP_CONTRACT=1 uv run pytest tests/contract   # 契约测试(需要已安装软件栈)
+
+# golden 工作流回归:固定数据 + 期望约束(离线场景总会运行)
+PSRMCP_GOLDEN_ARCHIVE=/path/to/archive.ar \
+  PSRMCP_GOLDEN_PAR=/path/to/pulsar.par PSRMCP_GOLDEN_COMPARE=1 \
+  uv run pytest tests/golden -q
 ```
+
+golden 环境变量:`PSRMCP_GOLDEN_ARCHIVE`(必填,折叠后的 archive)、`PSRMCP_GOLDEN_PAR`(可选,启用 `pipeline_timing` 场景)、`PSRMCP_GOLDEN_COMPARE=1`(可选,同时运行 PINT 与 tempo2 对比)、`PSRMCP_CONFIG`(可选,默认 `~/.psrmcp.toml`)。
 
 ## 发布到 PyPI
 
