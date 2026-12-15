@@ -1,4 +1,4 @@
-"""Output models for all 44 tools (TOOLS.md section 5 output schemas)."""
+"""Output models for all 45 tools (TOOLS.md section 5 output schemas)."""
 
 from __future__ import annotations
 
@@ -358,6 +358,37 @@ class RfiZapResult(ToolResult):
                         f"applied {self.algorithm}")
         return (f"RFI zapping complete: `{self.artifact.artifact_id}`,"
                 f"zapped {self.n_channels_zapped} channels ({self.zapped_fraction * 100:.1f}%)")
+
+
+class RfiCleanWeights(BaseModel):
+    model_config = FORBID
+    min: float | None = None
+    median: float | None = None
+    max: float | None = None
+    n_zero: int = Field(ge=0)
+    n_channels: int = Field(ge=0)
+
+
+class RfiCleanResult(ToolResult):
+    artifact: ArtifactRef
+    n_subints_in: int = Field(ge=0)
+    threshold_sigma: float
+    off_mode: str
+    off_bins: int = Field(ge=0)
+    weighting: str
+    zero_channels: list[int] = Field(default_factory=list)
+    weights: RfiCleanWeights
+    median_keep_fraction: float | None = None
+    min_keep_fraction: float | None = None
+    noise_median: float | None = None
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        keep = (f", keep={self.median_keep_fraction:.1%}"
+                if self.median_keep_fraction is not None else "")
+        return (f"RFI clean complete: `{self.artifact.artifact_id}` "
+                f"(nsub {self.n_subints_in} -> 1, nchan={self.weights.n_channels}, "
+                f"zero={self.weights.n_zero}{keep})")
 
 
 class ProfileStandardizeResult(ToolResult):

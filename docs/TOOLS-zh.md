@@ -418,6 +418,7 @@ MCP `tools/call` 返回：
 | `dedisperse` | false | false | true | false | 是 |
 | `rfi_scan` | true | false | true | false | 否 |
 | `rfi_zap` | false | false | true | false | 否 |
+| `rfi_clean` | false | false | true | false | 是 |
 | `profile_standardize` | false | false | true | false | 否 |
 | `profile_measure` | true | false | true | false | 否 |
 | `profile_optimize` | true | false | true | false | 是 |
@@ -6069,6 +6070,102 @@ MCP `tools/call` 返回：
 
 ---
 
+
+### 5.45 `rfi_clean`
+
+**用途**：对已折叠 archive（PSRFITS 或 PSRARCHIVE，经 psrconv 规范化为 PSRFITS）做鲁棒 RFI 清洗：对每个（偏振、通道、相位 bin）跨 sub-integration 计算中位数与 MAD，截断偏离超过 `threshold_sigma` * 1.4826 * MAD 的样本（默认 3），对保留样本按 TSUBINT 加权平均（尊重已有零权重通道/sub-int），压缩为单个 sub-integration，并写入逐通道权重，输出新的 PSRFITS archive artifact。`weighting=inverse_variance`（默认）按清洗后总强度离脉冲噪声的 `1/noise^2` 加权（归一化到好通道权重中位数=1）；`weighting=uniform` 好通道权重为 1。`zero_channels` 强制通道权重为 0（可传入 `rfi_scan` 的 `suggested_mask.channels`）；`off_phase_ranges` 为 `[start, end]` 相位（0-1，如 `[[0.0, 0.38], [0.47, 1.0]]`），留空则从模板轮廓自动检测离脉冲区。内部流程：psrconv -> pam -T 模板 -> 隔离的 astropy/numpy worker（rfi_worker）；输出单 sub-int，含逐（偏振, 通道）DAT_SCL、零 DAT_OFFS 与 DAT_WTS。绝不修改输入。长任务；支持异步与取消。
+
+**后端**：psrchive + astropy/numpy worker
+**长任务**：是
+**Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### 输入 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/rfi_clean.input.json",
+  "type": "object",
+  "required": ["archive"],
+  "properties": {
+    "archive": {"type": "string"},
+    "root": {"type": "string"},
+    "threshold_sigma": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20.0,
+      "default": 3.0
+    },
+    "off_phase_ranges": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {"type": "array", "items": {"type": "number"}}
+    },
+    "weighting": {
+      "enum": ["inverse_variance", "uniform"],
+      "default": "inverse_variance"
+    },
+    "zero_channels": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {"type": "integer", "minimum": 0}
+    },
+    "output_name": {"type": "string", "maxLength": 128},
+    "execution_mode": {
+      "enum": ["auto", "sync", "async"],
+      "default": "auto"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### 输出 Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/rfi_clean.output.json",
+  "type": "object",
+  "required": [
+    "result_type", "artifact", "n_subints_in", "threshold_sigma", "off_mode",
+    "off_bins", "weighting", "zero_channels", "weights", "warnings"
+  ],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "artifact": {"$ref": "#/$defs/ArtifactRef"},
+    "n_subints_in": {"type": "integer", "minimum": 0},
+    "threshold_sigma": {"type": "number"},
+    "off_mode": {"type": "string"},
+    "off_bins": {"type": "integer", "minimum": 0},
+    "weighting": {"type": "string"},
+    "zero_channels": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+    "weights": {
+      "type": "object",
+      "required": ["n_zero", "n_channels"],
+      "properties": {
+        "min": {"type": ["number", "null"]},
+        "median": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]},
+        "n_zero": {"type": "integer", "minimum": 0},
+        "n_channels": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "median_keep_fraction": {"type": ["number", "null"]},
+    "min_keep_fraction": {"type": ["number", "null"]},
+    "noise_median": {"type": ["number", "null"]},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### 错误码
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`, `E_QUOTA_EXCEEDED`
+
+---
 
 ## 6. 未来工具
 

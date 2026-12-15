@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/rfi_clean.input.json",
+  "type": "object",
+  "required": [
+    "archive"
+  ],
+  "properties": {
+    "archive": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
+    "threshold_sigma": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20.0,
+      "default": 3.0
+    },
+    "off_phase_ranges": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        }
+      }
+    },
+    "weighting": {
+      "enum": [
+        "inverse_variance",
+        "uniform"
+      ],
+      "default": "inverse_variance"
+    },
+    "zero_channels": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "output_name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "default": "auto"
+    }
+  },
+  "additionalProperties": false
+}

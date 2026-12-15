@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import shutil
 import time
 from typing import Any
 
@@ -10,13 +12,22 @@ from mcp.types import ToolAnnotations
 
 from ..adapters import psrchive as psa
 from ..errors import ErrorCode, PsrmcpError, env_missing, format_unsupported
+from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
 from ..models.common import ArtifactKind, WarningInfo
-from ..models.inputs import RfiScanInput, RfiZapInput
-from ..models.results import RfiScanResult, RfiZapResult, SuggestedMask
+from ..models.inputs import RfiCleanInput, RfiScanInput, RfiZapInput
+from ..models.results import (
+    RfiCleanResult,
+    RfiCleanWeights,
+    RfiScanResult,
+    RfiZapResult,
+    SuggestedMask,
+)
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
 from .registry import ToolRegistry, ToolSpec
 from .archive import _tool as _psrchive_tool
+
+_RFI_WORKER_MODULE = "psrmcp.workers.rfi_worker"
 
 
 def register(reg: ToolRegistry) -> None:
@@ -45,6 +56,23 @@ def register(reg: ToolRegistry) -> None:
         input_model=RfiZapInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_zap,
+    ))
+    reg.add(ToolSpec(
+        name="rfi_clean",
+        description="Robust RFI cleaning of a folded archive (PSRFITS or PSRARCHIVE via psrconv): for "
+                    "every (pol, channel, phase bin), clips samples beyond threshold_sigma * 1.4826 * "
+                    "MAD from the per-bin median across sub-integrations, forms the TSUBINT-weighted "
+                    "mean of kept samples, averages to ONE sub-integration, and writes per-channel "
+                    "inverse-variance weights (or uniform=1) derived from the cleaned off-pulse "
+                    "noise into a new PSRFITS archive artifact. Existing zero-weight channels/"
+                    "subints are respected; zero_channels forces extra channels to weight 0 (pass "
+                    "rfi_scan suggested_mask.channels); off_phase_ranges are [start,end] turns "
+                    "(empty = auto-detect). Input is never modified. Long task; supports async "
+                    "and cancellation.",
+        input_model=RfiCleanInput,
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        handler=_clean,
+        long_task=True,
     ))
 
 
@@ -470,6 +498,151 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
         zapped_fraction=n_channels / nchan_total if nchan_total else 0.0,
         n_profiles_zapped=n_profiles,
         algorithm=algorithm,
+        warnings=warnings,
+    )
+
+
+def _parse_worker_output(text: str) -> dict[str, Any]:
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    if not lines:
+        raise PsrmcpError(ErrorCode.PROCESS_FAILED, "RFI worker produced no output")
+    try:
+        resp = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise PsrmcpError(
+            ErrorCode.PROCESS_FAILED,
+            f"RFI worker output is not JSON: {exc}",
+            details={"stdout_tail": text[-2000:]},
+        ) from exc
+    if not resp.get("ok", False):
+        code_raw = str(resp.get("code", "E_PROCESS_FAILED"))
+        try:
+            code = ErrorCode(code_raw)
+        except ValueError:
+            code = ErrorCode.PROCESS_FAILED
+        raise PsrmcpError(code, str(resp.get("message", "RFI worker failed")))
+    return resp
+
+
+async def _clean(ctx: AppContext, inp: RfiCleanInput, progress) -> RfiCleanResult:  # noqa: ANN001
+    started = utcnow()
+    t0 = time.monotonic()
+    psr_info = await ctx.backends.require("psrchive")
+    resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
+    warnings: list[WarningInfo] = []
+
+    job_tmp = ctx.ws.new_job_tmp(f"rfi_clean_{time.time_ns()}")
+    local_src = job_tmp / "rfi_input.ar"
+    shutil.copy2(resolved.resolved, local_src)
+
+    # 1. normalize input to PSRFITS (works for PSRFITS and Timer/PSRARCHIVE)
+    progress("converting", 0.1)
+    conv_argv = psa.psrconv_cmd(_psrchive_tool(ctx, "psrconv"), str(local_src), "fits", "psrfits")
+    conv = await ctx.runner.run(conv_argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s,
+                                cancel=CancelHook())
+    fits_path = job_tmp / "rfi_input.fits"
+    if conv.exit_code != 0 or not fits_path.is_file():
+        log_id = log_artifact_from_stderr(ctx, job_key="psrconv", stderr=conv.stderr_tail(), argv=conv_argv)
+        raise PsrmcpError(
+            ErrorCode.PROCESS_FAILED,
+            f"psrconv failed (exit code {conv.exit_code}): {conv.stderr_tail(300)}",
+            log_artifact_id=log_id,
+        )
+
+    # 2. build a one-sub-integration template with the archive metadata/frequency axis
+    progress("building template", 0.2)
+    pam_argv = psa.pam_cmd(_psrchive_tool(ctx, "pam"), str(fits_path), "tpl", tscrunch=True)
+    pam = await ctx.runner.run(pam_argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s,
+                               cancel=CancelHook())
+    tpl_path = job_tmp / "rfi_input.tpl"
+    if pam.exit_code != 0 or not tpl_path.is_file():
+        log_id = log_artifact_from_stderr(ctx, job_key="pam", stderr=pam.stderr_tail(), argv=pam_argv)
+        raise PsrmcpError(
+            ErrorCode.PROCESS_FAILED,
+            f"pam template step failed (exit code {pam.exit_code}): {pam.stderr_tail(300)}",
+            log_artifact_id=log_id,
+        )
+
+    # 3. robust per-bin clipping + inverse-variance weighting in the worker
+    progress("cleaning", 0.35)
+    out_fits = job_tmp / "cleaned.fits"
+    request = {
+        "input_fits": str(fits_path),
+        "template_fits": str(tpl_path),
+        "output_fits": str(out_fits),
+        "threshold_sigma": inp.threshold_sigma,
+        "off_phase_ranges": inp.off_phase_ranges,
+        "weighting": inp.weighting,
+        "zero_channels": inp.zero_channels,
+    }
+    worker_argv = [ctx.python_exe, "-m", _RFI_WORKER_MODULE]
+    run = await ctx.runner.run(
+        worker_argv,
+        cwd=job_tmp,
+        stdin_bytes=json.dumps(request).encode("utf-8"),
+        timeout_s=ctx.cfg.server.job_timeout_s,
+        cancel=CancelHook(),
+    )
+    if run.exit_code != 0:
+        log_id = log_artifact_from_stderr(ctx, job_key="rfi_clean", stderr=run.stderr_tail(), argv=worker_argv)
+        raise PsrmcpError(
+            ErrorCode.PROCESS_FAILED,
+            f"RFI worker failed (exit code {run.exit_code}): {run.stderr_tail(300)}",
+            log_artifact_id=log_id,
+        )
+    resp = _parse_worker_output(run.stdout_text)
+    if not out_fits.is_file():
+        raise PsrmcpError(ErrorCode.PROCESS_FAILED, "RFI worker produced no output archive")
+    for w in resp.get("warnings") or []:
+        warnings.append(WarningInfo(
+            code=str(w.get("code", "W_RFI_CLEAN")),
+            message=str(w.get("message", "")),
+            severity="warning",
+        ))
+
+    progress("writing", 0.9)
+    prov = make_provenance(
+        tool="rfi_clean",
+        backend="psrmcp-rfi",
+        backend_version=psr_info.version,
+        params=inp.model_dump(mode="json") | {
+            "off_mode": resp.get("off_mode"),
+            "off_bins": resp.get("off_bins"),
+            "median_keep_fraction": resp.get("median_keep_fraction"),
+            "n_channels_zeroed": resp.get("n_channels_zeroed"),
+        },
+        started=started,
+        duration_s=time.monotonic() - t0,
+        command=worker_argv,
+    )
+    base = inp.output_name or (resolved.resolved.stem + "_clean")
+    ref = ctx.store.commit(
+        src_path=out_fits,
+        filename=base + ".fits",
+        kind=ArtifactKind.ARCHIVE,
+        format_name="PSRFITS",
+        provenance=prov,
+        parents=[resolved.artifact_id] if resolved.artifact_id else None,
+    )
+    progress("complete", 1.0)
+    return RfiCleanResult(
+        artifact=ref,
+        n_subints_in=int(resp.get("nsub_in") or 0),
+        threshold_sigma=float(resp.get("threshold_sigma", inp.threshold_sigma)),
+        off_mode=str(resp.get("off_mode", "auto")),
+        off_bins=int(resp.get("off_bins") or 0),
+        weighting=str(resp.get("weighting", inp.weighting)),
+        zero_channels=list(resp.get("zero_channels") or []),
+        weights=RfiCleanWeights(
+            min=resp.get("weights_min"),
+            median=resp.get("weights_median"),
+            max=resp.get("weights_max"),
+            n_zero=int(resp.get("n_channels_zeroed") or 0),
+            n_channels=int(resp.get("nchan") or 0),
+        ),
+        median_keep_fraction=resp.get("median_keep_fraction"),
+        min_keep_fraction=resp.get("min_keep_fraction"),
+        noise_median=resp.get("noise_median"),
         warnings=warnings,
     )
 

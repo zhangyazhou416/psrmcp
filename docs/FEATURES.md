@@ -18,7 +18,7 @@ Design principles: **task-oriented, controlled parameters, structured results, f
 
 Missing backends do not crash the server: `pulsar_environment` reports available/reason for each one, and tools that depend on a missing backend return `E_ENV_MISSING` with a hint.
 
-## The 44 tools (grouped by processing pipeline)
+## The 45 tools (grouped by processing pipeline)
 
 **Environment and data discovery**
 
@@ -60,6 +60,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 |---|---|
 | `rfi_scan` | robust per-channel scan (snr/off:rms/off:rsd via psrstat chan loop) plus per-subint outlier scan (`bad_subints`) |
 | `rfi_zap` | RFI cleaning via channels/frequency ranges/subints/band edges and automatic methods (`psrchive_median`, `channel_median`, `tfzap`, `lawn_mow`, `snr_cutoff`, `mean_offset`; paz/psrsh) |
+| `rfi_clean` | robust per-bin median/MAD clipping across sub-integrations, TSUBINT-weighted averaging, per-channel inverse-variance weights (or uniform), optional zero_channels and off_phase_ranges; writes a single-subint PSRFITS archive |
 
 **Profile analysis**
 
@@ -143,5 +144,5 @@ The artifacts of every step (archives, .tim/.par, plots, logs) carry provenance 
 
 - [TUTORIAL.md](TUTORIAL.md) — usage tutorial (from installation to a full processing-chain walkthrough)
 - [DESIGN.md](DESIGN.md) — architecture and execution model
-- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 44 tools
+- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 45 tools
 - [INSTALL.md](INSTALL.md) — one-click installation of the software stack

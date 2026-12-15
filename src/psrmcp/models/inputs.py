@@ -1,4 +1,4 @@
-"""Input models for all 44 tools (TOOLS.md section 5 schemas, 1:1).
+"""Input models for all 45 tools (TOOLS.md section 5 schemas, 1:1).
 
 All models forbid extra properties, mirroring `additionalProperties: false`.
 """
@@ -536,6 +536,43 @@ class RfiZapInput(BaseModel):
                     f"frequency_ranges_mhz entries must be [lo, hi] with lo < hi, got {pair!r}")
         if self.subints is not None and any(i < 0 for i in self.subints):
             raise ValueError("subints must be non-negative")
+        return self
+
+
+class RfiCleanInput(BaseModel):
+    """Robust RFI cleaning: per-bin median/MAD clipping across sub-integrations,
+    TSUBINT-weighted averaging to one sub-integration, per-channel
+    inverse-variance weights. Input archive is never modified."""
+    model_config = FORBID
+    archive: str
+    root: str | None = None
+    threshold_sigma: float = Field(
+        default=3.0, ge=0.5, le=20.0,
+        description="Clip samples deviating from the per-bin median by more than "
+                    "threshold_sigma * 1.4826 * MAD across sub-integrations")
+    off_phase_ranges: list[list[float]] = Field(
+        default_factory=list, max_length=8,
+        description="Off-pulse phase ranges as [start, end] in turns (0-1), e.g. "
+                    "[[0.0, 0.38], [0.47, 1.0]]; empty = auto-detect from the profile")
+    weighting: Literal["inverse_variance", "uniform"] = Field(
+        default="inverse_variance",
+        description="Per-channel weight scheme from the cleaned off-pulse noise")
+    zero_channels: list[int] = Field(
+        default_factory=list, max_length=8192,
+        description="Channels to force to zero weight (e.g. rfi_scan suggested_mask.channels)")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    @model_validator(mode="after")
+    def _check_rfi_clean(self) -> "RfiCleanInput":
+        for pair in self.off_phase_ranges:
+            if (len(pair) != 2 or not all(math.isfinite(v) for v in pair)
+                    or not (0.0 <= pair[0] < pair[1] <= 1.0)):
+                raise ValueError(
+                    "off_phase_ranges entries must be [start, end] with "
+                    f"0 <= start < end <= 1, got {pair!r}")
+        if any(i < 0 for i in self.zero_channels):
+            raise ValueError("zero_channels must be non-negative")
         return self
 
 

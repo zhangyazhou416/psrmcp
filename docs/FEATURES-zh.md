@@ -18,7 +18,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 
 后端缺失时服务器不崩溃:`pulsar_environment` 逐个报告 available/reason,依赖缺失后端的工具返回 `E_ENV_MISSING` 与提示。
 
-## 44 个工具(按处理链路分组)
+## 45 个工具(按处理链路分组)
 
 **环境与数据发现**
 
@@ -60,6 +60,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 |---|---|
 | `rfi_scan` | 鲁棒通道扫描(snr/off:rms/off:rsd,psrstat chan 循环) + 逐 sub-int 离群扫描(`bad_subints`) |
 | `rfi_zap` | 消 RFI:通道/频段/sub-int/带边手动掩膜 + 自动算法(`psrchive_median`、`channel_median`、`tfzap`、`lawn_mow`、`snr_cutoff`、`mean_offset`;paz/psrsh) |
+| `rfi_clean` | 鲁棒 RFI 清洗:跨 sub-int 逐 bin median/MAD 截断 + TSUBINT 加权平均 + 逐通道逆方差权重(或 uniform),支持 zero_channels 与 off_phase_ranges,输出单 sub-int PSRFITS |
 
 **轮廓分析**
 
@@ -143,5 +144,5 @@ timing_diagnose      诊断:离群 TOA、是否需要 DMX/JUMP
 
 - [TUTORIAL.md](TUTORIAL.md) — 使用教程(从安装到完整处理链实战)
 - [DESIGN.md](DESIGN.md) — 架构与执行模型
-- [TOOLS.md](TOOLS.md) — 44 个工具的完整 JSON Schema 契约
+- [TOOLS.md](TOOLS.md) — 45 个工具的完整 JSON Schema 契约
 - [INSTALL.md](INSTALL.md) — 软件栈一键安装

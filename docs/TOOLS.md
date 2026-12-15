@@ -418,6 +418,7 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `dedisperse` | false | false | true | false | yes |
 | `rfi_scan` | true | false | true | false | no |
 | `rfi_zap` | false | false | true | false | no |
+| `rfi_clean` | false | false | true | false | yes |
 | `profile_standardize` | false | false | true | false | no |
 | `profile_measure` | true | false | true | false | no |
 | `profile_optimize` | true | false | true | false | yes |
@@ -6069,6 +6070,102 @@ Semantic validation:
 
 ---
 
+
+### 5.45 `rfi_clean`
+
+**Purpose**: Robust RFI cleaning of a folded archive (PSRFITS or PSRARCHIVE, normalized to PSRFITS via psrconv): for every (polarization, channel, phase bin) it computes the median and MAD across sub-integrations, clips samples beyond `threshold_sigma` * 1.4826 * MAD (default 3), forms the TSUBINT-weighted mean of kept samples (existing zero-weight channels/subints are excluded), averages to ONE sub-integration, and writes per-channel weights into a new PSRFITS archive artifact. `weighting=inverse_variance` (default) weights each channel by 1 / off-pulse noise^2 of the cleaned total intensity (normalized so the median good channel weight = 1); `weighting=uniform` uses weight 1 for good channels. `zero_channels` forces channels to weight 0 (pass e.g. `rfi_scan` `suggested_mask.channels`); `off_phase_ranges` are `[start, end]` turns (0-1, e.g. `[[0.0, 0.38], [0.47, 1.0]]`); empty auto-detects the off-pulse region from the template profile. Worker internals: psrconv -> pam -T template -> isolated astropy/numpy worker (rfi_worker); output has one sub-int with per-(pol, chan) DAT_SCL, zero DAT_OFFS and DAT_WTS. The input archive is never modified. Long task; supports async and cancellation.
+
+**Backend**: psrchive + astropy/numpy worker
+**Long-running**: yes
+**Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
+
+#### Input Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/rfi_clean.input.json",
+  "type": "object",
+  "required": ["archive"],
+  "properties": {
+    "archive": {"type": "string"},
+    "root": {"type": "string"},
+    "threshold_sigma": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20.0,
+      "default": 3.0
+    },
+    "off_phase_ranges": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {"type": "array", "items": {"type": "number"}}
+    },
+    "weighting": {
+      "enum": ["inverse_variance", "uniform"],
+      "default": "inverse_variance"
+    },
+    "zero_channels": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {"type": "integer", "minimum": 0}
+    },
+    "output_name": {"type": "string", "maxLength": 128},
+    "execution_mode": {
+      "enum": ["auto", "sync", "async"],
+      "default": "auto"
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+#### Output Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/rfi_clean.output.json",
+  "type": "object",
+  "required": [
+    "result_type", "artifact", "n_subints_in", "threshold_sigma", "off_mode",
+    "off_bins", "weighting", "zero_channels", "weights", "warnings"
+  ],
+  "properties": {
+    "result_type": {"const": "completed"},
+    "artifact": {"$ref": "#/$defs/ArtifactRef"},
+    "n_subints_in": {"type": "integer", "minimum": 0},
+    "threshold_sigma": {"type": "number"},
+    "off_mode": {"type": "string"},
+    "off_bins": {"type": "integer", "minimum": 0},
+    "weighting": {"type": "string"},
+    "zero_channels": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+    "weights": {
+      "type": "object",
+      "required": ["n_zero", "n_channels"],
+      "properties": {
+        "min": {"type": ["number", "null"]},
+        "median": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]},
+        "n_zero": {"type": "integer", "minimum": 0},
+        "n_channels": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "median_keep_fraction": {"type": ["number", "null"]},
+    "min_keep_fraction": {"type": ["number", "null"]},
+    "noise_median": {"type": ["number", "null"]},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+  },
+  "additionalProperties": false
+}
+```
+
+#### Error Codes
+
+`E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`, `E_QUOTA_EXCEEDED`
+
+---
 
 ## 6. Future Tools
 

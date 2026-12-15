@@ -55,7 +55,7 @@ def build_registry(ctx) -> ToolRegistry:
 
 
 def create_server(cfg: Config):
-    """Assemble the low-level MCP Server with all 39 tools / resources / prompts.
+    """Assemble the low-level MCP Server with all 45 tools / resources / prompts.
 
     SDK >= 2 takes handler callables in the constructor (the decorator API is
     gone): on_list_tools / on_call_tool / on_list_resources / on_read_resource /
@@ -124,9 +124,11 @@ def create_server(cfg: Config):
             "+ const_phase=true for cross-subband merge) -> rfi_scan (robust snr/off:rms "
             "stats + subint_scan) -> rfi_zap (mask.auto.method=psrchive_median|"
             "channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset; manual subints/"
-            "frequency_ranges_mhz/edge_percent) -> archive_transform (tscrunch_to=1) -> "
-            "final archive_merge. If custom processing is truly required, state which "
-            "psrmcp capability is missing instead of silently not calling psrmcp."
+            "frequency_ranges_mhz/edge_percent) -> rfi_clean (median/MAD clipping across "
+            "sub-integrations, TSUBINT averaging, inverse-variance channel weights; pass "
+            "zero_channels from rfi_scan) -> final archive_merge. If custom processing is "
+            "truly required, state which psrmcp capability is missing instead of silently "
+            "not calling psrmcp."
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,

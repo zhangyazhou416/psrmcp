@@ -2694,3 +2694,80 @@ async def test_archive_merge_globs_and_phase_preserving_flags(ctx, registry, tmp
         and str(data / "sub" / "b.ar") in c
     ]
     assert len(batch_calls) == 1
+
+
+async def test_rfi_clean_tool_pipeline_and_result(ctx, registry, tmp_path, monkeypatch):
+    """rfi_clean runs psrconv -> pam template -> isolated worker and commits a
+    new PSRFITS artifact with the worker summary mapped into the result."""
+    _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    import json as _json
+
+    worker_resp = {
+        "ok": True, "nsub_in": 349, "npol": 4, "nchan": 128, "nbin": 1024,
+        "threshold_sigma": 3.0, "off_mode": "explicit", "off_bins": 933,
+        "off_phase_ranges": [[0.0, 0.38], [0.47, 1.0]],
+        "weighting": "inverse_variance", "zero_channels": [1, 2],
+        "n_channels_zeroed": 2, "weights_min": 0.4, "weights_median": 1.0,
+        "weights_max": 2.0, "median_keep_fraction": 0.97,
+        "min_keep_fraction": 0.5, "noise_median": 1234.5, "warnings": [],
+    }
+
+    class _CleanRunner(_ScriptedRunner):
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            from psrmcp.execution.runner import CommandRecord, RunResult
+            self.calls.append(list(argv))
+            name = Path(argv[0]).name
+            if name == "psrconv" and cwd:
+                (Path(cwd) / "rfi_input.fits").write_bytes(b"fits")
+                out = ""
+            elif name == "pam" and cwd:
+                (Path(cwd) / "rfi_input.tpl").write_bytes(b"tpl")
+                out = ""
+            elif "-m" in argv and "psrmcp.workers.rfi_worker" in argv:
+                (Path(cwd) / "cleaned.fits").write_bytes(b"cleaned")
+                out = _json.dumps(worker_resp) + "\n"
+            else:
+                out = ""
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=0, duration_s=0.01, env=dict(env) if env else None))
+            return RunResult(argv=list(argv), exit_code=0, stdout=out.encode(),
+                             stderr=b"", duration_s=0.01, timed_out=False)
+
+    runner = _CleanRunner({})
+    ctx.runner = runner
+    out = await registry.dispatch("rfi_clean", {
+        "archive": "obs.ar", "threshold_sigma": 3.0,
+        "off_phase_ranges": [[0.0, 0.38], [0.47, 1.0]],
+        "zero_channels": [1, 2], "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["artifact"]["artifact_id"].startswith("art_")
+    assert body["n_subints_in"] == 349 and body["off_bins"] == 933
+    assert body["weights"]["n_zero"] == 2 and body["weights"]["median"] == 1.0
+    assert body["median_keep_fraction"] == pytest.approx(0.97)
+    assert "RFI clean complete" in out.content[0].text
+    # psrconv/pam/worker sequence all ran in the job tmp
+    names = [Path(c[0]).name if c[0] != "/fake/psrconv" else "psrconv"
+             for c in runner.calls]
+    assert any("psrconv" in c[0] for c in runner.calls)
+    assert any("/fake/pam" == c[0] for c in runner.calls)
+    worker_calls = [c for c in runner.calls if "psrmcp.workers.rfi_worker" in c]
+    assert len(worker_calls) == 1
+    assert names  # silence lint
+
+
+async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, tmp_path):
+    data = _archive_env(ctx, tmp_path)
+    (data / "J0437-4715.dada").write_bytes(b"raw")
+    out = await registry.dispatch("plan_processing", {
+        "goal": "rfi_clean", "input": "J0437-4715.dada"})
+    assert out.is_error is False, out.structured_content
+    steps = out.structured_content["steps"]
+    assert [s["id"] for s in steps] == ["fold", "scan", "zap", "clean"]
+    assert steps[-1]["tool"] == "rfi_clean"
+    assert steps[-1]["args"]["archive"] == "${zap.artifact.artifact_id}"

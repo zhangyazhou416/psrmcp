@@ -63,11 +63,18 @@ _DOCS: dict[str, str] = {
         "`snr_cutoff` (`paz -C` with threshold_sigma as cutoff), `mean_offset` (`paz -d`).\n"
         "- Zapping is a weight write producing a new archive; the input is untouched. Validate "
         "on a small range before a full run; the product provenance records the exact command.\n"
+        "- `rfi_clean` performs robust per-bin cleaning: per (pol, channel, phase bin) median/MAD "
+        "clipping across sub-integrations (threshold_sigma * 1.4826 * MAD), TSUBINT-weighted "
+        "averaging to one sub-integration, and per-channel inverse-variance weights from the "
+        "cleaned off-pulse noise (or weighting=uniform). Pass `zero_channels` from "
+        "rfi_scan.suggested_mask.channels; `off_phase_ranges` are [start,end] turns (empty = "
+        "auto-detect off-pulse). Output is a single-subint PSRFITS archive artifact. Respects "
+        "existing zero-weight channels/subints.\n"
         "- Multi-subband workflow: `archive_merge` accepts globs in `archives` (e.g. "
-        "\"4532/*.ar\", up to 10000 files) to merge time/archives per subband; scan/zap with "
-        "the robust methods above; `archive_transform` tscrunch_to=1 integrates time; merge "
-        "subbands with `archive_merge` append_frequency=true + const_phase=true (`psradd -R "
-        "-const_phase`). Use psrmcp tools instead of ad-hoc shell/Python for these steps."
+        "\"4532/*.ar\", up to 10000 files) to merge time/archives per subband; scan/zap/clean with "
+        "the methods above; merge subbands with `archive_merge` append_frequency=true + "
+        "const_phase=true (`psradd -R -const_phase`) (rfi_clean already averages subints to 1). "
+        "Use psrmcp tools instead of ad-hoc shell/Python for these steps."
     ),
     "workflows": (
         "# Composing tools with workflow_run\n\n"
@@ -116,8 +123,11 @@ _DOCS: dict[str, str] = {
         "- Run `rfi_scan` (robust channel stats + subint_scan) and `rfi_zap` "
         "(`mask.auto.method=psrchive_median|channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset`; "
         "`subints`/`frequency_ranges_mhz`/`edge_percent` for manual masks).\n"
-        "- Integrate time with `archive_transform` `tscrunch_to=1` (pam -t), then combine subbands "
-        "with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`).\n"
+        "- Run `rfi_clean` to clip time-domain/phase-bin outliers across sub-integrations, "
+        "TSUBINT-average to one sub-integration, and write inverse-variance channel weights "
+        "(pass `zero_channels` from `rfi_scan` suggested_mask.channels; optional "
+        "`off_phase_ranges`; threshold_sigma default 3). It already produces one subint.\n"
+        "- Combine subbands with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`).\n"
         "- Do not replace these steps with ad-hoc shell/Python unless psrmcp lacks a required "
         "operation; if a gap exists, report it explicitly.\n\n"
         "Tip: inspect a step's structured result names in TOOLS.md to build placeholder paths; "
@@ -184,9 +194,17 @@ tempo2 on the same par/tim.
   data), `lawn_mow` (phase-bin spike replacement `paz -L`), `snr_cutoff` (`paz -C`),
   `mean_offset` (`paz -d`). Zapping is a weight write producing a new archive; the
   input is never modified.
+- `rfi_clean` is the robust temporal cleaning stage: per (pol, channel, phase bin)
+  median/MAD clipping across sub-integrations at threshold_sigma (default 3),
+  TSUBINT-weighted averaging to one sub-integration, and per-channel inverse-variance
+  weights from the cleaned off-pulse noise (or uniform). Pass `zero_channels` from
+  rfi_scan suggested_mask.channels; optional `off_phase_ranges` ([start,end] turns;
+  empty = auto-detect). Works on PSRFITS or PSRARCHIVE (psrconv) and writes a new
+  single-subint PSRFITS artifact.
 - Multi-subband/batch: merge archive groups with `archive_merge` using glob patterns in
-  `archives` (e.g. "4532/*.ar", up to 10000 files), clean each subband, integrate time
-  with `archive_transform` (tscrunch_to=1), and merge subbands with
+  `archives` (e.g. "4532/*.ar", up to 10000 files), clean each subband with
+  `rfi_scan`/`rfi_zap`/`rfi_clean`, integrate time with `archive_transform`
+  (tscrunch_to=1) or rely on rfi_clean, and merge subbands with
   `archive_merge` append_frequency=true + const_phase=true (`psradd -R -const_phase`).
 - Sanity gates: flagged fraction > 50% is an error-level problem (band/receiver issue,
   not just RFI); 20-50% warning. Re-scan after zapping and compare S/N.

@@ -194,9 +194,19 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         validation.append("scan.suggested_mask.n_channels reported; if it is 0, omit the zap step")
         validation.append("if scan.statistics.subint_scan.bad_subints is non-empty, rerun "
                           "rfi_zap with subints=[...] (paz -w) to zero-weight bad integrations")
+        add("clean", "rfi_clean",
+            {"archive": "${zap.artifact.artifact_id}", "threshold_sigma": 3.0,
+             "weighting": "inverse_variance", **root_kw},
+            "robust per-bin median/MAD clipping across sub-integrations, TSUBINT-weighted "
+            "averaging to one sub-integration, and inverse-variance channel weights "
+            "(pass zero_channels from scan.suggested_mask.channels when desired)")
         validation.append("zap.artifact exists and zap.zapped_fraction is recorded")
+        validation.append("clean.artifact exists with one sub-integration; clean.weights shows "
+                          "no channel above the noise budget; input archive untouched")
         suggestions.append("Threshold guide: conservative 4-5 sigma, default 3, aggressive 2.5")
         suggestions.append("Inspect the rfi_scan mask plot before zapping a large fraction")
+        suggestions.append("rfi_clean accepts zero_channels from scan.suggested_mask.channels "
+                           "and optional off_phase_ranges (empty = auto-detect)")
         suggestions.append("Stronger alternatives: rfi_zap mask.auto.method=channel_median "
                            "(median-smoothed bandpass, -r; optional window), tfzap "
                            "(time-frequency outlier zapper via psrsh), lawn_mow (phase-bin "
