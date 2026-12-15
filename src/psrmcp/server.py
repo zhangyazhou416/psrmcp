@@ -70,7 +70,27 @@ def create_server(cfg: Config):
         return types.ListToolsResult(tools=registry.mcp_tools())
 
     async def on_call_tool(_ctx, params) -> types.CallToolResult:
-        return await registry.dispatch(params.name, params.arguments)
+        def notify_progress(phase: str, value: float) -> None:
+            try:
+                import asyncio as _asyncio
+                loop = _asyncio.get_running_loop()
+            except RuntimeError:
+                return
+
+            async def _send() -> None:
+                try:
+                    await _ctx.session.report_progress(
+                        progress=float(value), total=1.0, message=str(phase))
+                except Exception:  # noqa: BLE001 - progress is best-effort
+                    pass
+
+            try:
+                loop.create_task(_send())
+            except Exception:  # noqa: BLE001
+                pass
+
+        return await registry.dispatch(params.name, params.arguments,
+                                       progress=notify_progress)
 
     async def on_list_resources(_ctx, _params) -> types.ListResourcesResult:
         return types.ListResourcesResult(resources=list_resources(ctx))
@@ -113,11 +133,75 @@ def create_server(cfg: Config):
             "NEVER read or analyze source code (psrmcp, dspsr, psrchive, tempo2) to figure "
             "out tool parameters — the MCP tool schemas and pulsar://docs/handbook are "
             "authoritative. Do not grep the repository to decide which tool to call.\n\n"
-            "COMPLEX MULTI-STEP TASKS: use plan_processing (goal -> validated workflow_run "
-            "steps with rationale and validation gates) -> workflow_run -> quality_check; "
-            "consult pulsar://docs/handbook and pulsar://docs/workflows. For fixed chains "
-            "use pipeline_reduce (single observation) or pipeline_timing (multi-archive "
-            "TOAs + timing fit). Use the fewest tool calls that satisfy the request.\n\n"
+            "PLAN-FIRST FOR COMPLEX / MULTI-STEP / BATCH REQUESTS: do NOT start "
+            "processing on the first turn. Complex means: batch/multi-subband data (many "
+            "files or directories), merging many archives, multi-stage RFI cleaning, "
+            "pipelines/workflows, combining frequency and time axes, producing multiple "
+            "final products (e.g. a combined archive plus per-channel products for "
+            "before/after comparison), or any ambiguous request with side effects. First "
+            "use READ-ONLY tools only if needed to understand the data (data_find, "
+            "archive_inspect, rfi_scan, plan_processing); then reply with a concrete "
+            "execution plan for the user to confirm or modify: (1) numbered plain-language "
+            "steps, each with the tool/command line to run (e.g. archive_merge with glob "
+            "and append_frequency/const_phase, rfi_scan, rfi_zap, rfi_clean, archive_split "
+            "per_channel); (2) exact inputs and outputs (final and intermediate artifacts/"
+            "filenames; state that input data is never modified); (3) key assumptions and "
+            "choices that need confirmation (how files are grouped per subband, time vs "
+            "frequency merge, off-pulse phase ranges, zero channels/threshold, per-channel "
+            "output layout, comparison products); (4) end by asking the user to confirm or "
+            "modify the plan. Do NOT call dedisperse, archive_merge, archive_transform, "
+            "archive_edit, archive_split, rfi_zap, rfi_clean, workflow_run, pipeline_*, or "
+            "any other state-changing/long_task tool until the user explicitly confirms "
+            "(e.g. '确认', '开始', '执行', 'ok', 'go'). If the user modifies the plan, show "
+            "the updated plan and ask again. Once confirmed, execute the approved plan and "
+            "report the standard flow/reproduction/processing blocks. Example plan-first "
+            "request: '处理 J0332+5434 下的文件，合并所有频率子通道和时间，消干扰，生成最终"
+            "多通道时间累加数据，还要每个通道的消干扰合成数据用于前后对比' -> inspect with "
+            "data_find/archive_inspect, present the numbered plan (per-subband merge -> "
+            "rfi_scan -> rfi_zap/rfi_clean -> cross-subband frequency merge; per-channel "
+            "outputs via archive_split per_channel or subband files; comparison outputs), "
+            "then WAIT for confirmation.\n\n"
+            "COMPLEX MULTI-STEP TASKS AFTER PLAN CONFIRMATION: use plan_processing (goal -> "
+            "validated workflow_run steps with rationale and validation gates) -> "
+            "workflow_run -> quality_check; consult pulsar://docs/handbook and "
+            "pulsar://docs/workflows. For fixed chains use pipeline_reduce (single "
+            "observation) or pipeline_timing (multi-archive TOAs + timing fit). Use the "
+            "fewest tool calls that satisfy the request.\n\n"
+            "STEP-BY-STEP VISIBILITY & PROCESS FILES: once a plan is confirmed (or for "
+            "immediate simple tasks), narrate every step: BEFORE each tool call write a short "
+            "message to the user with the step number/total, what it will do and the expected "
+            "output; AFTER each response write one sentence on what was done and what is next. "
+            "Never run several state-changing tools in a silent batch. psrmcp automatically "
+            "maintains a human-readable process directory (default processed/ next to the "
+            "processed input data, configurable via [server] process_dir; absolute path "
+            "overrides, empty disables): summary.md (structure, per-step "
+            "explanations, final summary, reproduction commands), structure.md, process.jsonl, "
+            "steps/NN_<tool>.md, scripts/NN_<tool>.py + scripts/run_flow.py (key processing "
+            "scripts merged by tool), artifacts/ symlinks and reproduction.sh, updated "
+            "after every tool call. Each tool response shows the summary.md path; relay it "
+            "to the user and at the end include the final summary and reproduction commands "
+            "in your reply.\n\n"
+            "VISIBLE EXECUTION OF AN APPROVED PLAN: do not hide the entire plan inside one "
+            "silent long workflow_run/job. Execute it in visible stages (e.g. stage 1 merge, "
+            "stage 2 scan, stage 3 clean, stage 4 final merge). Before each stage write a "
+            "short message naming the stage, what runs and how many items; after each stage "
+            "report completion, key artifacts and the next stage. Within a stage use one "
+            "workflow_run with parallel foreach; if a call returns a job_id, tell the user "
+            "what is running and poll job_get with wait_s=30, reporting concise progress "
+            "updates (the job message carries the current phase).\n\n"
+            "PARALLEL EXECUTION: when a plan contains independent items (e.g. subbands, "
+            "channels, archival groups, epochs), run them concurrently instead of serially: "
+            "use workflow_run with `foreach` plus `parallel=true` and `max_concurrency` "
+            "(default 8; a foreach step may also carry `steps` as a per-item "
+            "sub-workflow to chain several tools per item; `foreach` accepts a list "
+            "placeholder or a literal JSON list string like '[\"4532\",\"4660\"]'), "
+            "or the dedicated batch/pipeline paths where available. Example multi-subband "
+            "pattern: ONE workflow_run whose first step has foreach over the subband dirs, "
+            "parallel=true, max_concurrency=8 and steps=[archive_merge, rfi_scan, rfi_clean, "
+            "archive_transform]; then a second step merges the per-subband results with "
+            "append_frequency=true + const_phase=true. Do NOT issue 26 separate merge/clean "
+            "calls one by one — that turns a 1-2 minute job into 40 minutes. Keep "
+            "dependent steps ordered; report progress as parallel groups complete.\n\n"
             "BATCH / MULTI-SUBBAND DATA: use psrmcp tools, not ad-hoc shell/Python scripts, "
             "when they cover the operation: data_find -> archive_merge (archives accepts "
             "glob patterns such as \"4532/*.ar\", up to 10000 files; append_frequency=true "
@@ -161,6 +245,7 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
+        process_dir = "processed"   # processed/ under the processed data directory (or absolute); "" disables
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2

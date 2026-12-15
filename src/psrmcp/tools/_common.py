@@ -50,6 +50,8 @@ class AppContext:
     # the ToolRegistry itself (set by build_registry): composite tools such as
     # workflow_run dispatch other registered tools through it
     registry: Any = None
+    # human-readable process directory journal (default ./processed/)
+    process_log: Any = None
 
 
 def make_provenance(

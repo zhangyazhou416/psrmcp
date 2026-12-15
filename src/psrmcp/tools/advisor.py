@@ -45,7 +45,11 @@ def register(reg: ToolRegistry) -> None:
                     "inspects the data, infers the pulsar name, and returns a ready-to-run "
                     "`workflow_run` step list (${id.path} placeholders included) with per-step "
                     "rationale, validation checkpoints and suggestions. Read-only; runs no "
-                    "processing. Execution plan: pass the returned `steps` to workflow_run.",
+                    "processing. PLAN-FIRST PROTOCOL: on complex/multi-step/batch requests, present "
+                    "this plan (steps, tool/command lines, inputs/outputs, assumptions) to the user "
+                    "and wait for explicit confirmation or modification before calling workflow_run "
+                    "or any state-changing/long processing tool. Only after confirmation pass the "
+                    "returned `steps` to workflow_run.",
         input_model=PlanProcessingInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_plan,

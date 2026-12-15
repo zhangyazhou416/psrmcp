@@ -94,7 +94,8 @@ class JobManager:
 
     async def _run(self, job_id: str, tool: str, coro_factory, cancel: CancelHook) -> None:  # noqa: ANN001
         def progress(phase: str, value: float) -> None:
-            self._update(job_id, phase=phase, progress=max(0.0, min(1.0, value)))
+            self._update(job_id, phase=str(phase), progress=max(0.0, min(1.0, value)),
+                         message=str(phase))
 
         try:
             async with self._sem:

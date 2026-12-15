@@ -70,6 +70,7 @@ def golden_ctx(real_stack, tmp_path):
 
     cfg.server.workspace = tmp_path / "ws"
     cfg.server.workspace.mkdir(parents=True, exist_ok=True)
+    cfg.server.process_dir = str(tmp_path / "processed")
     ctx = build_context(cfg)
     ctx.backends._cache = {}
     registry = build_registry(ctx)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from .adapters.base import BackendManager
 from .config import Config
@@ -11,6 +12,7 @@ from .execution.runner import ProcessRunner
 from .execution.tasks import TasksCapability
 from .execution.workspace import ArtifactStore, Workspace
 from .paths import PathResolver
+from .process_log import ProcessJournal
 from .tools._common import AppContext
 
 
@@ -30,6 +32,23 @@ def build_context(cfg: Config) -> AppContext:
     )
     resolver = PathResolver(cfg, artifact_lookup=store.lookup_id)
     backends = BackendManager(cfg, runner, python_exe=sys.executable)
+    raw_process_dir = cfg.server.process_dir
+    process_log = None
+    if raw_process_dir and str(raw_process_dir).strip():
+        pdir = Path(str(raw_process_dir)).expanduser()
+        if not pdir.is_absolute():
+            # relative: resolved by ProcessJournal under the processed data
+            # directory (input files/globs), falling back to lazy resolution
+            pdir = Path(str(raw_process_dir))
+        process_log = ProcessJournal(
+            str(pdir),
+            workspace_root=ws.root,
+            session_id=ws.session_id,
+            data_roots=list(cfg.data.read_roots),
+            language_setting=cfg.server.language,
+            store=store,
+            resolver=resolver,
+        )
     return AppContext(
         cfg=cfg,
         runner=runner,
@@ -41,4 +60,5 @@ def build_context(cfg: Config) -> AppContext:
         tasks=TasksCapability(),
         python_exe=sys.executable,
         audit_log=ws.logs_dir / "audit.jsonl",
+        process_log=process_log,
     )

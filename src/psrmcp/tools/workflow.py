@@ -15,6 +15,7 @@ completes deterministically inside one call.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -32,6 +33,7 @@ from ..models.inputs import (
     WorkflowResumeInput,
     WorkflowRunInput,
     WorkflowStepInput,
+    WorkflowSubStepInput,
 )
 from ..models.results import (
     WorkflowItemReport,
@@ -54,7 +56,10 @@ def register(reg: ToolRegistry) -> None:
                     "\"${fold.artifact.artifact_id}\"; whole-string placeholders keep the "
                     "JSON type) and wildcard lists ${id.path[*].field}. Optional step "
                     "controls: `when` (condition; skip when false), `expect` (post-step "
-                    "assertion), `foreach` + `item_var` (run once per list element), "
+                    "assertion), `foreach` + `item_var` (run once per list element; "
+                    "`parallel=true` + `max_concurrency` runs elements concurrently; a "
+                    "foreach step may instead give `steps` as a per-item sub-workflow "
+                    "whose ${item} and earlier substep results chain inside each item), "
                     "`on_error` = stop|skip|retry with `retries`. Long-running step tools "
                     "run inline so the chain completes in order. The first non-tolerated "
                     "failure stops the chain: completed steps keep their artifacts/results "
@@ -308,7 +313,7 @@ def _error_from_result(res) -> ErrorBody:
         )
 
 
-async def _invoke(reg: ToolRegistry, tool: str, args: dict[str, Any]):
+async def _invoke(reg: ToolRegistry, tool: str, args: dict[str, Any], progress=None):
     """Run one tool call inline. Returns (ok, structured, summary, error, duration)."""
     t0 = time.monotonic()
     spec = reg.spec(tool)
@@ -320,7 +325,7 @@ async def _invoke(reg: ToolRegistry, tool: str, args: dict[str, Any]):
     if "execution_mode" in spec.input_model.model_fields:
         call_args["execution_mode"] = "sync"
     try:
-        res = await reg.dispatch(tool, call_args, with_flow=False)
+        res = await reg.dispatch(tool, call_args, with_flow=False, progress=progress)
     except PsrmcpError as exc:
         return False, None, None, ErrorBody.model_validate(exc.as_dict()), time.monotonic() - t0
     dur = time.monotonic() - t0
@@ -336,7 +341,7 @@ def _artifacts_of(structured: Any) -> list[str]:
 
 
 async def _run_tool_step(reg: ToolRegistry, step: WorkflowStepInput,
-                         args: dict[str, Any]) -> tuple[bool, Any, str | None, ErrorBody | None, float, int]:
+                         args: dict[str, Any], progress=None) -> tuple[bool, Any, str | None, ErrorBody | None, float, int]:
     """Run one tool invocation with the step's retry policy.
     Returns (ok, structured, summary, error, total_duration, attempts)."""
     max_attempts = 1 + (step.retries if step.on_error == "retry" else 0)
@@ -346,7 +351,7 @@ async def _run_tool_step(reg: ToolRegistry, step: WorkflowStepInput,
     while True:
         attempts += 1
         try:
-            ok, structured, summary, err, dur = await _invoke(reg, step.tool, args)
+            ok, structured, summary, err, dur = await _invoke(reg, step.tool, args, progress=progress)
         except PsrmcpError as exc:
             ok, structured, summary, err, dur = (
                 False, None, None, ErrorBody.model_validate(exc.as_dict()), 0.0)
@@ -357,6 +362,68 @@ async def _run_tool_step(reg: ToolRegistry, step: WorkflowStepInput,
     ok, structured, summary, err = result
     return ok, structured, summary, err, total, attempts
 
+
+async def _run_substeps(reg: ToolRegistry, substeps: list[WorkflowSubStepInput],
+                        scope: dict[str, Any], outer_results: dict[str, Any],
+                        progress=None) -> tuple[bool, Any, str | None, ErrorBody | None, float, int, list[str]]:
+    """Run a per-item sub-workflow sequentially. Returns
+    (ok, final_structured, final_summary, error, duration, attempts, artifacts)."""
+    local_results = dict(outer_results)
+    local_results.update(scope)
+    total = 0.0
+    attempts = 1
+    artifacts: list[str] = []
+    final_structured: Any = None
+    final_summary: str | None = None
+    for idx, sub in enumerate(substeps):
+        sub_id = sub.id or f"sub{idx}"
+        if sub.when is not None:
+            try:
+                proceed = eval_condition(sub.when, local_results)
+            except PsrmcpError as exc:
+                return False, None, None, ErrorBody.model_validate(exc.as_dict()), total, attempts, artifacts
+            if not proceed:
+                local_results.pop(sub_id, None)
+                continue
+        sub_progress = None
+        if progress is not None:
+            def sub_progress(phase, value, _tool=sub.tool):
+                progress(f"{_tool} · {phase}", value)
+        try:
+            args = resolve_args(sub.args, local_results)
+            ok, structured, summary, err, dur, att = await _run_tool_step(
+                reg, sub, args, progress=sub_progress)
+        except PsrmcpError as exc:
+            ok, structured, summary, dur, att = False, None, None, 0.0, 1
+            err = ErrorBody.model_validate(exc.as_dict())
+        total += dur
+        attempts = max(attempts, att)
+        if not ok:
+            if sub.on_error == "skip":
+                local_results.pop(sub_id, None)
+                continue
+            return False, None, summary, err, total, attempts, artifacts
+        local_results[sub_id] = structured
+        artifacts.extend(_artifacts_of(structured))
+        final_structured = structured
+        final_summary = summary
+        if sub.expect is not None:
+            try:
+                ok_expect = eval_condition(sub.expect, local_results)
+                err = None
+            except PsrmcpError as exc:
+                ok_expect = False
+                err = ErrorBody.model_validate(exc.as_dict())
+            if not ok_expect:
+                if err is None:
+                    err = ErrorBody(
+                        code=ErrorCode.PROCESS_FAILED.value,
+                        message=f"expectation failed for substep '{sub_id}': {sub.expect}",
+                        retryable=False, details={})
+                if sub.on_error == "skip":
+                    continue
+                return False, None, summary, err, total, attempts, artifacts
+    return True, final_structured, final_summary, None, total, attempts, artifacts
 
 async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepInput],
                    results: dict[str, Any], reports_by_id: dict[str, WorkflowStepReport],
@@ -371,13 +438,14 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
 
     for idx, step in enumerate(steps):
         step_id = step.id or f"step{idx}"
+        display_tool = step.tool or "substeps"
         if stopped:
             reports_by_id[step_id] = WorkflowStepReport(
-                id=step_id, tool=step.tool, status=WorkflowStepStatus.SKIPPED,
+                id=step_id, tool=display_tool, status=WorkflowStepStatus.SKIPPED,
                 detail=f"skipped: workflow stopped at '{failed_at}'",
             )
             continue
-        progress(f"step {idx + 1}/{len(steps)}: {step.tool}",
+        progress(f"step {idx + 1}/{len(steps)}: {display_tool}",
                  min(0.05 + 0.9 * idx / max(len(steps), 1), 0.95))
 
         # --- condition ---
@@ -386,7 +454,7 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
                 proceed = eval_condition(step.when, results)
             except PsrmcpError as exc:
                 reports_by_id[step_id] = WorkflowStepReport(
-                    id=step_id, tool=step.tool, status=WorkflowStepStatus.FAILED,
+                    id=step_id, tool=display_tool, status=WorkflowStepStatus.FAILED,
                     error=ErrorBody.model_validate(exc.as_dict()), detail="invalid `when` condition",
                 )
                 stopped = True
@@ -395,7 +463,7 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
                 continue
             if not proceed:
                 reports_by_id[step_id] = WorkflowStepReport(
-                    id=step_id, tool=step.tool, status=WorkflowStepStatus.SKIPPED,
+                    id=step_id, tool=display_tool, status=WorkflowStepStatus.SKIPPED,
                     detail=f"condition false: {step.when}",
                 )
                 continue
@@ -406,13 +474,18 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
                 items = resolve_args(step.foreach, results)
             except PsrmcpError as exc:
                 reports_by_id[step_id] = WorkflowStepReport(
-                    id=step_id, tool=step.tool, status=WorkflowStepStatus.FAILED,
+                    id=step_id, tool=display_tool, status=WorkflowStepStatus.FAILED,
                     error=ErrorBody.model_validate(exc.as_dict()), detail="invalid `foreach` expression",
                 )
                 stopped = True
                 fatal_failure = True
                 failed_at = step_id
                 continue
+            if isinstance(items, str) and items.strip().startswith("["):
+                try:
+                    items = json.loads(items)
+                except json.JSONDecodeError:
+                    pass
             if not isinstance(items, list):
                 err = ErrorBody(
                     code=ErrorCode.INVALID_INPUT.value,
@@ -420,37 +493,100 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
                             f"{step.foreach}",
                     retryable=False, details={})
                 reports_by_id[step_id] = WorkflowStepReport(
-                    id=step_id, tool=step.tool, status=WorkflowStepStatus.FAILED,
+                    id=step_id, tool=display_tool, status=WorkflowStepStatus.FAILED,
                     error=err, detail="invalid `foreach` expression")
                 stopped = True
                 fatal_failure = True
                 failed_at = step_id
                 continue
 
+            if step.parallel:
+                progress(f"step {idx + 1}/{len(steps)}: {display_tool} "
+                         f"(parallel x{min(step.max_concurrency, len(items))})",
+                         min(0.05 + 0.9 * idx / max(len(steps), 1), 0.95))
+
+            nsteps = max(len(steps), 1)
+            nitems = max(len(items), 1)
+
+            async def run_element(pos: int, element: Any):
+                step_start = 0.05 + 0.9 * idx / nsteps
+                step_end = 0.05 + 0.9 * (idx + 1) / nsteps
+                item_start = step_start + (step_end - step_start) * pos / nitems
+                item_end = step_start + (step_end - step_start) * (pos + 1) / nitems
+                label = f"step {idx + 1}/{len(steps)}: {display_tool} · item {pos + 1}/{len(items)}"
+
+                def item_progress(phase: str, value: float, _label=label,
+                                  _s=item_start, _e=item_end) -> None:
+                    v = max(0.0, min(1.0, float(value)))
+                    progress(f"{_label} · {phase}", _s + (_e - _s) * v)
+
+                progress(f"{label} — start", item_start)
+                scope = dict(results)
+                scope[step.item_var] = element
+                if step.steps is not None:
+                    ok, structured, summary, err, dur, attempts, arts = await _run_substeps(
+                        reg, step.steps, scope, results, progress=item_progress)
+                else:
+                    try:
+                        args = resolve_args(step.args, scope)
+                        ok, structured, summary, err, dur, attempts = await _run_tool_step(
+                            reg, step, args, progress=item_progress)
+                    except PsrmcpError as exc:
+                        ok, structured, summary, dur, attempts = False, None, None, 0.0, 1
+                        err = ErrorBody.model_validate(exc.as_dict())
+                    arts = _artifacts_of(structured) if ok else []
+                progress(f"{label} — {'done' if ok else 'failed'}", item_end)
+                return ok, structured, summary, err, dur, attempts, arts
+
+            if step.parallel:
+                sem = asyncio.Semaphore(step.max_concurrency)
+                abort = asyncio.Event()
+
+                async def worker(pos: int, element: Any):
+                    if abort.is_set():
+                        return pos, None
+                    async with sem:
+                        if abort.is_set():
+                            return pos, None
+                        r = await run_element(pos, element)
+                        if not r[0] and step.on_error != "skip":
+                            abort.set()
+                        return pos, r
+
+                raw = await asyncio.gather(
+                    *(worker(i, el) for i, el in enumerate(items)))
+            else:
+                raw = []
+                aborted = False
+                for i, el in enumerate(items):
+                    if aborted:
+                        raw.append((i, None))
+                        continue
+                    r = await run_element(i, el)
+                    raw.append((i, r))
+                    if not r[0] and step.on_error != "skip":
+                        aborted = True
+
             item_reports: list[WorkflowItemReport] = []
             item_results: list[Any] = []
             item_artifacts: dict[int, list[str]] = {}
             first_error: ErrorBody | None = None
             item_failed = False
-            for pos, element in enumerate(items):
-                scope = dict(results)
-                scope[step.item_var] = element
-                try:
-                    args = resolve_args(step.args, scope)
-                    ok, structured, summary, err, dur, attempts = await _run_tool_step(
-                        reg, step, args)
-                except PsrmcpError as exc:
-                    ok, structured, summary, dur, attempts = False, None, None, 0.0, 1
-                    err = ErrorBody.model_validate(exc.as_dict())
+            for pos, payload in sorted(raw, key=lambda pair: pair[0]):
+                if payload is None:
+                    item_reports.append(WorkflowItemReport(
+                        index=pos, status=WorkflowStepStatus.SKIPPED))
+                    continue
+                ok, structured, summary, err, dur, attempts, arts = payload
                 if ok:
                     item_reports.append(WorkflowItemReport(
                         index=pos, status=WorkflowStepStatus.OK, duration_s=dur,
                         summary=(summary or "")[:600] or None,
-                        artifacts=_artifacts_of(structured),
+                        artifacts=arts,
                         result=structured, attempts=attempts,
                     ))
                     item_results.append(structured)
-                    item_artifacts[pos] = item_reports[-1].artifacts
+                    item_artifacts[pos] = arts
                     continue
                 item_failed = True
                 first_error = first_error or err
@@ -459,17 +595,11 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
                     error=err, result=None, attempts=attempts,
                 ))
                 item_results.append(None)
-                if step.on_error != "skip":
-                    # stop remaining elements
-                    for rest in range(pos + 1, len(items)):
-                        item_reports.append(WorkflowItemReport(
-                            index=rest, status=WorkflowStepStatus.SKIPPED))
-                    break
 
             results[step_id] = item_results
             artifacts = [a for regs in item_artifacts.values() for a in regs]
             parent = WorkflowStepReport(
-                id=step_id, tool=step.tool,
+                id=step_id, tool=display_tool,
                 status=WorkflowStepStatus.OK if not item_failed else WorkflowStepStatus.FAILED,
                 duration_s=sum(r.duration_s for r in item_reports),
                 summary=f"{sum(1 for r in item_reports if r.status == WorkflowStepStatus.OK)}"
@@ -533,16 +663,25 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
 
         # --- single tool invocation ---
         results.pop(step_id, None)
+        step_start = 0.05 + 0.9 * idx / max(len(steps), 1)
+        step_end = 0.05 + 0.9 * (idx + 1) / max(len(steps), 1)
+
+        def step_progress(phase: str, value: float, _s=step_start, _e=step_end) -> None:
+            v = max(0.0, min(1.0, float(value)))
+            progress(f"step {idx + 1}/{len(steps)}: {display_tool} · {phase}",
+                     _s + (_e - _s) * v)
+
         try:
             args = resolve_args(step.args, results)
-            ok, structured, summary, err, dur, attempts = await _run_tool_step(reg, step, args)
+            ok, structured, summary, err, dur, attempts = await _run_tool_step(
+                reg, step, args, progress=step_progress)
         except PsrmcpError as exc:
             ok, structured, summary, dur, attempts = False, None, None, 0.0, 1
             err = ErrorBody.model_validate(exc.as_dict())
 
         if not ok:
             report = WorkflowStepReport(
-                id=step_id, tool=step.tool, status=WorkflowStepStatus.FAILED,
+                id=step_id, tool=display_tool, status=WorkflowStepStatus.FAILED,
                 duration_s=dur, error=err, attempts=attempts,
             )
             if step.on_error == "skip":
@@ -564,7 +703,7 @@ async def _execute(ctx: AppContext, reg: ToolRegistry, steps: list[WorkflowStepI
 
         results[step_id] = structured
         report = WorkflowStepReport(
-            id=step_id, tool=step.tool, status=WorkflowStepStatus.OK,
+            id=step_id, tool=display_tool, status=WorkflowStepStatus.OK,
             duration_s=dur, summary=(summary or "")[:600] or None,
             artifacts=_artifacts_of(structured), result=structured, attempts=attempts,
         )

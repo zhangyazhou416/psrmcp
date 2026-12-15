@@ -95,9 +95,10 @@ class CommandRecord:
     duration_s: float
     env: dict[str, str] | None = None
     cancelled: bool = False
+    stdin: str | None = None
 
     def as_dict(self) -> dict:
-        return {
+        out = {
             "argv": list(self.argv),
             "cwd": self.cwd,
             "exit_code": self.exit_code,
@@ -105,6 +106,9 @@ class CommandRecord:
             "env": dict(self.env) if self.env else None,
             "cancelled": self.cancelled,
         }
+        if self.stdin is not None:
+            out["stdin"] = self.stdin
+        return out
 
 
 class ProcessRunner:
@@ -184,7 +188,7 @@ class ProcessRunner:
                 cancel.killed = True
             await self._kill_group(proc, cancel)
             self._remember(argv, cwd, proc.returncode, time.monotonic() - started, env,
-                           cancelled=True)
+                           cancelled=True, stdin=stdin_bytes)
             raise
 
         duration = time.monotonic() - started
@@ -196,7 +200,7 @@ class ProcessRunner:
             duration_s=duration,
             timed_out=timed_out,
         )
-        self._remember(argv, cwd, proc.returncode, duration, env)
+        self._remember(argv, cwd, proc.returncode, duration, env, stdin=stdin_bytes)
         self._audit(result, cwd)
         if timed_out:
             raise PsrmcpError(
@@ -229,10 +233,17 @@ class ProcessRunner:
 
     def _remember(self, argv: list[str], cwd: Path | None, exit_code: int | None,
                   duration_s: float, env: dict[str, str] | None,
-                  *, cancelled: bool = False) -> None:
+                  *, cancelled: bool = False, stdin: bytes | None = None) -> None:
+        stdin_text = None
+        if stdin is not None:
+            try:
+                stdin_text = stdin.decode("utf-8")
+            except UnicodeDecodeError:
+                stdin_text = stdin.decode("utf-8", errors="replace")
         self.history.append(CommandRecord(
             argv=list(argv), cwd=str(cwd) if cwd else None, exit_code=exit_code,
-            duration_s=duration_s, env=dict(env) if env else None, cancelled=cancelled,
+            duration_s=duration_s, env=dict(env) if env else None,
+            cancelled=cancelled, stdin=stdin_text,
         ))
         if len(self.history) > _HISTORY_CAP:
             del self.history[: len(self.history) - _HISTORY_CAP]

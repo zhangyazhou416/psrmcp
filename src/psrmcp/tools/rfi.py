@@ -532,43 +532,38 @@ async def _clean(ctx: AppContext, inp: RfiCleanInput, progress) -> RfiCleanResul
     warnings: list[WarningInfo] = []
 
     job_tmp = ctx.ws.new_job_tmp(f"rfi_clean_{time.time_ns()}")
-    local_src = job_tmp / "rfi_input.ar"
-    shutil.copy2(resolved.resolved, local_src)
-
-    # 1. normalize input to PSRFITS (works for PSRFITS and Timer/PSRARCHIVE)
-    progress("converting", 0.1)
-    conv_argv = psa.psrconv_cmd(_psrchive_tool(ctx, "psrconv"), str(local_src), "fits", "psrfits")
-    conv = await ctx.runner.run(conv_argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s,
-                                cancel=CancelHook())
-    fits_path = job_tmp / "rfi_input.fits"
-    if conv.exit_code != 0 or not fits_path.is_file():
-        log_id = log_artifact_from_stderr(ctx, job_key="psrconv", stderr=conv.stderr_tail(), argv=conv_argv)
-        raise PsrmcpError(
-            ErrorCode.PROCESS_FAILED,
-            f"psrconv failed (exit code {conv.exit_code}): {conv.stderr_tail(300)}",
-            log_artifact_id=log_id,
-        )
-
-    # 2. build a one-sub-integration template with the archive metadata/frequency axis
-    progress("building template", 0.2)
-    pam_argv = psa.pam_cmd(_psrchive_tool(ctx, "pam"), str(fits_path), "tpl", tscrunch=True)
-    pam = await ctx.runner.run(pam_argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s,
-                               cancel=CancelHook())
-    tpl_path = job_tmp / "rfi_input.tpl"
-    if pam.exit_code != 0 or not tpl_path.is_file():
-        log_id = log_artifact_from_stderr(ctx, job_key="pam", stderr=pam.stderr_tail(), argv=pam_argv)
-        raise PsrmcpError(
-            ErrorCode.PROCESS_FAILED,
-            f"pam template step failed (exit code {pam.exit_code}): {pam.stderr_tail(300)}",
-            log_artifact_id=log_id,
-        )
-
-    # 3. robust per-bin clipping + inverse-variance weighting in the worker
-    progress("cleaning", 0.35)
     out_fits = job_tmp / "cleaned.fits"
+
+    # Input is usually already PSRFITS (psradd writes FITS even with .ar name):
+    # let the worker read it directly (no copy / psrconv / pam template overhead).
+    try:
+        with resolved.resolved.open("rb") as fh:
+            is_fits = fh.read(9) == b"SIMPLE  ="
+    except OSError:
+        is_fits = False
+    if is_fits:
+        progress("cleaning", 0.2)
+        fits_path = resolved.resolved
+    else:
+        local_src = job_tmp / "rfi_input.ar"
+        shutil.copy2(resolved.resolved, local_src)
+        progress("converting", 0.1)
+        conv_argv = psa.psrconv_cmd(_psrchive_tool(ctx, "psrconv"), str(local_src), "fits", "psrfits")
+        conv = await ctx.runner.run(conv_argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s,
+                                    cancel=CancelHook())
+        fits_path = job_tmp / "rfi_input.fits"
+        if conv.exit_code != 0 or not fits_path.is_file():
+            log_id = log_artifact_from_stderr(ctx, job_key="psrconv", stderr=conv.stderr_tail(), argv=conv_argv)
+            raise PsrmcpError(
+                ErrorCode.PROCESS_FAILED,
+                f"psrconv failed (exit code {conv.exit_code}): {conv.stderr_tail(300)}",
+                log_artifact_id=log_id,
+            )
+        progress("cleaning", 0.25)
+
+    # robust per-bin clipping + inverse-variance weighting in the worker
     request = {
         "input_fits": str(fits_path),
-        "template_fits": str(tpl_path),
         "output_fits": str(out_fits),
         "threshold_sigma": inp.threshold_sigma,
         "off_phase_ranges": inp.off_phase_ranges,

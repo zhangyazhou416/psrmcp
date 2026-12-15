@@ -5,16 +5,19 @@ single-sub-integration archive.
 
 Protocol: one JSON request on stdin -> one JSON response on stdout:
 
-    {"input_fits": ..., "template_fits": ..., "output_fits": ...,
+    {"input_fits": ..., "output_fits": ...,
      "threshold_sigma": 3.0, "off_phase_ranges": [[0.0,0.38],[0.47,1.0]],
      "weighting": "inverse_variance", "zero_channels": [..]}
+
+`template_fits` is optional: when omitted, the worker builds the single-subint
+PSRFITS output from the input archive's metadata (no psrconv/pam overhead).
 
 The worker runs in an isolated subprocess (keeps numpy/astropy heavy work off
 the MCP event loop, isolates crashes). Algorithm (validated on the installed
 PSRCHIVE/astropy stack):
 
 1. Denormalize each (subint, pol, chan) profile with DAT_SCL/DAT_OFFS and
-   subtract the off-pulse median baseline.
+   subtract an off-pulse median baseline.
 2. For every (pol, chan, phase bin), compute the median and MAD across
    sub-integrations; samples beyond threshold_sigma * 1.4826 * MAD are clipped
    (RFI spikes / dropouts).
@@ -69,6 +72,19 @@ def main() -> int:
     return 0
 
 
+def _fast_median_last(x: np.ndarray) -> np.ndarray:
+    """Median along the last (contiguous) axis using np.partition (about 3-6x
+    faster than np.median for the subint axis of PSRFITS chunks)."""
+    n = x.shape[-1]
+    if n < 1:
+        raise ValueError("empty axis for median")
+    k = n // 2
+    if n % 2:
+        return np.partition(x, k, axis=-1)[..., k]
+    part = np.partition(x, (k - 1, k), axis=-1)
+    return 0.5 * (part[..., k - 1] + part[..., k])
+
+
 def _off_mask_from_ranges(nbin: int, ranges: list[list[float]]) -> np.ndarray:
     mask = np.zeros(nbin, dtype=bool)
     for pair in ranges:
@@ -87,27 +103,18 @@ def _off_mask_from_ranges(nbin: int, ranges: list[list[float]]) -> np.ndarray:
     return mask
 
 
-def _auto_off_mask(template_hdu: Any, npol: int, nchan: int, nbin: int) -> np.ndarray:
-    """Detect the off-pulse region from the template's total-intensity profile.
+def _auto_off_mask_from_raw(raw: np.ndarray, scl: np.ndarray, offs: np.ndarray,
+                            npol: int, nchan: int, nbin: int) -> np.ndarray:
+    """Detect the off-pulse region from a first-subint total-intensity profile.
 
     Each channel's profile is baseline-scaled by its median/MAD, then combined
     with a per-channel median; bins above 2.5 sigma are on-pulse and dilated by
     ~2% of the phase (so pulse wings stay out of the off-pulse window)."""
-    data = template_hdu.data["DATA"][0]
-    scl = np.asarray(template_hdu.data["DAT_SCL"][0], dtype=np.float64).reshape(npol, nchan)
-    offs = np.asarray(template_hdu.data["DAT_OFFS"][0], dtype=np.float64).reshape(npol, nchan)
-    raw = np.asarray(data, dtype=np.float32)
-    # total intensity: sum first two polarizations (I = A+B) when available
     if npol >= 2:
-        iraw = raw[0].astype(np.float32) + raw[1].astype(np.float32)
-        # keep polarization scaling simple: use per-channel mean of scl/offs
-        iscl = 0.5 * (scl[0] + scl[1])
-        ioffs = offs[0] + offs[1]
+        prof = ((raw[0] * scl[0][:, None] + offs[0][:, None])
+                + (raw[1] * scl[1][:, None] + offs[1][:, None]))
     else:
-        iraw = raw[0].astype(np.float32)
-        iscl = scl[0]
-        ioffs = offs[0]
-    prof = iraw * iscl[:, None] + ioffs[:, None]  # (nchan, nbin)
+        prof = raw[0] * scl[0][:, None] + offs[0][:, None]
     med = np.median(prof, axis=1, keepdims=True)
     mad = np.median(np.abs(prof - med), axis=1, keepdims=True)
     scale = np.maximum(1.4826 * mad, _EPS)
@@ -126,25 +133,48 @@ def _auto_off_mask(template_hdu: Any, npol: int, nchan: int, nbin: int) -> np.nd
     on = np.convolve(on.astype(np.int32), kernel, mode="same") > 0
     off = ~on
     if off.sum() < max(16, int(0.2 * nbin)):
-        # pathological profile: fall back to the lowest 70% of bins
         order = np.argsort(combined)
         off = np.zeros(nbin, dtype=bool)
         off[order[: max(16, int(0.7 * nbin))]] = True
     return off
 
 
-def _robust_sigma(values: np.ndarray) -> float:
-    if values.size == 0:
-        return 0.0
-    med = np.median(values)
-    return float(1.4826 * np.median(np.abs(values - med)))
+def _build_single_row_template(src_hdul: Any, hdu: Any) -> Any:
+    """Build a one-row SUBINT BinTableHDU from the input metadata/row 0."""
+    from astropy.io import fits
+
+    new = fits.BinTableHDU.from_columns(hdu.columns, nrows=1, name=hdu.name)
+    skip_prefixes = ("TTYPE", "TFORM", "TUNIT", "TDIM", "TNULL", "TSCAL", "TZERO",
+                     "TDISP", "TCTYP", "TCUNI", "TCRPX", "TCRVL", "TCDLT",
+                     "TRPOS", "TLMIN", "TLMAX")
+    skip_exact = {
+        "XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT",
+        "TFIELDS", "EXTNAME", "EXTVER", "CHECKSUM", "DATASUM", "COMMENT",
+        "HISTORY", "",
+    }
+    for card in hdu.header.cards:
+        key = card.keyword
+        if key in skip_exact or key.startswith(skip_prefixes):
+            continue
+        try:
+            new.header[key] = card.value
+        except Exception:  # noqa: BLE001 - best-effort metadata copy
+            pass
+    for name in hdu.columns.names:
+        if name in ("DATA", "DAT_SCL", "DAT_OFFS", "DAT_WTS", "TSUBINT"):
+            continue
+        try:
+            new.data[name][0] = hdu.data[name][0]
+        except Exception:  # noqa: BLE001
+            pass
+    return new
 
 
 def clean(req: dict[str, Any]) -> dict[str, Any]:
     from astropy.io import fits
 
     input_path = req["input_fits"]
-    template_path = req["template_fits"]
+    template_path = req.get("template_fits")
     output_path = req["output_fits"]
     threshold = float(req.get("threshold_sigma", 3.0))
     if not (0.5 <= threshold <= 20.0):
@@ -156,22 +186,26 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
     off_ranges = req.get("off_phase_ranges") or []
 
     src_hdul = fits.open(input_path, memmap=True)
-    tpl_hdul = fits.open(template_path, memmap=False)
+    tpl_hdul = fits.open(template_path, memmap=False) if template_path else None
     try:
-        if len(src_hdul) < 5 or len(tpl_hdul) < 5:
-            raise ValueError("inputs are not PSRFITS archives with a SUBINT HDU")
-        src = src_hdul[4].data
-        tpl = tpl_hdul[4].data
-        if len(tpl) != 1:
-            raise ValueError(f"template must have 1 sub-integration, got {len(tpl)}")
+        if len(src_hdul) < 5:
+            raise ValueError("input is not a PSRFITS archive with a SUBINT HDU")
+        src_hdu = src_hdul[4]
+        src = src_hdu.data
         data = src["DATA"]
         nsub, npol, nchan, nbin = data.shape
         if nsub < 1 or npol < 1 or nchan < 1 or nbin < 2:
             raise ValueError(f"unexpected archive dimensions: {data.shape}")
-        if tuple(tpl["DATA"].shape[1:]) != (npol, nchan, nbin):
-            raise ValueError(
-                f"template dimensions {tpl['DATA'].shape} do not match input "
-                f"{data.shape}")
+        if tpl_hdul is not None:
+            if len(tpl_hdul) < 5:
+                raise ValueError("template is not a PSRFITS archive with a SUBINT HDU")
+            tpl = tpl_hdul[4].data
+            if len(tpl) != 1:
+                raise ValueError(f"template must have 1 sub-integration, got {len(tpl)}")
+            if tuple(tpl["DATA"].shape[1:]) != (npol, nchan, nbin):
+                raise ValueError(
+                    f"template dimensions {tpl['DATA'].shape} do not match input "
+                    f"{data.shape}")
         for bad in zero_channels:
             if bad < 0 or bad >= nchan:
                 raise ValueError(f"zero_channels index out of range 0..{nchan - 1}: {bad}")
@@ -190,7 +224,15 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
             offmask = _off_mask_from_ranges(nbin, [list(r) for r in off_ranges])
             off_mode = "explicit"
         else:
-            offmask = _auto_off_mask(tpl_hdul[4], npol, nchan, nbin)
+            if tpl_hdul is not None:
+                tr = np.asarray(tpl_hdul[4].data["DATA"][0], dtype=np.float32)
+                tscl = np.asarray(tpl_hdul[4].data["DAT_SCL"][0], dtype=np.float32).reshape(npol, nchan)
+                toffs = np.asarray(tpl_hdul[4].data["DAT_OFFS"][0], dtype=np.float32).reshape(npol, nchan)
+            else:
+                tr = np.asarray(data[0], dtype=np.float32)
+                tscl = scl[0]
+                toffs = offs[0]
+            offmask = _auto_off_mask_from_raw(tr, tscl, toffs, npol, nchan, nbin)
             off_mode = "auto"
         if offmask.sum() > nbin:
             raise ValueError("off-pulse mask exceeds nbin")
@@ -198,6 +240,12 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
         weight_time = tsub / (float(tsub.sum()) if tsub.sum() > 0 else 1.0)
         if not np.isfinite(weight_time).all():
             weight_time = np.ones(nsub, dtype=np.float64) / max(nsub, 1)
+        weight_time = weight_time.astype(np.float32)
+
+        # median baseline needs only a representative sample of off-pulse bins
+        off_idx = np.flatnonzero(offmask)
+        if off_idx.size > 128:
+            off_idx = off_idx[np.linspace(0, off_idx.size - 1, 128).astype(int)]
 
         clean_prof = np.zeros((npol, nchan, nbin), dtype=np.float32)
         noise = np.zeros((npol, nchan), dtype=np.float32)
@@ -209,19 +257,21 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
         for ipol in range(npol):
             for c0 in range(0, nchan, _CHANNEL_CHUNK):
                 c1 = min(nchan, c0 + _CHANNEL_CHUNK)
-                nc = c1 - c0
                 raw = np.asarray(data[:, ipol, c0:c1, :], dtype=np.float32)
                 prof = raw * scl[:, ipol, c0:c1][:, :, None] + offs[:, ipol, c0:c1][:, :, None]
-                baseline = np.median(prof[:, :, offmask], axis=2)  # (nsub, nc)
-                x = prof - baseline[:, :, None]
-                center = np.median(x, axis=0)  # (nc, nbin)
-                scale = 1.4826 * np.median(np.abs(x - center), axis=0)
-                scale = np.maximum(scale, _EPS)
-                keep = np.abs(x - center) < threshold * scale  # (nsub, nc, nbin)
-                keep &= valid_in[:, c0:c1][:, :, None]
-                w = weight_time[:, None, None].astype(np.float32)
-                num = np.sum(x * keep * w, axis=0)
-                den = np.sum(keep * w, axis=0)
+                baseline = np.median(prof[:, :, off_idx], axis=2)  # (nsub, nc)
+                x = np.ascontiguousarray(
+                    (prof - baseline[:, :, None]).transpose(1, 2, 0))  # (nc, nbin, nsub)
+                center = _fast_median_last(x)  # (nc, nbin)
+                dev = np.abs(x - center[:, :, None])
+                scale = 1.4826 * _fast_median_last(dev)
+                np.maximum(scale, _EPS, out=scale)
+                keep = dev < threshold * scale[:, :, None]  # (nc, nbin, nsub)
+                valid = valid_in[:, c0:c1]  # (nsub, nc)
+                w_ch = (weight_time[:, None] * valid).astype(np.float32)  # (nsub, nc)
+                wf = keep * w_ch.T[:, None, :]  # (nc, nbin, nsub)
+                num = np.sum(x * wf, axis=2)  # (nc, nbin)
+                den = np.sum(wf, axis=2)
                 cleaned = num / np.maximum(den, 1e-12)
                 cleaned[den <= 0] = 0.0
                 any_clean_chan[c0:c1] |= (den > 0).any(axis=1)
@@ -230,8 +280,9 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
                 med = np.median(off_clean, axis=1, keepdims=True)
                 sig = 1.4826 * np.median(np.abs(off_clean - med), axis=1)
                 noise[ipol, c0:c1] = np.maximum(sig, _EPS).astype(np.float32)
-                keep_frac[ipol, c0:c1] = keep.mean(axis=0).mean(axis=1)
-                min_frac[ipol, c0:c1] = keep.mean(axis=0).min(axis=1)
+                keep_mean = keep.mean(axis=2)  # (nc, nsub)
+                keep_frac[ipol, c0:c1] = keep_mean.mean(axis=1)
+                min_frac[ipol, c0:c1] = keep_mean.min(axis=1)
 
         # --- per-channel inverse-variance weights ---------------------------
         if npol >= 2:
@@ -259,7 +310,7 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
             weights[good] = 1.0
         weights = np.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
-        # --- encode into the single-subint template ------------------------
+        # --- encode into single-subint PSRFITS -----------------------------
         out_scl = np.empty((npol, nchan), dtype=np.float64)
         out_offs = np.zeros((npol, nchan), dtype=np.float64)
         raw_out = np.empty((npol, nchan, nbin), dtype=np.int16)
@@ -272,12 +323,22 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
                 q = np.rint(prof / s)
                 np.clip(q, -32767.0, 32767.0, out=q)
                 raw_out[p, c] = q.astype(np.int16)
-        tpl_data = tpl_hdul[4].data
-        tpl_data["DAT_SCL"][0] = out_scl.ravel().astype(np.float32)
-        tpl_data["DAT_OFFS"][0] = out_offs.ravel().astype(np.float32)
-        tpl_data["DAT_WTS"][0] = weights.astype(np.float32)
-        tpl_data["DATA"][0] = raw_out.astype(tpl_data["DATA"].dtype)
-        tpl_hdul.writeto(output_path, overwrite=True)
+
+        if tpl_hdul is not None:
+            out_hdul = tpl_hdul
+            out_data = out_hdul[4].data
+        else:
+            new_sub = _build_single_row_template(src_hdul, src_hdu)
+            out_hdul = fits.HDUList([src_hdul[i].copy() for i in range(4)] + [new_sub])
+            out_data = out_hdul[4].data
+            out_data["TSUBINT"][0] = float(np.sum(tsub)) if tsub.size else 0.0
+        out_data["DAT_SCL"][0] = out_scl.ravel().astype(np.float32)
+        out_data["DAT_OFFS"][0] = out_offs.ravel().astype(np.float32)
+        out_data["DAT_WTS"][0] = weights.astype(np.float32)
+        out_data["DATA"][0] = raw_out.astype(out_data["DATA"].dtype)
+        out_hdul.writeto(output_path, overwrite=True)
+        if tpl_hdul is None:
+            out_hdul.close()
 
         good_weights = weights[weights > 0]
         warnings: list[dict[str, str]] = []
@@ -314,7 +375,8 @@ def clean(req: dict[str, Any]) -> dict[str, Any]:
         }
     finally:
         src_hdul.close()
-        tpl_hdul.close()
+        if tpl_hdul is not None:
+            tpl_hdul.close()
 
 
 if __name__ == "__main__":

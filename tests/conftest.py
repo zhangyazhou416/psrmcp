@@ -70,7 +70,7 @@ def tmp_cfg(tmp_path):
     ws.mkdir(exist_ok=True)
     toml = tmp_path / "cfg.toml"
     toml.write_text(
-        f'[server]\nworkspace = "{ws}"\njob_timeout_s = 60\n'
+        f'[server]\nworkspace = "{ws}"\nprocess_dir = "{tmp_path / "processed"}"\njob_timeout_s = 60\n'
         f'[data]\nread_roots = ["{data}"]\nallow_absolute_paths = false\n',
         encoding="utf-8",
     )

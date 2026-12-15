@@ -28,6 +28,18 @@
 
 差别不在模型聪明程度,而在**答案从哪来**:从训练记忆里回忆(冻结、无法核实、冷门对象必错),还是通过契约测试过的工具现场查询真实星表——领域 CLI 知识(旗标、列名、文件格式)已经提前编码在工具层里。
 
+### psrmcp 与临时 CLI / Python 脚本的对比
+
+强模型配合 Bash 和原生脉冲星软件栈，通常能一次性完成任务——例如现场写 astropy/PSRCHIVE 脚本完成离群裁剪、重新加权通道并调用 `psradd`。psrmcp 并不替代这种原始能力，而是让工作**可复现、可审计、更安全，并能跨模型/客户端稳定复用**：
+
+- **可复现与可追溯**：精确 argv、工作目录、环境变量、退出码、耗时、后端版本、参数快照、artifact 的 sha256 与父子关系、终端 `调用流程` / `复现命令` / `处理流程` 输出、`pulsar://calls`，以及可 `workflow_resume` 续跑的持久化 `workflow_run` 状态。
+- **安全边界**：`read_roots` 白名单、禁止 shell（仅 argv 数组）、绝不覆盖输入、不可变 workspace artifact、配额/rlimit/超时/取消处理、回收站式删除。临时脚本可能写到任意目录或误改原始数据。
+- **固化领域知识**：45 个严格 schema 校验的工具与统一错误/警告、经实测的 PSRCHIVE/dspsr/tempo2/PINT 参数契约、专家工具（`plan_processing`、`quality_check`、`session_summary`、`pipeline_reduce`、`pipeline_timing`、`compare_timing_models`）和可复用的 RFI 函数（`rfi_scan`、`rfi_zap`、`rfi_clean`），不必为每个数据集硬编码掩膜或相位窗口。
+- **异步任务与并发**：持久化 SQLite 任务队列、`job_get(wait_s=...)`、取消、进度、并行探测/扫描/拟合——临时脚本难以稳定实现。
+- **跨客户端一致性与回归保障**：任何 MCP 客户端/模型获得相同契约、资源和 prompt；schema 契约、单元测试和 golden workflow 测试守护行为。
+
+**客观边界**：对于一次性、高度定制的研究代码（任意改写 FITS 字段、探索性算法），直接 CLI/Python 往往更快更灵活，强模型甚至完全不需要 MCP。psrmcp 的优势在反复处理、大量档案/多步骤、共享复现、非专家用户、敏感数据或自动化系统场景下才充分体现。详见 [docs/DESIGN-zh.md](docs/DESIGN-zh.md) 第 1.4 节。
+
 ## 快速开始
 
 ### 从 PyPI 安装

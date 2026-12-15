@@ -50,6 +50,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_header": "处理流程（{n} 步，按执行顺序）：",
         "steps_resource_heading": "处理流程（逐步）",
         "params_paren": "（{p}）",
+        "process_files": "📁 过程文件：`{path}`（步骤见 `steps/`，产物软链接见 `artifacts/`，复现脚本见 `reproduction.sh`）",
     },
     "en": {
         "call_heading": "Call flow",
@@ -69,6 +70,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_header": "Processing flow ({n} steps, in order):",
         "steps_resource_heading": "Processing flow (step by step)",
         "params_paren": " ({p})",
+        "process_files": "📁 Process files: `{path}` (`steps/` for step details, `artifacts/` for symlinks, `reproduction.sh` for commands)",
     },
 }
 

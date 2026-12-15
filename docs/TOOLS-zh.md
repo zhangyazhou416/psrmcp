@@ -4785,7 +4785,7 @@ MCP `tools/call` 返回：
 
 ### 5.37 `workflow_run`
 
-**用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果（如 `"${fold.artifact.artifact_id}"`、`"${scan.suggested_mask.channels}"`、`"${split.archives.0.artifact_id}"`），通配符列表 `${id.path[*].field}` 解析为该字段在所有元素上的列表。步骤控制：`when` —— 执行前求值的条件（语法：`${id.path}` 操作数配合 `== != > >= < <=`，用 `and`/`or` 从左到右组合；为假则该步骤跳过并继续）；`expect` —— 同语法的步骤后断言（本步骤结果在作用域内；失败则步骤标 `failed`，错误 `E_PROCESS_FAILED`，detail 为 `expectation failed`）；`foreach` + `item_var`（默认 `item`）—— 表达式解析出的列表每个元素调用一次工具，`${item...}` 绑定当前元素，步骤 `result` 为逐元素结果列表，`items` 报告每个元素；`on_error` = `stop`（默认：中止链条，后续步骤 `skipped`）| `skip`（记录失败并设 `tolerated=true`，继续执行；工作流仍算成功并加 `W_WORKFLOW_STEP_TOLERATED` 警告）| `retry`（最多再试 `retries` 次，仍失败则中止）。长任务步骤工具被强制以 `execution_mode=sync` 执行，保证链条在本次调用内确定性完成。运行状态（步骤定义、逐步报告、结构化结果）持久化为 JSON artifact（`run_artifact`，`run_id` 形如 `wf_...`），可用 `workflow_resume` 断点续跑。成功时 `final_result` 为最后一个已完成步骤的结构化结果。
+**用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果，通配符列表 `${id.path[*].field}` 解析为列表。步骤控制：`when`（条件；为假跳过）、`expect`（步骤后断言；失败标记 failed）、`foreach` + `item_var`（对列表每项调用一次；可用 `parallel=true` + `max_concurrency` 并发执行且保持顺序；也可给出逐项 `steps` 子工作流，子步骤可引用 `${<item_var>}` 和更早子步骤 id，外层 result 为每项最后一个子步骤的结果）、`on_error` = `stop` | `skip` | `retry` 配合 `retries`。长任务步骤强制内联执行（`execution_mode=sync`）。运行状态持久化为 JSON artifact（`run_artifact`、`run_id` `wf_...`）供 `workflow_resume` 续跑。成功时 `final_result` 为最后一个已完成步骤的结构化结果。并发/子工作流保持 result 与 `items` 顺序；`on_error=stop` 时未开始的并发元素报告为 skipped。
 
 **后端**：组合（任意已注册工具）
 **长任务**：是
@@ -4797,10 +4797,8 @@ MCP `tools/call` 返回：
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
-  "type": "object",
-  "required": [
-    "steps"
-  ],
+  "additionalProperties": false,
+  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it.",
   "properties": {
     "steps": {
       "items": {
@@ -4819,15 +4817,26 @@ MCP `tools/call` 返回：
               }
             ],
             "default": null,
-            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)"
+            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)",
+            "title": "Id"
           },
           "tool": {
-            "description": "Registered tool name to invoke",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Registered tool name to invoke (omit when `steps` is given)",
+            "title": "Tool"
           },
           "args": {
             "additionalProperties": true,
             "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field} or ${id.path[*].field}",
+            "title": "Args",
             "type": "object"
           },
           "when": {
@@ -4840,7 +4849,8 @@ MCP `tools/call` 返回：
               }
             ],
             "default": null,
-            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\""
+            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\"",
+            "title": "When"
           },
           "expect": {
             "anyOf": [
@@ -4852,7 +4862,8 @@ MCP `tools/call` 返回：
               }
             ],
             "default": null,
-            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED"
+            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED",
+            "title": "Expect"
           },
           "on_error": {
             "default": "stop",
@@ -4862,6 +4873,7 @@ MCP `tools/call` 返回：
               "skip",
               "retry"
             ],
+            "title": "On Error",
             "type": "string"
           },
           "retries": {
@@ -4869,6 +4881,7 @@ MCP `tools/call` 返回：
             "description": "Extra attempts used when on_error=retry (default 1)",
             "maximum": 5,
             "minimum": 0,
+            "title": "Retries",
             "type": "integer"
           },
           "foreach": {
@@ -4881,22 +4894,131 @@ MCP `tools/call` 返回：
               }
             ],
             "default": null,
-            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element"
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element",
+            "title": "Foreach"
           },
           "item_var": {
             "default": "item",
             "description": "Name bound to the current foreach element in args placeholders (default: item)",
             "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "title": "Item Var",
             "type": "string"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One inner step of a foreach sub-workflow (no nested steps/foreach).",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "maxLength": 32,
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Substep name for ${id.path} placeholders within the item",
+                      "title": "Id"
+                    },
+                    "tool": {
+                      "description": "Registered tool name to invoke",
+                      "title": "Tool",
+                      "type": "string"
+                    },
+                    "args": {
+                      "additionalProperties": true,
+                      "description": "Tool arguments; ${<item_var>...} and earlier substep results are available",
+                      "title": "Args",
+                      "type": "object"
+                    },
+                    "when": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Skip this substep when the condition is false",
+                      "title": "When"
+                    },
+                    "expect": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Post-substep assertion",
+                      "title": "Expect"
+                    },
+                    "on_error": {
+                      "default": "stop",
+                      "enum": [
+                        "stop",
+                        "skip",
+                        "retry"
+                      ],
+                      "title": "On Error",
+                      "type": "string"
+                    },
+                    "retries": {
+                      "default": 1,
+                      "maximum": 5,
+                      "minimum": 0,
+                      "title": "Retries",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "tool"
+                  ],
+                  "title": "WorkflowSubStepInput",
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per-item sub-workflow for a foreach step (without `tool`): a list of {id?, tool, args?, when?, expect?, on_error?, retries?} steps executed sequentially for each element, with ${<item_var>...} and earlier substep results visible as placeholders. The outer step result is the list of each item's final substep result; all substep artifacts are reported. Requires foreach; nesting and foreach inside substeps are not supported",
+            "title": "Steps"
+          },
+          "parallel": {
+            "default": false,
+            "description": "For foreach: run elements concurrently (bounded by max_concurrency). Order of `items` and `result` is preserved; with on_error=stop, unstarted elements are reported as skipped",
+            "title": "Parallel",
+            "type": "boolean"
+          },
+          "max_concurrency": {
+            "default": 8,
+            "description": "Maximum concurrent foreach elements when parallel=true (default 8)",
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Max Concurrency",
+            "type": "integer"
           }
         },
-        "required": [
-          "tool"
-        ],
+        "title": "WorkflowStepInput",
         "type": "object"
       },
       "maxItems": 20,
       "minItems": 1,
+      "title": "Steps",
       "type": "array"
     },
     "execution_mode": {
@@ -4905,10 +5027,14 @@ MCP `tools/call` 返回：
         "sync",
         "async"
       ],
+      "title": "ExecutionMode",
       "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "steps"
+  ],
+  "type": "object"
 }
 ```
 

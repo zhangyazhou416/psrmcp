@@ -39,6 +39,7 @@ uv run psrmcp --init-config ~/.psrmcp.toml      # 生成带注释的默认配置
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # 产物/任务库落点;job_timeout_s 控制单任务超时
+process_dir = "processed"           # 待处理数据所在目录下的 processed:summary.md/steps/artifacts/reproduction.sh(空字符串关闭)
 language = "auto"                   # 流程图语言:auto | zh | en
 
 [data]
@@ -63,7 +64,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 要点:
 
 - **read_roots 是唯一的数据库入口**,所有工具的路径参数都解析到这些目录之内,`..`、绝对路径、symlink 逃逸一律被拒(`E_PATH_DENIED`);
-- workspace 是唯一可写区,产物以 `art_` ID 管理,不污染数据目录。
+- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认待处理数据所在目录下的 `processed/`):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(关键步骤按工具合并的 Python 脚本 + `run_flow.py`)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
 
 ## 2. 接入 AI 客户端
 

@@ -2697,8 +2697,9 @@ async def test_archive_merge_globs_and_phase_preserving_flags(ctx, registry, tmp
 
 
 async def test_rfi_clean_tool_pipeline_and_result(ctx, registry, tmp_path, monkeypatch):
-    """rfi_clean runs psrconv -> pam template -> isolated worker and commits a
-    new PSRFITS artifact with the worker summary mapped into the result."""
+    """rfi_clean runs the isolated worker directly for FITS input (psrconv only
+    for non-FITS inputs) and commits a new PSRFITS artifact with the worker
+    summary mapped into the result."""
     _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
 
@@ -2722,9 +2723,6 @@ async def test_rfi_clean_tool_pipeline_and_result(ctx, registry, tmp_path, monke
             name = Path(argv[0]).name
             if name == "psrconv" and cwd:
                 (Path(cwd) / "rfi_input.fits").write_bytes(b"fits")
-                out = ""
-            elif name == "pam" and cwd:
-                (Path(cwd) / "rfi_input.tpl").write_bytes(b"tpl")
                 out = ""
             elif "-m" in argv and "psrmcp.workers.rfi_worker" in argv:
                 (Path(cwd) / "cleaned.fits").write_bytes(b"cleaned")
@@ -2751,14 +2749,11 @@ async def test_rfi_clean_tool_pipeline_and_result(ctx, registry, tmp_path, monke
     assert body["weights"]["n_zero"] == 2 and body["weights"]["median"] == 1.0
     assert body["median_keep_fraction"] == pytest.approx(0.97)
     assert "RFI clean complete" in out.content[0].text
-    # psrconv/pam/worker sequence all ran in the job tmp
-    names = [Path(c[0]).name if c[0] != "/fake/psrconv" else "psrconv"
-             for c in runner.calls]
+    # non-FITS input: psrconv converts once, then worker runs; no pam template
     assert any("psrconv" in c[0] for c in runner.calls)
-    assert any("/fake/pam" == c[0] for c in runner.calls)
+    assert not any(Path(c[0]).name == "pam" for c in runner.calls)
     worker_calls = [c for c in runner.calls if "psrmcp.workers.rfi_worker" in c]
     assert len(worker_calls) == 1
-    assert names  # silence lint
 
 
 async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, tmp_path):
@@ -2771,3 +2766,372 @@ async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, 
     assert [s["id"] for s in steps] == ["fold", "scan", "zap", "clean"]
     assert steps[-1]["tool"] == "rfi_clean"
     assert steps[-1]["args"]["archive"] == "${zap.artifact.artifact_id}"
+
+
+# ------------------------------------------------- process journal (./processed/)
+
+async def test_process_journal_writes_summary_structure_and_artifacts(ctx, registry, tmp_path, monkeypatch):
+    """Every top-level tool call mirrors a human-readable ./processed/ run
+    directory: summary.md, structure.md, process.jsonl, reproduction.sh,
+    steps/NN_tool.md and artifact symlinks."""
+    from datetime import datetime, timezone
+
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    root = Path(ctx.cfg.server.process_dir)
+    prov = Provenance(tool="test", tool_version="0", backend="fake", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    ref = ctx.store.commit_text(text="data", filename="demo.ar", kind=ArtifactKind.ARCHIVE,
+                                format_name="PSRARCHIVE", provenance=prov)
+
+    out1 = await registry.dispatch("pulsar_environment", {})
+    text = out1.content[0].text
+    assert str(root / "summary.md") in text
+    assert "过程文件" in text or "Process files" in text
+    assert (root / "summary.md").is_file()
+    assert (root / "structure.md").is_file()
+    assert (root / "process.jsonl").is_file()
+    assert (root / "reproduction.sh").is_file()
+    assert (root / "steps" / "01_pulsar_environment.md").is_file()
+
+    out2 = await registry.dispatch("artifact_list", {})
+    assert out2.is_error is False
+    assert (root / "steps" / "02_artifact_list.md").is_file()
+    assert (root / "scripts" / "run_flow.py").is_file()
+    assert (root / "scripts" / "README.md").is_file()
+    assert not (root / "scripts" / "01_pulsar_environment.py").exists()
+    summary = (root / "summary.md").read_text(encoding="utf-8")
+    assert "数据与产物结构" in summary or "Data and artifact structure" in summary
+    assert "处理步骤" in summary or "Processing steps" in summary
+    assert "最终总结" in summary or "Final summary" in summary
+    assert "复现命令" in summary or "Reproduction commands" in summary
+    assert ref.artifact_id in summary
+    structure = (root / "structure.md").read_text(encoding="utf-8")
+    assert ref.artifact_id in structure
+    assert any(p.is_symlink() for p in (root / "artifacts").iterdir())
+    lines = [l for l in (root / "process.jsonl").read_text(encoding="utf-8").splitlines() if l]
+    import json as _json
+    recs = [_json.loads(l) for l in lines]
+    assert [r["tool"] for r in recs] == ["pulsar_environment", "artifact_list"]
+    assert all(r["status"] == "ok" for r in recs)
+
+
+async def test_process_journal_records_commands_and_step_details(ctx, registry, tmp_path, monkeypatch):
+    """Step markdown, process.jsonl, summary.md and reproduction.sh include
+    commands, parameters, results and per-step descriptions."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 width=0.25", "")})
+    out = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    root = Path(ctx.cfg.server.process_dir)
+    step = (root / "steps" / "01_profile_measure.md").read_text(encoding="utf-8")
+    assert "profile_measure" in step and "42.5" in step
+    assert "/fake/psrstat" in step and "obs.ar" in step
+    assert "Measure profile metrics" in step
+    # profile_measure is read-only, so no key processing script is generated
+    assert not (root / "scripts" / "01_profile_measure.py").exists()
+    repro = (root / "reproduction.sh").read_text(encoding="utf-8")
+    assert "/fake/psrstat" in repro
+    summary = (root / "summary.md").read_text(encoding="utf-8")
+    assert "/fake/psrstat" in summary and "42.5" in summary
+    import json as _json
+    rec = _json.loads((root / "process.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert rec["tool"] == "profile_measure"
+    assert rec["commands"] and rec["commands"][0]["argv"][0] == "/fake/psrstat"
+    assert rec["summary"].startswith("Profile measurement")
+
+
+async def test_process_journal_can_be_disabled(ctx, registry, tmp_path, monkeypatch):
+    ctx.process_log = None
+    out = await registry.dispatch("pulsar_environment", {})
+    assert "过程文件" not in out.content[0].text
+    assert not (tmp_path / "processed").exists()
+
+
+async def test_workflow_parallel_foreach_runs_concurrently(ctx, registry, tmp_path, monkeypatch):
+    """foreach parallel=true runs elements concurrently (barrier proves all
+    three are in flight), preserving result/item order."""
+    import asyncio as _asyncio
+    from datetime import datetime, timezone
+
+    from psrmcp.execution.runner import CommandRecord, RunResult
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    prov = Provenance(tool="t", tool_version="0", backend="b", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    for i in range(3):
+        ctx.store.commit_text(text=f"x{i}", filename=f"a{i}.ar", kind=ArtifactKind.ARCHIVE,
+                              format_name="PSRARCHIVE", provenance=prov)
+
+    class _BarrierRunner(_ScriptedRunner):
+        def __init__(self):
+            super().__init__({"psrstat": (0, "obs.ar snr=42.5 w=0.1", "")})
+            self.active = 0
+            self.max_active = 0
+            self.gate = _asyncio.Event()
+
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active >= 3:
+                self.gate.set()
+            try:
+                await _asyncio.wait_for(self.gate.wait(), timeout=1.0)
+            finally:
+                self.active -= 1
+            self.calls.append(list(argv))
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=0, duration_s=0.01))
+            return RunResult(argv=list(argv), exit_code=0,
+                             stdout=b"obs.ar snr=42.5 w=0.1\n", stderr=b"",
+                             duration_s=0.01, timed_out=False)
+
+    runner = _BarrierRunner()
+    ctx.runner = runner
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "list", "tool": "artifact_list", "args": {}},
+            {"id": "meas", "tool": "profile_measure",
+             "foreach": "${list.artifacts[*].artifact_id}", "parallel": True,
+             "max_concurrency": 3,
+             "args": {"archive": "${item}", "metrics": ["snr"], "generate_plot": False}},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert runner.max_active == 3
+    meas = body["steps"][1]
+    assert meas["status"] == "ok"
+    assert len(meas["result"]) == 3
+    assert all(r["metrics"]["snr"] == 42.5 for r in meas["result"])
+    assert [it["index"] for it in meas["items"]] == [0, 1, 2]
+
+
+async def test_workflow_foreach_substeps_parallel(ctx, registry, tmp_path, monkeypatch):
+    """A foreach step can carry a per-item sub-workflow: substeps run in
+    order per item with ${item} and earlier substep placeholders, items run
+    in parallel, and the outer result is each item's final substep result."""
+    import asyncio as _asyncio
+    from datetime import datetime, timezone
+
+    from psrmcp.execution.runner import CommandRecord, RunResult
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    prov = Provenance(tool="t", tool_version="0", backend="b", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    for i in range(2):
+        ctx.store.commit_text(text=f"x{i}", filename=f"a{i}.ar", kind=ArtifactKind.ARCHIVE,
+                              format_name="PSRARCHIVE", provenance=prov)
+
+    class _BarrierRunner(_ScriptedRunner):
+        def __init__(self):
+            super().__init__({"psrstat": (0, "obs.ar snr=42.5 w=0.1", "")})
+            self.active = 0
+            self.max_active = 0
+            self.gate = _asyncio.Event()
+
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active >= 2:
+                self.gate.set()
+            try:
+                await _asyncio.wait_for(self.gate.wait(), timeout=1.0)
+            finally:
+                self.active -= 1
+            self.calls.append(list(argv))
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=0, duration_s=0.01))
+            return RunResult(argv=list(argv), exit_code=0,
+                             stdout=b"obs.ar snr=42.5 w=0.1\n", stderr=b"",
+                             duration_s=0.01, timed_out=False)
+
+    runner = _BarrierRunner()
+    ctx.runner = runner
+    out = await registry.dispatch("workflow_run", {
+        "steps": [
+            {"id": "list", "tool": "artifact_list", "args": {}},
+            {"id": "grp", "foreach": "${list.artifacts[*].artifact_id}",
+             "item_var": "art", "parallel": True, "max_concurrency": 2,
+             "steps": [
+                 {"id": "meas", "tool": "profile_measure",
+                  "args": {"archive": "${art}", "metrics": ["snr"], "generate_plot": False}},
+                 {"id": "env", "tool": "pulsar_environment", "args": {},
+                  "expect": "${meas.metrics.snr} > 8"},
+             ]},
+        ],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["succeeded"] is True
+    assert runner.max_active == 2
+    grp = body["steps"][1]
+    assert grp["status"] == "ok" and grp["summary"] == "2/2 element(s) ok"
+    assert len(grp["result"]) == 2
+    assert all("server" in r and "backends" in r for r in grp["result"])
+
+
+async def test_process_journal_relative_dir_is_created_under_input_data_dir(ctx, tmp_path, monkeypatch):
+    """Default process_dir='processed' (relative) is created under the directory
+    containing the processed input data, not the server/project cwd. Nested
+    workflow_run step arguments are also inspected to find the data directory."""
+    from psrmcp._context import build_context
+    from psrmcp.config import load_config
+    from psrmcp.server import build_registry
+
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    (data / "obs.ar").write_bytes(b"fake")
+    sub = data / "sub"
+    sub.mkdir()
+    (sub / "a.ar").write_bytes(b"a")
+    (sub / "b.ar").write_bytes(b"b")
+    toml = tmp_path / "rel.toml"
+    toml.write_text(
+        f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
+        f'job_timeout_s = 60\n[data]\nread_roots = ["{data}"]\nallow_absolute_paths = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    c = build_context(load_config(toml))
+    reg = build_registry(c)
+    _fake_backends(c)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c2, n: f"/fake/{n}")
+    c.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 width=0.25", "")})
+
+    out = await reg.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    root = data / "processed"
+    assert (root / "summary.md").is_file()
+    assert str(root / "summary.md") in out.content[0].text
+    assert not (tmp_path / "processed").exists()
+
+    # nested workflow_run args: globs resolve to the containing data directory
+    nested = {"steps": [{"tool": "archive_merge",
+                          "args": {"archives": ["sub/*.ar"]}}]}
+    assert c.process_log.infer_data_dir(nested) == sub.resolve()
+    nested2 = {"steps": [{"tool": "archive_merge",
+                           "args": {"archives": ["sub/*.ar", "obs.ar"]}}]}
+    assert c.process_log.infer_data_dir(nested2) == data.resolve()
+
+
+async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, registry, tmp_path, monkeypatch):
+    """scripts/ contains only key processing steps, merged by consecutive tool
+    (three archive_convert calls become ONE script with 3 commands); read-only
+    and inspection calls are skipped."""
+    import py_compile
+
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+
+    def produce(name, cwd):
+        if name == "psrconv" and cwd:
+            (Path(cwd) / "obs.txt").write_bytes(b"txt")
+
+    ctx.runner = _ScriptedRunner({"psrconv": (0, "", "")}, produce=produce)
+
+    async def convert():
+        out = await registry.dispatch("archive_convert", {
+            "archive": "obs.ar", "output_format": "ascii"})
+        assert out.is_error is False, out.structured_content
+
+    await registry.dispatch("pulsar_environment", {})
+    await convert()
+    await registry.dispatch("artifact_list", {})
+    await convert()
+    await convert()
+
+    root = Path(ctx.cfg.server.process_dir)
+    scripts = sorted(p.name for p in (root / "scripts").glob("*.py"))
+    assert scripts == ["01_archive_convert.py", "run_flow.py"]
+    script = root / "scripts" / "01_archive_convert.py"
+    py_compile.compile(str(script), doraise=True)
+    text = script.read_text(encoding="utf-8")
+    assert text.count("/fake/psrconv") == 3
+    assert "subprocess.run" in text
+    readme = (root / "scripts" / "README.md").read_text(encoding="utf-8")
+    assert "01_archive_convert.py" in readme
+    assert "| 3 |" in readme
+    run_flow = (root / "scripts" / "run_flow.py").read_text(encoding="utf-8")
+    assert "01_archive_convert.py" in run_flow
+    assert not (root / "scripts" / "01_pulsar_environment.py").exists()
+
+
+async def test_rfi_clean_fits_input_skips_psrconv(ctx, registry, tmp_path, monkeypatch):
+    """PSRFITS input (magic SIMPLE  =, even with .ar suffix) goes straight to
+    the worker without psrconv/pam/copy overhead."""
+    import json as _json
+
+    data = _archive_env(ctx, tmp_path)
+    (data / "fits_obs.ar").write_bytes(b"SIMPLE  =                    T")
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+    worker_resp = {
+        "ok": True, "nsub_in": 349, "npol": 4, "nchan": 128, "nbin": 1024,
+        "threshold_sigma": 3.0, "off_mode": "explicit", "off_bins": 933,
+        "weighting": "inverse_variance", "zero_channels": [],
+        "n_channels_zeroed": 0, "weights_min": 0.4, "weights_median": 1.0,
+        "weights_max": 2.0, "median_keep_fraction": 0.97,
+        "min_keep_fraction": 0.5, "noise_median": 1234.5, "warnings": [],
+    }
+
+    class _CleanRunner(_ScriptedRunner):
+        def __init__(self):
+            super().__init__({})
+            self.stdin_seen = []
+
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            from psrmcp.execution.runner import CommandRecord, RunResult
+            self.calls.append(list(argv))
+            if "-m" in argv and "psrmcp.workers.rfi_worker" in argv:
+                self.stdin_seen.append(_json.loads((stdin_bytes or b"{}").decode()))
+                (Path(cwd) / "cleaned.fits").write_bytes(b"cleaned")
+                out = _json.dumps(worker_resp) + "\n"
+            else:
+                out = ""
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=0, duration_s=0.01, env=dict(env) if env else None))
+            return RunResult(argv=list(argv), exit_code=0, stdout=out.encode(),
+                             stderr=b"", duration_s=0.01, timed_out=False)
+
+    runner = _CleanRunner()
+    ctx.runner = runner
+    out = await registry.dispatch("rfi_clean", {
+        "archive": "fits_obs.ar", "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    assert len(runner.calls) == 1  # only the worker; no psrconv/pam
+    assert runner.stdin_seen[0]["input_fits"].endswith("fits_obs.ar")
+    assert "template_fits" not in runner.stdin_seen[0]
+    assert out.structured_content["artifact"]["artifact_id"].startswith("art_")
+
+
+async def test_workflow_foreach_literal_json_list(ctx, registry, tmp_path, monkeypatch):
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+    ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w=0.1", "")})
+    out = await registry.dispatch("workflow_run", {
+        "steps": [{
+            "id": "meas", "tool": "profile_measure",
+            "foreach": "[1, 2, 3]", "parallel": True,
+            "args": {"archive": "obs.ar", "metrics": ["snr"], "generate_plot": False},
+        }],
+        "execution_mode": "sync",
+    })
+    assert out.is_error is False, out.structured_content
+    assert out.structured_content["succeeded"] is True
+    assert len(out.structured_content["steps"][0]["result"]) == 3

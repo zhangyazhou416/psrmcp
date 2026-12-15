@@ -1072,7 +1072,9 @@ class WorkflowStepInput(BaseModel):
         default=None, max_length=32, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$",
         description="Step name used by later ${id.path} placeholders "
                     "(default: step0, step1, ...)")
-    tool: str = Field(description="Registered tool name to invoke")
+    tool: str | None = Field(
+        default=None,
+        description="Registered tool name to invoke (omit when `steps` is given)")
     args: dict[str, Any] = Field(
         default_factory=dict,
         description="Tool arguments; string values may reference earlier step "
@@ -1101,11 +1103,69 @@ class WorkflowStepInput(BaseModel):
                     'or "${split.archives[*].artifact_id}"); the tool is invoked once per '
                     "element with ${<item_var>...} bound to the current element. The step "
                     "result is the list of per-element results (failed entries are null) and "
-                    "`items` reports each element")
+                    "`items` reports each element; a literal JSON list string like "
+                    "'[\"4532\",\"4660\"]' is also accepted")
     item_var: str = Field(
         default="item", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
         description="Name bound to the current foreach element in args placeholders "
                     "(default: item)")
+    steps: list["WorkflowSubStepInput"] | None = Field(
+        default=None, max_length=50,
+        description="Per-item sub-workflow for a foreach step (without `tool`): a list of "
+                    "{id?, tool, args?, when?, expect?, on_error?, retries?} steps executed "
+                    "sequentially for each element, with ${<item_var>...} and earlier "
+                    "substep results visible as placeholders. The outer step result is the "
+                    "list of each item's final substep result; all substep artifacts are "
+                    "reported. Requires foreach; nesting and foreach inside substeps are "
+                    "not supported")
+    parallel: bool = Field(
+        default=False,
+        description="For foreach: run elements concurrently (bounded by max_concurrency). "
+                    "Order of `items` and `result` is preserved; with on_error=stop, "
+                    "unstarted elements are reported as skipped")
+    max_concurrency: int = Field(
+        default=8, ge=1, le=64,
+        description="Maximum concurrent foreach elements when parallel=true (default 8)")
+
+    @model_validator(mode="after")
+    def _check_step_shape(self) -> "WorkflowStepInput":
+        if (self.tool is None) == (self.steps is None):
+            raise ValueError("provide exactly one of tool or steps")
+        if self.steps is not None:
+            if self.foreach is None:
+                raise ValueError("steps requires foreach (a per-item sub-workflow)")
+            if not self.steps:
+                raise ValueError("steps must not be empty")
+            ids: list[str] = []
+            for sub in self.steps:
+                if sub.tool == "workflow_run":
+                    raise ValueError("workflow_run cannot be called inside substeps")
+                if sub.id is not None:
+                    if sub.id in ids:
+                        raise ValueError(f"duplicate substep id: {sub.id!r}")
+                    ids.append(sub.id)
+        if self.tool == "workflow_run":
+            raise ValueError("workflow_run cannot call itself recursively")
+        return self
+
+
+class WorkflowSubStepInput(BaseModel):
+    """One inner step of a foreach sub-workflow (no nested steps/foreach)."""
+    model_config = FORBID
+    id: str | None = Field(
+        default=None, max_length=32, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$",
+        description="Substep name for ${id.path} placeholders within the item")
+    tool: str = Field(description="Registered tool name to invoke")
+    args: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Tool arguments; ${<item_var>...} and earlier substep results are available")
+    when: str | None = Field(default=None, description="Skip this substep when the condition is false")
+    expect: str | None = Field(default=None, description="Post-substep assertion")
+    on_error: Literal["stop", "skip", "retry"] = Field(default="stop")
+    retries: int = Field(default=1, ge=0, le=5)
+
+
+WorkflowStepInput.model_rebuild()
 
 
 class WorkflowRunInput(BaseModel):
@@ -1116,9 +1176,11 @@ class WorkflowRunInput(BaseModel):
     first failure stops the chain (later steps are reported as skipped),
     completed artifacts stay available in `steps`, and `succeeded=false`
     reports exactly which step failed and why. Steps can be conditional
-    (`when`), asserted (`expect`), batched over lists (`foreach`) and can
-    choose an `on_error` policy (stop/skip/retry). The run state is persisted
-    as a JSON artifact (`run_artifact`); use workflow_resume to continue it."""
+    (`when`), asserted (`expect`), batched over lists (`foreach`, optionally
+    `parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),
+    and can choose an `on_error` policy (stop/skip/retry). The run state is
+    persisted as a JSON artifact (`run_artifact`); use workflow_resume to
+    continue it."""
 
     model_config = FORBID
     steps: list[WorkflowStepInput] = Field(min_length=1, max_length=20)
@@ -1133,8 +1195,6 @@ class WorkflowRunInput(BaseModel):
             if step.id in ids:
                 raise ValueError(f"duplicate workflow step id: {step.id!r}")
             ids.append(step.id)
-            if step.tool == "workflow_run":
-                raise ValueError("workflow_run cannot call itself recursively")
         return self
 
 

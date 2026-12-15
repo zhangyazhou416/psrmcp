@@ -31,6 +31,49 @@ An MCP Server that wraps astronomy tools such as `dspsr`, `psrchive`, `PINT`, `t
 - No polarization calibration or flux calibration for now (depends on the specific observing system; deferred to a later phase)
 - Does not replace expert scientific judgment
 
+### 1.4 When psrmcp adds value (vs ad-hoc CLI / Python scripts)
+
+A capable model with shell access and the native pulsar stack can solve a
+one-off reduction without MCP: write a custom Python/astropy script that
+clips outliers, edits PSRFITS weights, or calls `psradd -R -const_phase`, and
+get a good result. That is expected and is not a failure of the MCP layer.
+The design value of psrmcp is to turn that capability into a repeatable,
+auditable, safe and portable service:
+
+- **Reproducibility and provenance**: record exact argv, cwd, env overrides,
+  exit code, duration, backend version, parameter snapshots, sha256 hashes and
+  parent links of artifacts; emit terminal call-flow, reproduction-command and
+  processing-flow blocks; keep a `pulsar://calls` session journal; persist
+  `workflow_run` state for `workflow_resume`. Ad-hoc scripts often exist only
+  in a transcript or a private `_work/` directory, and may embed hand-derived
+  masks or fixed phase windows that are not reproducible elsewhere.
+- **Safety boundaries**: whitelisted read roots, argv-only execution (no
+  shell), never overwriting inputs, immutable workspace artifacts, quotas,
+  rlimits, timeouts, process-group cancellation and trash-based deletion.
+  Ad-hoc scripts can write anywhere or accidentally modify raw observations.
+- **Encoded domain contracts**: 45 schema-validated tools with uniform
+  errors/warnings; empirically verified flag/parser contracts for
+  dspsr/PSRCHIVE/tempo2/PINT; task-level tools plus an expert layer
+  (`plan_processing`, `quality_check`, `session_summary`, `pipeline_reduce`,
+  `pipeline_timing`, `compare_timing_models`) and parameterised RFI handling
+  (`rfi_scan`, `rfi_zap`, `rfi_clean`) instead of per-dataset scripts.
+- **Long-running work and concurrency**: persistent SQLite job queue,
+  `job_get(wait_s=...)`, cancellation and progress, concurrent backend
+  probing, scans, timing fits and TOA extraction.
+- **Consistency across models and clients**: any MCP client gets the same
+  tools, schemas, resources and prompts; schema-contract, unit and golden
+  workflow tests guard the interface, so behaviour does not depend on one
+  model's CLI knowledge.
+
+**Boundaries**: for one-off exploratory research code (arbitrary FITS edits,
+new algorithms), direct CLI/Python is more flexible and often faster, and a
+strong model may not need MCP. psrmcp pays off when processing is repeated,
+involves many archives or steps, must be shared/reproduced, is used by
+non-experts, touches sensitive raw data, or must be integrated into automated
+systems. Design implication: keep an escape hatch for expert code, but prefer
+turning recurring patterns (e.g. batch merging, robust RFI cleaning) into
+parameterised, tested tools.
+
 ---
 
 ## 2. Key Design Decisions
@@ -414,6 +457,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
+process_dir = "processed"   # processed/ under the processed data directory (or absolute); "" disables
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

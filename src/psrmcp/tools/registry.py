@@ -66,18 +66,35 @@ class ToolRegistry:
     # -- MCP call_tool --------------------------------------------------------
 
     async def dispatch(self, name: str, arguments: dict[str, Any] | None,
-                       *, with_flow: bool = True) -> CallToolResult:
+                       *, with_flow: bool = True,
+                       progress: Callable[[str, float], None] | None = None) -> CallToolResult:
         spec = self._specs.get(name)
         n0 = self._history_len()
+
+        journal = getattr(self.ctx, "process_log", None)
+        journal_record = None
 
         def emit(out: CallToolResult) -> CallToolResult:
             if not with_flow:
                 return out
             return self._with_flow(name, arguments, out,
-                                   commands=self._commands_since(n0))
+                                   commands=self._commands_since(n0),
+                                   journal_record=journal_record)
 
         if spec is None:
             return emit(_error_result(invalid_input(f"unknown tool: {name}")))
+        if with_flow and journal is not None:
+            journal_record = journal.start(name, arguments or {}, description=spec.description)
+
+        def report_progress(phase: str, value: float) -> None:
+            if journal is not None and journal_record is not None:
+                journal.update_progress(journal_record, phase, value)
+            if progress is not None:
+                try:
+                    progress(phase, value)
+                except Exception:  # noqa: BLE001
+                    log.debug("progress callback failed", exc_info=True)
+
         try:
             try:
                 tool_input = spec.input_model.model_validate(arguments or {})
@@ -90,10 +107,12 @@ class ToolRegistry:
             # long_job_threshold_s — fast runs come back as normal results,
             # slow ones fall back to a job_id.
             if spec.long_task and str(mode) != "sync":
-                out = await self._submit_job(spec, tool_input, mode=str(mode))
+                out = await self._submit_job(spec, tool_input, mode=str(mode),
+                                             report_progress=report_progress)
                 return emit(out)
 
-            result = await spec.handler(self.ctx, tool_input, DEFAULT_PROGRESS)
+            handler_progress = report_progress if (progress is not None or journal is not None) else DEFAULT_PROGRESS
+            result = await spec.handler(self.ctx, tool_input, handler_progress)
             out = _result_envelope(result)
             return emit(out)
         except PsrmcpError as exc:
@@ -131,7 +150,8 @@ class ToolRegistry:
         return out
 
     def _with_flow(self, name: str, arguments: dict[str, Any] | None,
-                   out: CallToolResult, *, commands: list[dict[str, Any]] | None = None) -> CallToolResult:
+                   out: CallToolResult, *, commands: list[dict[str, Any]] | None = None,
+                   journal_record: dict[str, Any] | None = None) -> CallToolResult:
         """Append the call-flow diagram and the reproduction commands to the
         response text and record the call in the session journal. Best-effort
         decoration: a reporting bug must never turn a success into an error."""
@@ -171,20 +191,48 @@ class ToolRegistry:
                 if steps:
                     steps_heading = flow.get_text("steps_heading", lang)
                     text += f"\n\n**{steps_heading}**\n\n" + steps
+                journal = getattr(self.ctx, "process_log", None)
+                if journal is not None:
+                    try:
+                        spec = self._specs.get(name)
+                        journal.finish(
+                            name, arguments or {}, structured,
+                            ok=not out.is_error, summary=summary_line,
+                            commands=cmds, error=structured.get("error"),
+                            description=spec.description if spec else "",
+                            record=journal_record,
+                        )
+                        summary_path = getattr(journal, "summary_path", None)
+                        if summary_path is not None:
+                            note = flow.get_text("process_files", lang,
+                                                 path=str(summary_path))
+                            text += "\n\n" + note
+                    except Exception:  # noqa: BLE001
+                        log.debug("process journal finish failed", exc_info=True)
                 out.content[0].text = text
         except Exception:  # noqa: BLE001
             log.debug("flow diagram failed for %s", name, exc_info=True)
         return out
 
     async def _submit_job(self, spec: ToolSpec, tool_input: Any, *,
-                          mode: str = "auto") -> CallToolResult:
+                          mode: str = "auto",
+                          report_progress: Callable[[str, float], None] | None = None) -> CallToolResult:
         params = json.loads(tool_input.model_dump_json(exclude={"execution_mode"}))
         holder: dict[str, Any] = {}
 
-        async def run(progress: ProgressFn) -> dict[str, Any]:
+        async def run(job_progress: ProgressFn) -> dict[str, Any]:
             n0 = self._history_len()
+
+            def combined_progress(phase: str, value: float) -> None:
+                try:
+                    job_progress(phase, value)
+                except Exception:  # noqa: BLE001
+                    pass
+                if report_progress is not None:
+                    report_progress(phase, value)
+
             try:
-                result = await spec.handler(self.ctx, tool_input, progress)
+                result = await spec.handler(self.ctx, tool_input, combined_progress)
                 holder["result"] = result
                 return result.model_dump(mode="json")
             finally:

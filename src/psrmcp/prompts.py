@@ -91,10 +91,11 @@ _DEFS: dict[str, PromptDef] = {
             "Please execute a complex pulsar processing task: goal={goal}, input={input}.\n"
             "{pulsar_name_line}\n"
             "Requirements:\n"
-            "1. Call plan_processing with the goal and input (and pulsar_name if given); present the returned step plan and rationale.\n"
-            "2. Only if the plan's required inputs are satisfied, execute its steps with workflow_run; otherwise ask for the missing items first.\n"
-            "3. Call quality_check on the final archive (and standard_profile/par/tim when available); act on error-level issues and explain warning-level ones.\n"
-            "4. Report artifacts by ID, the reproduction commands, and the validation checks that passed or failed. Consult pulsar://docs/handbook for parameter choices."
+            "1. Call plan_processing with the goal and input (and pulsar_name if given); present the returned step plan, rationale, key assumptions, inputs/outputs and planned tool/command steps.\n"
+            "2. STOP and ask the user to confirm or modify the plan. Do NOT call workflow_run or any state-changing/long processing tool until the user explicitly confirms (e.g. '确认', '开始', '执行', 'ok', 'go'). If the plan's required inputs are missing, ask for them first; if the user modifies the plan, show the updated plan and ask again.\n"
+            "3. After confirmation, execute the plan in VISIBLE stages with workflow_run: before each stage/output write a short status line (stage/step number, what will run, how many items, expected output); after each response summarize what was done, key artifact IDs and what is next. Parallelize independent items with foreach + parallel=true + max_concurrency (and optional per-item `steps` sub-workflows); never hide the whole plan inside one silent long workflow. If a job_id is returned, explain what is running and poll job_get with wait_s=30 while reporting updates. The server writes processed/ next to the processed input data (summary.md, structure.md, steps/, scripts/ key processing Python scripts, artifacts/, reproduction.sh); point the user there.\n"
+            "4. Call quality_check on the final archive (and standard_profile/par/tim when available); act on error-level issues and explain warning-level ones.\n"
+            "5. Report artifacts by ID, the final summary, the reproduction commands, the validation checks that passed or failed, and point to the process directory summary.md (default <data dir>/processed/summary.md with structure.md, steps/, scripts/, artifacts/ and reproduction.sh). Consult pulsar://docs/handbook for parameter choices."
         ),
     ),
     "compare_timing_models": PromptDef(

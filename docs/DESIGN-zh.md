@@ -31,6 +31,18 @@
 - 暂不做偏振校准、流量定标（依赖具体观测系统，放到后期）
 - 不替代专家的科学判断
 
+### 1.4 何时 psrmcp 有优势（对比临时 CLI / Python 脚本）
+
+具备 shell 访问和原生脉冲星软件栈的强模型，可以不用 MCP 完成一次性归约：现场写一个 Python/astropy 脚本裁剪离群值、修改 PSRFITS 权重，或调用 `psradd -R -const_phase`，同样能得到不错的结果。这是正常的，并不说明 MCP 层没有意义。psrmcp 的设计价值在于把这种能力变成可复现、可审计、安全且可移植的服务：
+
+- **可复现与可追溯**：记录精确 argv、工作目录、环境变量覆盖、退出码、耗时、后端版本、参数快照、artifact 的 sha256 与父子关系；响应中输出调用流程、复现命令和处理流程块；提供 `pulsar://calls` 会话日志；持久化 `workflow_run` 状态供 `workflow_resume` 续跑。临时脚本往往只存在于对话或私有 `_work/` 目录中，还可能写死人工推导的掩膜或固定相位窗口，换环境难以复现。
+- **安全边界**：读取根目录白名单、仅 argv 数组执行（不经 shell）、绝不覆盖输入、不可变 workspace artifact、配额、rlimit、超时、进程组取消与回收站删除。临时脚本可以写到任意位置，或误改原始观测数据。
+- **固化领域契约**：45 个严格 schema 校验的工具和统一错误/警告；经实测验证的 dspsr/PSRCHIVE/tempo2/PINT 旗标与解析契约；任务级工具加专家层（`plan_processing`、`quality_check`、`session_summary`、`pipeline_reduce`、`pipeline_timing`、`compare_timing_models`）以及参数化 RFI 处理（`rfi_scan`、`rfi_zap`、`rfi_clean`），而不是每个数据集写一套脚本。
+- **长任务与并发**：持久化 SQLite 任务队列、`job_get(wait_s=...)`、取消与进度、并行后端探测/扫描/计时拟合/TOA 提取。
+- **跨模型、跨客户端一致性**：任何 MCP 客户端获得同一套工具、schema、资源和 prompt；schema 契约、单元测试与 golden workflow 测试守护接口，行为不依赖某个模型的 CLI 记忆。
+
+**边界**：对于一次性探索性研究代码（任意改写 FITS 字段、新算法），直接 CLI/Python 更灵活、通常也更快，强模型甚至不需要 MCP。psrmcp 在需要反复处理、涉及大量档案或多步流程、需要共享复现、面向非专家用户、处理敏感原始数据或接入自动化系统时才有明显收益。设计启示：为专家代码保留逃生通道，但应把反复出现的模式（如批量合并、鲁棒 RFI 清洗）沉淀为参数化、有测试的工具。
+
 ---
 
 ## 2. 关键设计决策
@@ -414,6 +426,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
+process_dir = "processed"   # 待处理数据所在目录下的 processed(或绝对路径);空字符串关闭
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

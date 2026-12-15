@@ -29,6 +29,18 @@ Same question — *"How many pulsars have P < 5 ms and DM > 200 pc cm⁻³?"* �
 
 The difference is not model intelligence — it is **where the answer comes from**: recalled from training data (frozen, unverifiable, wrong for anything off the beaten track) versus computed from the live catalogue through a contract-tested tool, with the domain CLI knowledge (flags, column names, file formats) already encoded.
 
+### psrmcp vs. ad-hoc CLI / Python scripts
+
+A strong model with Bash and the native pulsar stack can often complete a one-off task without psrmcp — for example by writing custom astropy/PSRCHIVE scripts that clip outliers, reweight channels and call `psradd`. psrmcp is not a replacement for that raw capability; it makes the work **repeatable, auditable, safe and portable across models and clients**:
+
+- **Reproducibility and provenance**: exact argv, cwd, env, exit code, duration, backend version, parameter snapshots, artifact sha256/parents, terminal `调用流程` / `复现命令` / `处理流程` blocks, `pulsar://calls`, and persisted `workflow_run` state with `workflow_resume`.
+- **Safety boundaries**: whitelisted `read_roots`, no shell (argv arrays only), no overwriting inputs, immutable workspace artifacts, quota/rlimit/timeout/cancellation handling, and trash-based deletion. Ad-hoc scripts can write anywhere or silently overwrite source data.
+- **Encoded domain knowledge**: 45 schema-validated tools with uniform errors/warnings, verified PSRCHIVE/dspsr/tempo2/PINT flag contracts, expert tools (`plan_processing`, `quality_check`, `session_summary`, `pipeline_reduce`, `pipeline_timing`, `compare_timing_models`) and reusable RFI functions (`rfi_scan`, `rfi_zap`, `rfi_clean`) instead of per-dataset hard-coded masks or phase windows.
+- **Async jobs and concurrency**: persisted SQLite job queue, `job_get(wait_s=...)`, cancellation, progress, parallel probes/scans/fits — hard to reproduce consistently in ad-hoc scripts.
+- **Cross-client consistency and regression safety**: any MCP client/model gets the same contracts, resources and prompts; schema-contract, unit and golden tests guard behavior.
+
+**Honest boundaries**: for one-off, highly bespoke research code (arbitrary FITS edits, exploratory algorithms), a direct CLI/Python session can be faster and more flexible, and a strong model may not need MCP at all. psrmcp's advantage grows with repeated processing, many archives/steps, shared reproducibility, non-expert users, sensitive data, or automated systems. See [docs/DESIGN.md](docs/DESIGN.md) §1.4 for the detailed positioning.
+
 ## Quick start
 
 ### Install from PyPI

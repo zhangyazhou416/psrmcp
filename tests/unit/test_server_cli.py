@@ -59,6 +59,15 @@ def test_instructions_put_simple_fast_path_first(tmp_path):
     assert "SIMPLE REQUESTS" in instr
     assert "dedisperse ONCE" in instr
     assert "NEVER read or analyze source code" in instr
+    assert "PLAN-FIRST" in instr
+    assert "confirm or modify the plan" in instr
+    assert "WAIT for confirmation" in instr
+    assert "STEP-BY-STEP VISIBILITY" in instr
+    assert "process_dir" in instr
+    assert "PARALLEL EXECUTION" in instr
+    assert "parallel=true" in instr
+    assert "scripts/" in instr
+    assert "VISIBLE EXECUTION" in instr
     # and the dedisperse tool description carries the same one-call hint
     from psrmcp._context import build_context
     from psrmcp.server import build_registry

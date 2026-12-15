@@ -20,6 +20,7 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     workspace: Path = Path("~/.psrmcp/workspace")
+    process_dir: str = "processed"  # relative to the processed data directory (or absolute); "" disables
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
@@ -120,6 +121,7 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("host", "host"),
             ("port", "port"),
             ("workspace", "workspace"),
+            ("process_dir", "process_dir"),
             ("long_job_threshold_s", "long_job_threshold_s"),
             ("job_timeout_s", "job_timeout_s"),
             ("max_concurrent_jobs", "max_concurrent_jobs"),

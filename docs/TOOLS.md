@@ -4785,7 +4785,7 @@ Semantic validation:
 
 ### 5.37 `workflow_run`
 
-**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` (e.g. `"${fold.artifact.artifact_id}"`, `"${scan.suggested_mask.channels}"`, `"${split.archives.0.artifact_id}"`) and wildcard lists `${id.path[*].field}` resolve to a list over every element. Step controls: `when` — condition evaluated before the step (syntax: `${id.path}` operands with `== != > >= < <=` joined by `and`/`or`, left-to-right; false skips the step and continues); `expect` — post-step assertion in the same syntax (the step's own result is in scope; failure marks the step `failed` with `E_PROCESS_FAILED`, detail `expectation failed`); `foreach` + `item_var` (default `item`) — the tool runs once per element of the list the expression resolves to, `${item...}` is bound to the element, the step `result` is the list of per-element results and `items` reports each element; `on_error` = `stop` (default: end the chain, later steps `skipped`) | `skip` (record the failure with `tolerated=true` and continue; the workflow still counts as succeeded and a `W_WORKFLOW_STEP_TOLERATED` warning is added) | `retry` (retry the step up to `retries` extra times, then stop). Long-running step tools are forced to `execution_mode=sync` so the chain completes deterministically inside this call. The run state (steps, per-step reports, structured results) is persisted as a JSON artifact (`run_artifact`, `run_id` `wf_...`) and can be continued with `workflow_resume`. `final_result` is the last completed step's structured result when the workflow succeeds.
+**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` and wildcard lists `${id.path[*].field}` resolve to lists over every element. Step controls: `when` (condition; false skips), `expect` (post-step assertion; failure marks the step failed), `foreach` + `item_var` (run once per list element; `parallel=true` + `max_concurrency` runs elements concurrently preserving order; a foreach step may instead give `steps` as a per-item sub-workflow whose inner steps reference `${<item_var>}` and earlier substep ids and whose outer result is each item's final substep result), `on_error` = `stop` | `skip` | `retry` with `retries`. Long-running step tools run inline (`execution_mode=sync`). State is persisted as a JSON artifact (`run_artifact`, `run_id` `wf_...`) for `workflow_resume`. `final_result` is the last completed step's structured result when the workflow succeeds. Parallel/substep runs preserve result and `items` order; with `on_error=stop` unstarted parallel elements are reported as skipped.
 
 **Backend**: composite (any registered tool)
 **Long-running**: yes
@@ -4797,10 +4797,8 @@ Semantic validation:
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
-  "type": "object",
-  "required": [
-    "steps"
-  ],
+  "additionalProperties": false,
+  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it.",
   "properties": {
     "steps": {
       "items": {
@@ -4819,15 +4817,26 @@ Semantic validation:
               }
             ],
             "default": null,
-            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)"
+            "description": "Step name used by later ${id.path} placeholders (default: step0, step1, ...)",
+            "title": "Id"
           },
           "tool": {
-            "description": "Registered tool name to invoke",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Registered tool name to invoke (omit when `steps` is given)",
+            "title": "Tool"
           },
           "args": {
             "additionalProperties": true,
             "description": "Tool arguments; string values may reference earlier step outputs as ${id.path.to.field} or ${id.path[*].field}",
+            "title": "Args",
             "type": "object"
           },
           "when": {
@@ -4840,7 +4849,8 @@ Semantic validation:
               }
             ],
             "default": null,
-            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\""
+            "description": "Condition evaluated BEFORE the step; when false the step is reported as skipped and the chain continues. Syntax: ${id.path} operands with == != > >= < <= joined by and/or (left-to-right); a bare placeholder is truthy-tested. Example: \"${scan.suggested_mask.n_channels} > 0\"",
+            "title": "When"
           },
           "expect": {
             "anyOf": [
@@ -4852,7 +4862,8 @@ Semantic validation:
               }
             ],
             "default": null,
-            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED"
+            "description": "Post-step assertion (same syntax as when, evaluated after the step succeeds, with the step's own result in scope); a failing assertion marks the step as failed with E_PROCESS_FAILED",
+            "title": "Expect"
           },
           "on_error": {
             "default": "stop",
@@ -4862,6 +4873,7 @@ Semantic validation:
               "skip",
               "retry"
             ],
+            "title": "On Error",
             "type": "string"
           },
           "retries": {
@@ -4869,6 +4881,7 @@ Semantic validation:
             "description": "Extra attempts used when on_error=retry (default 1)",
             "maximum": 5,
             "minimum": 0,
+            "title": "Retries",
             "type": "integer"
           },
           "foreach": {
@@ -4881,22 +4894,131 @@ Semantic validation:
               }
             ],
             "default": null,
-            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element"
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element",
+            "title": "Foreach"
           },
           "item_var": {
             "default": "item",
             "description": "Name bound to the current foreach element in args placeholders (default: item)",
             "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "title": "Item Var",
             "type": "string"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One inner step of a foreach sub-workflow (no nested steps/foreach).",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "maxLength": 32,
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Substep name for ${id.path} placeholders within the item",
+                      "title": "Id"
+                    },
+                    "tool": {
+                      "description": "Registered tool name to invoke",
+                      "title": "Tool",
+                      "type": "string"
+                    },
+                    "args": {
+                      "additionalProperties": true,
+                      "description": "Tool arguments; ${<item_var>...} and earlier substep results are available",
+                      "title": "Args",
+                      "type": "object"
+                    },
+                    "when": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Skip this substep when the condition is false",
+                      "title": "When"
+                    },
+                    "expect": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Post-substep assertion",
+                      "title": "Expect"
+                    },
+                    "on_error": {
+                      "default": "stop",
+                      "enum": [
+                        "stop",
+                        "skip",
+                        "retry"
+                      ],
+                      "title": "On Error",
+                      "type": "string"
+                    },
+                    "retries": {
+                      "default": 1,
+                      "maximum": 5,
+                      "minimum": 0,
+                      "title": "Retries",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "tool"
+                  ],
+                  "title": "WorkflowSubStepInput",
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per-item sub-workflow for a foreach step (without `tool`): a list of {id?, tool, args?, when?, expect?, on_error?, retries?} steps executed sequentially for each element, with ${<item_var>...} and earlier substep results visible as placeholders. The outer step result is the list of each item's final substep result; all substep artifacts are reported. Requires foreach; nesting and foreach inside substeps are not supported",
+            "title": "Steps"
+          },
+          "parallel": {
+            "default": false,
+            "description": "For foreach: run elements concurrently (bounded by max_concurrency). Order of `items` and `result` is preserved; with on_error=stop, unstarted elements are reported as skipped",
+            "title": "Parallel",
+            "type": "boolean"
+          },
+          "max_concurrency": {
+            "default": 8,
+            "description": "Maximum concurrent foreach elements when parallel=true (default 8)",
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Max Concurrency",
+            "type": "integer"
           }
         },
-        "required": [
-          "tool"
-        ],
+        "title": "WorkflowStepInput",
         "type": "object"
       },
       "maxItems": 20,
       "minItems": 1,
+      "title": "Steps",
       "type": "array"
     },
     "execution_mode": {
@@ -4905,10 +5027,14 @@ Semantic validation:
         "sync",
         "async"
       ],
+      "title": "ExecutionMode",
       "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "steps"
+  ],
+  "type": "object"
 }
 ```
 

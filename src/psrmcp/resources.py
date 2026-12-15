@@ -79,11 +79,15 @@ _DOCS: dict[str, str] = {
     "workflows": (
         "# Composing tools with workflow_run\n\n"
         "For multi-step tasks use `workflow_run` with ordered `{id, tool, args}` steps. "
+        "Plan-first: for complex/multi-step/batch requests present the plan and wait for "
+        "explicit user confirmation before calling workflow_run. "
         "Later steps reference earlier structured results with `${id.path}` placeholders "
         "(whole-string placeholder keeps the JSON type; list indices are numeric). "
         "Steps run in order, long-running tools run inline, the first failure stops the "
         "chain (remaining steps reported as skipped) and completed steps keep their "
-        "artifacts/results.\n\n"
+        "artifacts/results. For complex/multi-step/batch work, present the workflow plan "
+        "(tool steps, command lines, inputs/outputs, assumptions) and get explicit user "
+        "confirmation before calling workflow_run; simple single-tool requests run directly.\n\n"
         "## Fold raw data, clean RFI, standard profile, measure\n"
         "```json\n"
         "{\n"
@@ -129,7 +133,34 @@ _DOCS: dict[str, str] = {
         "`off_phase_ranges`; threshold_sigma default 3). It already produces one subint.\n"
         "- Combine subbands with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`).\n"
         "- Do not replace these steps with ad-hoc shell/Python unless psrmcp lacks a required "
-        "operation; if a gap exists, report it explicitly.\n\n"
+        "operation; if a gap exists, report it explicitly.\n"
+        "- Parallel execution: independent items (subbands, channels, epochs, archive groups) "
+        "should run concurrently. Use `foreach` + `parallel: true` + `max_concurrency` "
+        "(default 8). `foreach` also accepts a literal JSON list string. For a multi-step chain per item, give the foreach step `steps` (a "
+        "per-item sub-workflow); inner placeholders can use `${item}` and earlier substep "
+        "ids, the outer result is the list of each item's final substep result, and all "
+        "substep artifacts are reported. Example parallel subband merge+clean:\n"
+        "```json\n"
+        "{\n"
+        "  \"steps\": [\n"
+        "    {\"id\": \"list\", \"tool\": \"artifact_list\", \"args\": {\"kind\": \"archive\"}},\n"
+        "    {\"id\": \"grp\", \"foreach\": \"${list.artifacts[*].artifact_id}\", \"item_var\": \"art\",\n"
+        "     \"parallel\": true, \"max_concurrency\": 8,\n"
+        "     \"steps\": [\n"
+        "       {\"id\": \"scan\", \"tool\": \"rfi_scan\", \"args\": {\"archive\": \"${art}\", \"generate_plot\": false}},\n"
+        "       {\"id\": \"clean\", \"tool\": \"rfi_clean\", \"args\": {\"archive\": \"${art}\", \"zero_channels\": \"${scan.suggested_mask.channels}\"}}\n"
+        "     ]}\n"
+        "  ]\n"
+        "}\n"
+        "```\n"
+        "- Process files: psrmcp automatically updates the process directory (default "
+        "`<input data dir>/processed/` next to the processed input files, config: `[server] "
+        "process_dir`, absolute overrides, empty disables) "
+
+        "after every tool call: `summary.md` (structure, step explanations, final summary, "
+        "reproduction commands), `structure.md`, `process.jsonl`, `steps/NN_<tool>.md`, "
+        "`scripts/NN_<tool>.py` + `scripts/run_flow.py` (key processing Python "
+        "scripts merged by tool), `artifacts/` symlinks and `reproduction.sh`.\n\n"
         "Tip: inspect a step's structured result names in TOOLS.md to build placeholder paths; "
         "any artifact id is at `<ref>.artifact_id` (e.g. `fold.artifact.artifact_id`, "
         "`smooth.smoothed_archive.artifact_id`, `toa.tim_artifact.artifact_id`).\n\n"
@@ -159,6 +190,36 @@ actual data) -> **workflow_run** (execute the returned `steps`) -> **quality_che
 session's artifacts, reusable products and suggested next steps. `pulsar://docs/workflows`
 has runnable step JSON examples. Use **compare_timing_models** to cross-check PINT and
 tempo2 on the same par/tim.
+
+**Plan-first protocol (complex/multi-step/batch requests)**: do not start processing on
+the first turn. Use read-only tools (data_find, archive_inspect, rfi_scan,
+plan_processing) to understand the data, then present a concrete numbered plan to the
+user: tool/command lines per step, exact inputs/outputs (final and intermediate),
+assumptions/choices needing confirmation (subband grouping, time vs frequency merge,
+off-pulse phase ranges, zero channels/threshold, per-channel/comparison products), and
+ask the user to confirm or modify. Do not call dedisperse, archive_merge,
+archive_transform, archive_edit, archive_split, rfi_zap, rfi_clean, workflow_run,
+pipeline_* or any state-changing/long_task tool until the user explicitly confirms
+('确认'/'开始'/'执行'/'ok'/'go'). Simple single-tool requests (one fold, one S/N check,
+one metadata/RFI scan) execute directly without planning.
+
+**Step narration and process files**: while executing an approved/simple task,
+narrate each step: before every tool call give the step number/total, purpose
+and expected output; after the response summarize what happened and what is
+next. Do not run several state-changing tools in a silent batch. psrmcp
+automatically writes a human-readable process directory (default `processed/`
+in the directory containing the processed input files/globs; config `[server]
+process_dir`: relative resolves there, absolute overrides, empty disables) after
+every tool call: `summary.md` (structure, per-step explanations, final summary,
+reproduction commands), `structure.md`, `process.jsonl`, `steps/NN_<tool>.md`,
+`scripts/NN_<tool>.py` + `scripts/run_flow.py` (key processing Python
+scripts merged by tool), `artifacts/` symlinks and `reproduction.sh`. Relay the summary.md
+path; at the end include the final summary and reproduction commands in the
+reply. Prefer parallel execution for independent items in a plan (workflow_run
+`foreach` with `parallel=true` + `max_concurrency`, and optional per-item
+`steps`). For an approved complex plan, execute in visible stages with a short
+status line before/after each stage instead of hiding everything in one silent
+long workflow or job.
 
 ## 1. Folding and dedispersion (dspsr / dedisperse)
 - Raw voltage data (e.g. .dada) is coherently dedispersed; filterbank (.fil) input is
