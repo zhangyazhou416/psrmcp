@@ -2492,9 +2492,8 @@ async def test_probe_all_runs_concurrently(tmp_cfg):
     import asyncio
 
     from psrmcp.adapters.base import ALL_SPECS, BackendManager
-    from tests.conftest import FakeRunner
 
-    bm = BackendManager(tmp_cfg, FakeRunner())
+    bm = BackendManager(tmp_cfg, _ScriptedRunner({}))
     started: list[str] = []
     release = asyncio.Event()
 
@@ -2518,9 +2517,8 @@ async def test_python_backend_probe_uses_metadata_fast_path(tmp_cfg):
     """PINT is detected via importlib.metadata (pint-pulsar) so the ~1.8 s
     `import pint` is only paid as a fallback."""
     from psrmcp.adapters.base import BackendManager
-    from tests.conftest import FakeRunner
 
-    runner = FakeRunner({"python3": (0, "1.1.8\n", "")})
+    runner = _ScriptedRunner({"python3": (0, "1.1.8\n", "")})
     bm = BackendManager(tmp_cfg, runner, python_exe="python3")
     info = await bm.get("pint")
     assert info.available is True and info.version == "1.1.8"
