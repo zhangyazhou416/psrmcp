@@ -42,7 +42,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 |---|---|
 | `archive_inspect` | 头信息与维度(nbin/nchan/npol/nsubint/频带) |
 | `archive_convert` | PSRFITS ↔ PSRARCHIVE ↔ filterbank 格式转换 |
-| `archive_merge` | 多 archive 合并(psradd) |
+| `archive_merge` | 多 archive 合并(psradd);支持 glob 模式(最多 10000 个)、`append_frequency` + `const_phase` 保持相位跨子带合并 |
 | `archive_transform` ⏱ | 堆积/清理:缩通道/缩子积分/缩 bin、合并偏振、去基线、居中(pam),目标计数自动推导整数因子 |
 | `archive_edit` | psredit 元数据查询/修改(名字、DM、频率、带宽、子积分 MJD 等),写入新产物 |
 | `archive_split` ⏱ | psrsplit 分块:按 sub-int 数和/或通道数分组输出,每个分块都是带溯源的产物 |
@@ -58,8 +58,8 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 
 | 工具 | 作用 |
 |---|---|
-| `rfi_scan` | 通道统计扫描,定位可疑通道/频段 |
-| `rfi_zap` | 按 mask(通道/频段)剔除 RFI(paz) |
+| `rfi_scan` | 鲁棒通道扫描(snr/off:rms/off:rsd,psrstat chan 循环) + 逐 sub-int 离群扫描(`bad_subints`) |
+| `rfi_zap` | 消 RFI:通道/频段/sub-int/带边手动掩膜 + 自动算法(`psrchive_median`、`channel_median`、`tfzap`、`lawn_mow`、`snr_cutoff`、`mean_offset`;paz/psrsh) |
 
 **轮廓分析**
 

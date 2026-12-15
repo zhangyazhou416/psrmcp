@@ -332,6 +332,11 @@ class RfiScanResult(ToolResult):
         if m.channels:
             show = m.channels[:20]
             lines.append("- Channels: " + ",".join(str(c) for c in show) + (" ..." if len(m.channels) > 20 else ""))
+        sub = self.statistics.get("subint_scan") or {}
+        if sub.get("bad_subints"):
+            show_sub = sub["bad_subints"][:20]
+            lines.append("- Bad subints: " + ",".join(str(c) for c in show_sub)
+                         + (" ..." if len(sub["bad_subints"]) > 20 else ""))
         return "\n".join(lines)
 
 
@@ -339,9 +344,18 @@ class RfiZapResult(ToolResult):
     artifact: ArtifactRef
     n_channels_zapped: int = Field(ge=0)
     zapped_fraction: float = Field(ge=0, le=1)
+    n_profiles_zapped: int = Field(default=0, ge=0)
+    algorithm: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
+        if self.algorithm and self.n_channels_zapped == 0:
+            if self.n_profiles_zapped:
+                return (f"RFI zapping complete: `{self.artifact.artifact_id}`, "
+                        f"{self.algorithm} zero-weighted {self.n_profiles_zapped} profiles")
+            if self.algorithm not in ("channel_mask", "psrchive_median"):
+                return (f"RFI zapping complete: `{self.artifact.artifact_id}`, "
+                        f"applied {self.algorithm}")
         return (f"RFI zapping complete: `{self.artifact.artifact_id}`,"
                 f"zapped {self.n_channels_zapped} channels ({self.zapped_fraction * 100:.1f}%)")
 

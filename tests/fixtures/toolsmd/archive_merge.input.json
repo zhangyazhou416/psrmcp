@@ -8,8 +8,8 @@
   "properties": {
     "archives": {
       "type": "array",
-      "minItems": 2,
-      "maxItems": 100,
+      "minItems": 1,
+      "maxItems": 10000,
       "items": {
         "type": "string"
       }
@@ -40,6 +40,14 @@
         "async"
       ],
       "default": "auto"
+    },
+    "append_frequency": {
+      "type": "boolean",
+      "default": false
+    },
+    "const_phase": {
+      "type": "boolean",
+      "default": false
     }
   },
   "additionalProperties": false

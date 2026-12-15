@@ -174,8 +174,9 @@ AI 会调用 `pulsar_environment`,返回类似:
 > 先扫描一下有没有干扰,有的话清掉
 
 ```json
-→ rfi_scan  {"archive": "art_..."}                     # 通道统计,给出可疑清单
-→ rfi_zap   {"archive": "art_...", "mask": {"channels": [0, 1, 2]}}
+→ rfi_scan  {"archive": "art_..."}                     # 鲁棒 snr/off:rms 通道统计 + subint_scan(bad_subints)
+→ rfi_zap   {"archive": "art_...", "mask": {"channels": [0, 1, 2]}}   # 或用 mask.auto.method=channel_median|tfzap|lawn_mow|...
+              # 手动附加:subints / frequency_ranges_mhz / edge_percent
 ```
 
 不想手动挑通道?用自动标志:

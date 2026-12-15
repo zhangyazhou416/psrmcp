@@ -991,3 +991,76 @@ def test_tempo2_real_parsers():
     assert t2a.tempo2_fit_cmd("tempo2", "p.par", "t.tim", outpar="out.par") == \
         ["tempo2", "-f", "p.par", "t.tim", "-outpar", "out.par", "-residuals"]
     assert t2a.parse_tempo2_parameters("no table here") == []
+
+
+def test_vap_many_cmd_and_parse_rows():
+    argv = psa.vap_many_cmd("vap", ["/a/1.ar", "/a/2.ar"])
+    assert argv[:2] == ["vap", "-c"]
+    assert argv[3:] == ["/a/1.ar", "/a/2.ar"]
+    sample = (
+        "filename name dm nchan npol nbin nsub\n"
+        "1.ar J0437-4715 2.6 64 4 1024 8\n"
+        "2.ar J0437-4715 2.6 64 4 1024 8\n"
+    )
+    rows = psa.parse_vap_rows(sample)
+    # header column count differs from VAP_KEYS, so raw keyword mapping applies
+    assert len(rows) == 2
+    assert rows[0]["name"] == "J0437-4715"
+    assert psa.parse_vap(sample)["name"] == "J0437-4715"
+
+
+def test_psrstat_rfi_channels_cmd_and_parse():
+    argv = psa.psrstat_rfi_channels_cmd("psrstat", "obs.ar", 4)
+    assert argv == ["psrstat", "-Q", "-l", "chan=0-3",
+                    "-c", "snr,off:rms,off:rsd", "obs.ar"]
+    rows = psa.parse_psrstat_rfi_channels(
+        "obs.ar chan=0 7.5 120.5 0.011\n"
+        "obs.ar chan=1 - 999 nan\n"
+        "obs.ar chan=2 0.0 - 0.02\n"
+    )
+    assert rows[0] == {"index": 0, "snr": 7.5, "off_rms": 120.5, "off_rsd": 0.011}
+    assert rows[1]["snr"] is None and rows[1]["off_rms"] == 999.0 and rows[1]["off_rsd"] is None
+    assert rows[2]["snr"] == 0.0 and rows[2]["off_rms"] is None
+    # legacy single-column output (snr only) still parses
+    legacy = psa.parse_psrstat_rfi_channels("obs.ar chan=0 7.465\n")
+    assert legacy == [{"index": 0, "snr": 7.465, "off_rms": None, "off_rsd": None}]
+
+
+def test_psrstat_subint_rfi_cmd_and_parse():
+    argv = psa.psrstat_subint_rfi_cmd("psrstat", "obs.ar", 4)
+    assert argv == ["psrstat", "-Q", "-l", "subint=0-3", "-c", "snr,off:rms", "obs.ar"]
+    rows = psa.parse_psrstat_subint_rfi(
+        "obs.ar subint=0 10.5 220.0\n"
+        "obs.ar subint=1 - -\n"
+    )
+    assert rows[0] == {"index": 0, "snr": 10.5, "off_rms": 220.0}
+    assert rows[1] == {"index": 1, "snr": None, "off_rms": None}
+
+
+def test_psradd_cmd_phase_preserving_flags():
+    argv = psa.psradd_cmd("psradd", ["/a/1.ar", "/a/2.ar"], "/tmp/m.ar",
+                          append_frequency=True, const_phase=True)
+    assert argv == ["psradd", "-R", "-const_phase", "-o", "/tmp/m.ar",
+                    "/a/1.ar", "/a/2.ar"]
+    assert psa.psradd_cmd("psradd", ["a.ar"], "out.ar") == ["psradd", "-o", "out.ar", "a.ar"]
+
+
+def test_paz_rfi_cmd_options():
+    argv = psa.paz_rfi_cmd(
+        "paz", "/in/src.ar",
+        channel_mask="0-2,7", freq_ranges_mhz=[(500.0, 510.0)],
+        subints=[0, 3], edge_percent=5.0, channel_median=True, median_window=13,
+        snr_cutoff=4.5, mean_offset=True, variable_baseline=True,
+        negative_dropouts=2.5, psrsh_script="zap tfzap")
+    assert argv[0] == "paz"
+    assert argv[argv.index("-z") + 1] == "0-2,7"
+    assert argv[argv.index("-F") + 1] == "500 510"
+    assert argv[argv.index("-w") + 1] == "0 3"
+    assert argv[argv.index("-E") + 1] == "5"
+    assert "-r" in argv and argv[argv.index("-R") + 1] == "13"
+    assert argv[argv.index("-C") + 1] == "4.5"
+    assert "-d" in argv and "-b" in argv
+    assert argv[argv.index("-o") + 1] == "2.5"
+    assert argv[argv.index("-j") + 1] == "zap tfzap"
+    assert argv[argv.index("-e") + 1] == "paz"
+    assert argv[-1] == "/in/src.ar"

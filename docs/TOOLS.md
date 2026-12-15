@@ -1190,7 +1190,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 ### 5.9 `archive_merge`
 
-**Purpose**: Merges multiple archives. Source names must agree by default; on mismatch returns `E_SOURCE_MISMATCH` unless the check is explicitly disabled.
+**Purpose**: Merges multiple archives via psradd. Source names must agree by default; on mismatch returns `E_SOURCE_MISMATCH` unless the check is explicitly disabled. `archives` accepts artifact IDs, relative paths, or glob patterns under the read roots (e.g. `"4532/*.ar"`, expanded to sorted files, up to 10000 inputs; one entry may match many files). By default archives are combined in time; `append_frequency=true` emits `psradd -R` and `const_phase=true` adds `-const_phase` for phase-preserving cross-subband merging. Source checks batch `vap` calls instead of one subprocess per archive.
 
 **Backend**: psradd  
 **Long-running**: yes  
@@ -1207,8 +1207,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "properties": {
     "archives": {
       "type": "array",
-      "minItems": 2,
-      "maxItems": 100,
+      "minItems": 1,
+      "maxItems": 10000,
       "items": {"type": "string"}
     },
     "root": {"type": "string"},
@@ -1218,6 +1218,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
       "default": "none"
     },
     "require_same_source": {"type": "boolean", "default": true},
+    "append_frequency": {"type": "boolean", "default": false},
+    "const_phase": {"type": "boolean", "default": false},
     "execution_mode": {
       "enum": ["auto", "sync", "async"],
       "default": "auto"
@@ -2585,7 +2587,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 ### 5.15 `rfi_scan`
 
-**Purpose**: Analyses per-channel statistics of an archive and produces a suggested bad-channel mask. Read-only; does not modify data. `psrchive_median` (default) measures the per-channel S/N of the first sub-integration via psrstat's chan loop (`-Q -l 'chan=0-<n-1>' -c snr`, verified on the installed stack — only `snr` resolves in the chan context) and flags outliers with robust MAD statistics: |snr - median| > `threshold_sigma` * 1.4826*MAD, plus missing/zero-S/N channels; a zero-variance band flags any deviation. `spectral_kurtosis` requires clfd (not installed: `E_ENV_MISSING`); `bandpass` has no psrstat expression in this build (`E_PROCESS_FAILED` with a hint). `statistics` returns the method, band median and derived sigma.
+**Purpose**: Analyses per-channel RFI statistics of an archive and produces a suggested bad-channel mask. Read-only; does not modify data. `psrchive_median` (default) runs ONE psrstat chan-loop call (`-Q -l 'chan=0-<n-1>' -c snr,off:rms,off:rsd`; verified on the installed stack: snr, off:rms and off:rsd resolve in the chan context, while `wt` prints '-') and flags: (1) missing/`<=0` S/N channels (dead/unresolvable), and (2) high-side robust MAD outliers of `off:rms`: (off_rms - median) > `threshold_sigma` * 1.4826*MAD. Off-pulse RMS spikes reveal bandpass/RFI channels that S/N alone misses; if off:rms is unavailable (legacy/short output) it falls back to the original two-sided S/N MAD rule. With `scan_subints=true` (default) and nsubint>1, it also runs psrstat's subint loop (`snr,off:rms`) and reports `statistics.subint_scan.bad_subints` (same dead/off_rms-high criteria) for time-domain RFI; zero-weight them with `rfi_zap.subints`. `statistics` returns method, metrics, flagged_criteria, medians/sigmas for snr/off:rms/off:rsd and criterion counts. `spectral_kurtosis` requires clfd (not installed: `E_ENV_MISSING`); `bandpass` has no psrstat expression in this build (`E_PROCESS_FAILED` with a hint).
 
 **Backend**: psrchive / clfd  
 **Long-running**: no  
@@ -2612,6 +2614,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
       "maximum": 20,
       "default": 3.0
     },
+    "scan_subints": {"type": "boolean", "default": true},
     "generate_plot": {"type": "boolean", "default": true}
   },
   "additionalProperties": false
@@ -2644,7 +2647,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
     "statistics": {
       "type": "object",
       "additionalProperties": true,
-      "description": "Statistics differ by method; always includes flagged_count and threshold at minimum"
+      "description": "Method-dependent: method, metrics, flagged_criteria, medians/sigmas (snr/off:rms/off:rsd), criterion counts; multi-subint archives also include subint_scan with bad_subints"
     },
     "plot_artifact": {"type": ["string", "null"]},
     "warnings": {
@@ -2662,9 +2665,10 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 ---
 
+
 ### 5.16 `rfi_zap`
 
-**Purpose**: Applies a channel mask to an archive, producing a new archive. Supports an explicit channel list or an automatic method.
+**Purpose**: Applies RFI cleaning to an archive and produces a new archive (the input is never modified). Manual masks: explicit `channels` (paz -z) or `mask.auto.method=psrchive_median` (robust channel scan from rfi_scan), plus `frequency_ranges_mhz` (`paz -F`, repeated), `subints` (`paz -w`), `edge_percent` (`paz -E`), `variable_baseline` (`paz -b`) and `negative_dropouts` (`paz -o`). Automatic `mask.auto.method` choices: `psrchive_median` (robust snr/off:rms scan), `channel_median` (PSRCHIVE median-smoothed bandpass `paz -r`; optional `window` maps to `-R`), `tfzap` (PSRCHIVE time-frequency outlier zapper via psrsh `zap tfzap`; zeros outlier subint/channel weights), `lawn_mow` (phase-bin spike replacement `paz -L`), `snr_cutoff` (`paz -C`, threshold_sigma is the S/N cutoff), `mean_offset` (`paz -d`). `spectral_kurtosis` requires clfd; `bandpass` is unsupported in this build. The exact paz argv is recorded in provenance; `n_profiles_zapped`/`algorithm` report non-channel-weight algorithms (weight-based channel count comes from psrstat's nzap attribute).
 
 **Backend**: psrchive / clfd  
 **Long-running**: no  
@@ -2708,7 +2712,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
                   "enum": [
                     "psrchive_median",
                     "spectral_kurtosis",
-                    "bandpass"
+                    "bandpass",
+                    "channel_median",
+                    "lawn_mow",
+                    "snr_cutoff",
+                    "mean_offset",
+                    "tfzap"
                   ]
                 },
                 "threshold_sigma": {
@@ -2716,6 +2725,11 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
                   "minimum": 0.5,
                   "maximum": 20,
                   "default": 3.0
+                },
+                "window": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "maximum": 501
                 }
               },
               "additionalProperties": false
@@ -2725,6 +2739,25 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ]
     },
+    "subints": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {"type": "integer", "minimum": 0}
+    },
+    "frequency_ranges_mhz": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {"type": "number"}
+      }
+    },
+    "edge_percent": {"type": "number", "minimum": 0, "maximum": 50},
+    "variable_baseline": {"type": "boolean", "default": false},
+    "negative_dropouts": {"type": "number", "exclusiveMinimum": 0},
     "output_name": {"type": "string", "maxLength": 128}
   },
   "additionalProperties": false
@@ -2750,6 +2783,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
     "artifact": {"$ref": "#/$defs/ArtifactRef"},
     "n_channels_zapped": {"type": "integer", "minimum": 0},
     "zapped_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "n_profiles_zapped": {"type": "integer", "minimum": 0},
+    "algorithm": {"type": ["string", "null"]},
     "warnings": {
       "type": "array",
       "items": {"$ref": "#/$defs/Warning"}
@@ -2764,6 +2799,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_QUOTA_EXCEEDED`
 
 ---
+
 
 ### 5.17 `profile_standardize`
 
@@ -4483,7 +4519,12 @@ Semantic validation:
       "enum": [
         "psrchive_median",
         "spectral_kurtosis",
-        "bandpass"
+        "bandpass",
+        "channel_median",
+        "lawn_mow",
+        "snr_cutoff",
+        "mean_offset",
+        "tfzap"
       ],
       "default": "psrchive_median"
     },

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import time
+from typing import Any
 
 from mcp.types import ToolAnnotations
 
@@ -20,14 +22,26 @@ from .archive import _tool as _psrchive_tool
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="rfi_scan",
-        description="Analyse per-channel statistics of an archive and suggest a bad-channel mask. Read-only; never modifies data.",
+        description="Analyse per-channel RFI statistics of an archive and suggest a bad-channel mask. "
+                    "The default psrchive_median method measures snr, off:rms (off-pulse RMS) and "
+                    "off:rsd per channel (psrstat chan loop), flags dead/missing channels and "
+                    "robust MAD high outliers of off:rms (falling back to S/N outliers if off:rms "
+                    "is unavailable), and for multi-subint archives also scans per-subint "
+                    "statistics (bad_subints). Read-only; never modifies data.",
         input_model=RfiScanInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_scan,
     ))
     reg.add(ToolSpec(
         name="rfi_zap",
-        description="Apply a channel mask to an archive to produce a new one; supports an explicit channel list or automatic detection.",
+        description="Apply RFI cleaning to an archive, producing a new one. Manual masks: explicit "
+                    "channels, frequency_ranges_mhz, subints, edge_percent. Automatic methods "
+                    "(mask.auto.method): psrchive_median (robust channel scan), channel_median "
+                    "(PSRCHIVE median-smoothed bandpass, paz -r, optional window), lawn_mow "
+                    "(phase-bin spike replacement, paz -L), snr_cutoff (paz -C), mean_offset "
+                    "(paz -d), tfzap (time-frequency outlier zapper via psrsh, zeros outlier "
+                    "subint/channel weights). Extras: variable_baseline, negative_dropouts. "
+                    "Zapping is a weight write producing a new archive; the input is untouched.",
         input_model=RfiZapInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_zap,
@@ -51,19 +65,62 @@ def _channels_to_ranges(channels: list[int]) -> str:
     return ",".join(parts)
 
 
-async def _flag_stats(ctx: AppContext, path, threshold_sigma: float, nchan_hint: int) -> tuple[list[int], dict]:
-    """Per-channel statistics via psrstat; returns (bad_channels, statistics).
+def _median(values: list[float]) -> float:
+    s = sorted(values)
+    n = len(s)
+    if n % 2:
+        return s[n // 2]
+    return (s[n // 2 - 1] + s[n // 2]) / 2.0
 
-    Contract verified on the installed stack (2026-11-15): only the `snr`
-    expression resolves in psrstat's `chan` loop context, so flagging runs
-    on the per-channel S/N of the first sub-integration — RFI channels show
-    up as strong outliers of the band's S/N distribution. Flagging is
-    MAD-based: |snr - median| > threshold_sigma * 1.4826*MAD (None/zero snr
-    counts as bad). The `bandpass` method has no psrstat expression in this
-    build and is refused with an explicit hint.
+
+def _finite(values: list[float | None]) -> list[float]:
+    return [v for v in values if v is not None and math.isfinite(v)]
+
+
+def _robust_stats(values: list[float | None]) -> tuple[float | None, float | None]:
+    valid = _finite(values)
+    if not valid:
+        return None, None
+    med = _median(valid)
+    sigma = 1.4826 * _median([abs(v - med) for v in valid])
+    return med, sigma
+
+
+def _is_high_outlier(value: float | None, med: float | None,
+                     sigma: float | None, threshold: float) -> bool:
+    if value is None or med is None or not math.isfinite(value):
+        return False
+    if sigma and sigma > 0:
+        return (value - med) / sigma > threshold
+    return value > med
+
+
+def _is_outlier(value: float | None, med: float | None,
+                sigma: float | None, threshold: float) -> bool:
+    if value is None or med is None or not math.isfinite(value):
+        return False
+    if sigma and sigma > 0:
+        return abs(value - med) / sigma > threshold
+    return value != med
+
+
+def _round(value: float | None, ndigits: int = 6) -> float | None:
+    return None if value is None else round(float(value), ndigits)
+
+
+async def _flag_stats(ctx: AppContext, path, threshold_sigma: float, nchan_hint: int) -> tuple[list[int], dict]:
+    """Per-channel robust RFI statistics via ONE psrstat chan-loop call.
+
+    Verified on the installed stack: snr, off:rms and off:rsd all resolve in
+    the chan loop context (`wt` does not). Channels are flagged when:
+      - snr is missing or <= 0 (dead / unresolvable), or
+      - off_rms is a high-side MAD outlier above threshold_sigma (off-pulse
+        RMS spikes reveal bandpass/RFI channels that S/N alone misses).
+    Legacy/one-value psrstat output (no off:rms) falls back to the original
+    two-sided S/N MAD rule.
     """
     binary = _psrchive_tool(ctx, "psrstat")
-    argv = psa.psrstat_channels_cmd(binary, str(path), nchan_hint)
+    argv = psa.psrstat_rfi_channels_cmd(binary, str(path), nchan_hint)
     run = await ctx.runner.run(argv, timeout_s=300.0)
     if run.exit_code != 0:
         raise PsrmcpError(
@@ -71,47 +128,130 @@ async def _flag_stats(ctx: AppContext, path, threshold_sigma: float, nchan_hint:
             f"psrstat per-channel scan failed (exit code {run.exit_code}): "
             f"{run.stderr_tail(300)}",
         )
-    snrs = psa.parse_psrstat_channels(run.stdout_text)
-    if len(snrs) < max(nchan_hint // 2, 1):
+    rows = psa.parse_psrstat_rfi_channels(run.stdout_text)
+    if len(rows) < max(nchan_hint // 2, 1):
         raise PsrmcpError(
             ErrorCode.PROCESS_FAILED,
-            f"psrstat returned only {len(snrs)} of {nchan_hint} channels: "
+            f"psrstat returned only {len(rows)} of {nchan_hint} channels: "
             f"{run.stdout_text[-200:]!r}",
         )
 
-    valid = [v for v in snrs if v is not None]
-    if not valid:
-        return list(range(nchan_hint)), {"method": "snr_mad", "median_snr": None,
-                                         "sigma_snr": None, "n_channels": nchan_hint}
+    snrs: list[float | None] = [None] * nchan_hint
+    off_rms: list[float | None] = [None] * nchan_hint
+    off_rsd: list[float | None] = [None] * nchan_hint
+    for row in rows:
+        idx = int(row["index"])
+        if 0 <= idx < nchan_hint:
+            snrs[idx] = row.get("snr")
+            off_rms[idx] = row.get("off_rms")
+            off_rsd[idx] = row.get("off_rsd")
 
-    med = _median(valid)
-    mad = _median([abs(v - med) for v in valid])
-    sigma = 1.4826 * mad
-    bad: list[int] = []
-    for i, v in enumerate(snrs):
-        if v is None or v == 0.0:
-            bad.append(i)  # missing / dead channel
-        elif sigma > 0:
-            if abs(v - med) > threshold_sigma * sigma:
-                bad.append(i)
-        elif v != med:
-            bad.append(i)  # zero-variance band: any deviation is an outlier
-    stats = {
-        "method": "snr_mad",
-        "median_snr": round(med, 6),
-        "sigma_snr": round(sigma, 6),
+    med_snr, sig_snr = _robust_stats(snrs)
+    med_rms, sig_rms = _robust_stats(off_rms)
+    med_rsd, sig_rsd = _robust_stats(off_rsd)
+    valid_rms = len(_finite(off_rms))
+
+    dead = [i for i, v in enumerate(snrs) if v is None or v <= 0]
+    rms_bad: list[int] = []
+    snr_bad: list[int] = []
+    if valid_rms >= 3:
+        method = "robust_channel_stats"
+        rms_bad = [
+            i for i, v in enumerate(off_rms)
+            if i not in dead and _is_high_outlier(v, med_rms, sig_rms, threshold_sigma)
+        ]
+        bad = sorted(set(dead) | set(rms_bad))
+        criteria = ["dead_or_missing_snr", "off_rms_high_outlier"]
+        metrics = ["snr", "off:rms", "off:rsd"]
+    else:
+        # compatibility / fallback when psrstat only returned S/N
+        method = "snr_mad"
+        snr_bad = [
+            i for i, v in enumerate(snrs)
+            if i not in dead and _is_outlier(v, med_snr, sig_snr, threshold_sigma)
+        ]
+        bad = sorted(set(dead) | set(snr_bad))
+        criteria = ["dead_or_missing_snr", "snr_outlier"]
+        metrics = ["snr"]
+
+    stats: dict[str, Any] = {
+        "method": method,
+        "metrics": metrics,
+        "flagged_criteria": criteria,
+        "threshold_sigma": threshold_sigma,
+        "median_snr": _round(med_snr),
+        "sigma_snr": _round(sig_snr),
+        "median_off_rms": _round(med_rms, 3),
+        "sigma_off_rms": _round(sig_rms, 3),
+        "median_off_rsd": _round(med_rsd),
+        "sigma_off_rsd": _round(sig_rsd),
         "n_channels": nchan_hint,
-        "note": "per-channel S/N of the first sub-integration (psrstat chan loop)",
+        "n_dead_channels": len(dead),
+        "n_off_rms_outliers": len(rms_bad),
+        "n_snr_outliers": len(snr_bad),
+        "note": "per-channel psrstat chan loop (first sub-integration): "
+                "dead/missing S/N and high-side off:rms outliers",
     }
     return bad, stats
 
 
-def _median(values: list[float]) -> float:
-    s = sorted(values)
-    n = len(s)
-    if n % 2:
-        return s[n // 2]
-    return (s[n // 2 - 1] + s[n // 2]) / 2.0
+async def _scan_subints(ctx: AppContext, path, threshold_sigma: float,
+                        nsub: int) -> dict[str, Any] | None:
+    """Per-subint outlier scan (snr, off:rms) across the full band."""
+    if nsub <= 1:
+        return None
+    binary = _psrchive_tool(ctx, "psrstat")
+    argv = psa.psrstat_subint_rfi_cmd(binary, str(path), nsub)
+    try:
+        run = await ctx.runner.run(argv, timeout_s=300.0)
+    except PsrmcpError:
+        return None
+    if run.exit_code != 0:
+        return None
+    rows = psa.parse_psrstat_subint_rfi(run.stdout_text)
+    if len(rows) < max(nsub // 2, 1):
+        return None  # e.g. runner stub returning channel-shaped output
+
+    snrs: list[float | None] = [None] * nsub
+    off_rms: list[float | None] = [None] * nsub
+    for row in rows:
+        idx = int(row["index"])
+        if 0 <= idx < nsub:
+            snrs[idx] = row.get("snr")
+            off_rms[idx] = row.get("off_rms")
+    med_snr, sig_snr = _robust_stats(snrs)
+    med_rms, sig_rms = _robust_stats(off_rms)
+    dead = [i for i, v in enumerate(snrs) if v is None or v <= 0]
+    valid_rms = len(_finite(off_rms))
+    bad: list[int] = list(dead)
+    criteria: list[str] = ["dead_or_missing_snr"]
+    if valid_rms >= 3:
+        bad += [
+            i for i, v in enumerate(off_rms)
+            if i not in dead and _is_high_outlier(v, med_rms, sig_rms, threshold_sigma)
+        ]
+        criteria.append("off_rms_high_outlier")
+    else:
+        bad += [
+            i for i, v in enumerate(snrs)
+            if i not in dead and _is_outlier(v, med_snr, sig_snr, threshold_sigma)
+        ]
+        criteria.append("snr_outlier")
+    bad = sorted(set(bad))
+    return {
+        "n_subints": nsub,
+        "scanned": len(rows),
+        "bad_subints": bad,
+        "n_bad": len(bad),
+        "threshold_sigma": threshold_sigma,
+        "flagged_criteria": criteria,
+        "median_snr": _round(med_snr),
+        "sigma_snr": _round(sig_snr),
+        "median_off_rms": _round(med_rms, 3),
+        "sigma_off_rms": _round(sig_rms, 3),
+        "note": "per-subint psrstat subint loop across the band; zero-weight "
+                "bad subints with rfi_zap.subints",
+    }
 
 
 async def _scan(ctx: AppContext, inp: RfiScanInput, progress) -> RfiScanResult:  # noqa: ANN001
@@ -126,7 +266,7 @@ async def _scan(ctx: AppContext, inp: RfiScanInput, progress) -> RfiScanResult: 
         raise PsrmcpError(
             ErrorCode.PROCESS_FAILED,
             "the bandpass method has no psrstat bandpass expression in this PSRCHIVE build",
-            hint="use method=psrchive_median (per-channel S/N outlier flagging)",
+            hint="use method=psrchive_median (robust per-channel snr/off:rms flagging)",
         )
 
     vap_binary = _psrchive_tool(ctx, "vap")
@@ -135,9 +275,14 @@ async def _scan(ctx: AppContext, inp: RfiScanInput, progress) -> RfiScanResult: 
     nchan = int(meta.get("nchan") or 0)
     if nchan <= 0:
         raise format_unsupported(f"cannot determine the channel count: {resolved.resolved.name}")
+    nsub = int(meta.get("nsubint") or 0)
 
     progress("measuring", 0.3)
     bad, stats = await _flag_stats(ctx, resolved.resolved, inp.threshold_sigma, nchan)
+    if inp.scan_subints and nsub > 1:
+        sub_stats = await _scan_subints(ctx, resolved.resolved, inp.threshold_sigma, nsub)
+        if sub_stats is not None:
+            stats["subint_scan"] = sub_stats
 
     plot_artifact = None
     warnings: list[WarningInfo] = []
@@ -165,6 +310,17 @@ async def _scan(ctx: AppContext, inp: RfiScanInput, progress) -> RfiScanResult: 
     )
 
 
+async def _count_zapped_profiles(ctx: AppContext, path) -> int:
+    try:
+        binary = _psrchive_tool(ctx, "psrstat")
+        run = await ctx.runner.run(
+            psa.psrstat_cmd(binary, str(path), ["nzap"]), timeout_s=120.0)
+        val = psa.parse_psrstat(run.stdout_text).get("nzap")
+        return int(val) if isinstance(val, (int, float)) else 0
+    except (PsrmcpError, ValueError, TypeError):
+        return 0
+
+
 async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # noqa: ANN001
     started = utcnow()
     t0 = time.monotonic()
@@ -172,33 +328,87 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
     binary = _psrchive_tool(ctx, "paz")
     resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
 
-    if inp.mask.auto is not None:
-        vap_binary = _psrchive_tool(ctx, "vap")
-        vap = await ctx.runner.run(psa.vap_cmd(vap_binary, str(resolved.resolved)), timeout_s=120.0)
-        meta = psa.parse_vap(vap.stdout_text)
-        nchan = int(meta.get("nchan") or 0)
-        bad, _stats = await _flag_stats(ctx, resolved.resolved, inp.mask.auto.threshold_sigma, nchan)
-        channels = bad
-    else:
-        channels = list(inp.mask.channels or [])
-
-    if not channels:
-        raise PsrmcpError(ErrorCode.INVALID_INPUT, "empty mask: no channels to zap")
-
-    nchan_total = 0
-    vap_binary = _psrchive_tool(ctx, "vap")
-    vap = await ctx.runner.run(psa.vap_cmd(vap_binary, str(resolved.resolved)), timeout_s=120.0)
+    vap = await ctx.runner.run(
+        psa.vap_cmd(_psrchive_tool(ctx, "vap"), str(resolved.resolved)), timeout_s=120.0)
     meta = psa.parse_vap(vap.stdout_text)
     nchan_total = int(meta.get("nchan") or 0)
+    nsub_total = int(meta.get("nsubint") or 0)
+
+    warnings: list[WarningInfo] = []
+    channels: list[int] = []
+    algorithm: str | None = None
+    channel_median = False
+    median_window: int | None = None
+    lawn_mow = False
+    snr_cutoff: float | None = None
+    mean_offset = False
+    psrsh_script: str | None = None
+
+    auto = inp.mask.auto
+    if auto is not None:
+        if auto.method == "psrchive_median":
+            bad, _stats = await _flag_stats(ctx, resolved.resolved, auto.threshold_sigma, nchan_total)
+            channels = bad
+            algorithm = "psrchive_median"
+        elif auto.method == "channel_median":
+            channel_median = True
+            median_window = auto.window
+            algorithm = "channel_median"
+        elif auto.method == "lawn_mow":
+            lawn_mow = True
+            algorithm = "lawn_mow"
+        elif auto.method == "snr_cutoff":
+            snr_cutoff = auto.threshold_sigma
+            algorithm = "snr_cutoff"
+        elif auto.method == "mean_offset":
+            mean_offset = True
+            algorithm = "mean_offset"
+        elif auto.method == "tfzap":
+            psrsh_script = "zap tfzap"
+            algorithm = "tfzap"
+        elif auto.method == "spectral_kurtosis":
+            raise env_missing("clfd", "the spectral_kurtosis method depends on clfd, which is not installed")
+        elif auto.method == "bandpass":
+            raise PsrmcpError(
+                ErrorCode.PROCESS_FAILED,
+                "the bandpass method is not available in this PSRCHIVE build",
+                hint="use mask.auto.method=channel_median, tfzap or psrchive_median",
+            )
+    else:
+        channels = list(inp.mask.channels or [])
+        algorithm = "channel_mask"
+
+    has_ops = bool(
+        channels or channel_median or lawn_mow or mean_offset
+        or snr_cutoff is not None or psrsh_script is not None
+        or inp.subints or inp.frequency_ranges_mhz or inp.edge_percent is not None
+        or inp.variable_baseline or inp.negative_dropouts is not None
+    )
+    if not has_ops:
+        raise PsrmcpError(ErrorCode.INVALID_INPUT, "empty mask: no channels or RFI operations to apply")
 
     job_tmp = ctx.ws.new_job_tmp(f"paz_{time.time_ns()}")
-    # paz writes <input name>.paz next to the input file (not the process
+    # paz writes <input name>.<ext> NEXT TO the input file (not the process
     # cwd) — copy the input into the job tmp first
     import shutil
 
     local_src = job_tmp / resolved.resolved.name
     shutil.copy2(resolved.resolved, local_src)
-    argv = psa.paz_cmd(binary, str(local_src), _channels_to_ranges(channels), str(job_tmp))
+    argv = psa.paz_rfi_cmd(
+        binary, str(local_src),
+        channel_mask=_channels_to_ranges(channels),
+        freq_ranges_mhz=[(float(p[0]), float(p[1])) for p in inp.frequency_ranges_mhz],
+        subints=inp.subints,
+        edge_percent=inp.edge_percent,
+        channel_median=channel_median,
+        median_window=median_window,
+        lawn_mow=lawn_mow,
+        snr_cutoff=snr_cutoff,
+        mean_offset=mean_offset,
+        variable_baseline=inp.variable_baseline,
+        negative_dropouts=inp.negative_dropouts,
+        psrsh_script=psrsh_script,
+    )
     progress("zapping", 0.5)
     run = await ctx.runner.run(argv, cwd=job_tmp, timeout_s=1800.0)
     produced = sorted(job_tmp.glob("*.paz")) + sorted(job_tmp.glob("*.ar")) + sorted(job_tmp.glob("*.fits"))
@@ -209,9 +419,36 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
             f"paz failed (exit code {run.exit_code}): {run.stderr_tail(300)}",
             log_artifact_id=log_id,
         )
+
+    n_profiles = 0
+    if channels:
+        n_channels = len(set(channels))
+    else:
+        n_profiles = await _count_zapped_profiles(ctx, produced[0])
+        if nsub_total > 0 and n_profiles and n_profiles % nsub_total == 0:
+            n_channels = n_profiles // nsub_total
+        elif nsub_total == 1:
+            n_channels = n_profiles
+        else:
+            n_channels = 0
+        if n_profiles and n_channels == 0:
+            warnings.append(WarningInfo(
+                code="W_RFI_PROFILES_ZAPPED",
+                message=f"{algorithm} zero-weighted {n_profiles} sub-integration/channel "
+                        f"profiles (not whole channels)",
+                severity="info",
+            ))
+        elif algorithm in ("lawn_mow", "mean_offset") and n_profiles == 0:
+            warnings.append(WarningInfo(
+                code="W_RFI_ALGORITHM",
+                message=f"{algorithm} modifies profile data without setting channel weights; "
+                        f"zapped channel count is 0",
+                severity="info",
+            ))
+
     prov = make_provenance(
         tool="rfi_zap",
-        backend="paz",
+        backend="paz" if psrsh_script is None else "paz+psrsh",
         backend_version=psr_info.version,
         params=inp.model_dump(mode="json"),
         started=started,
@@ -226,11 +463,14 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
         provenance=prov,
         parents=[resolved.artifact_id] if resolved.artifact_id else None,
     )
+    progress("complete", 1.0)
     return RfiZapResult(
         artifact=ref,
-        n_channels_zapped=len(channels),
-        zapped_fraction=len(channels) / nchan_total if nchan_total else 0.0,
-        warnings=[],
+        n_channels_zapped=n_channels,
+        zapped_fraction=n_channels / nchan_total if nchan_total else 0.0,
+        n_profiles_zapped=n_profiles,
+        algorithm=algorithm,
+        warnings=warnings,
     )
 
 

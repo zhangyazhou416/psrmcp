@@ -39,6 +39,7 @@ from ..models.results import (
     SourceInfo,
     TimingInfo,
 )
+from ..paths import ResolvedInput
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
 from .registry import ToolRegistry, ToolSpec
 
@@ -62,7 +63,12 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="archive_merge",
-        description="Merge multiple archives (requires matching source names by default). Long task; supports async and cancellation.",
+        description="Merge multiple archives via psradd (requires matching source names by default). "
+                    "`archives` accepts artifact IDs, relative paths, or glob patterns under the read "
+                    "roots (e.g. \"4532/*.ar\", expanded to sorted files; up to 10000 inputs). By "
+                    "default archives are combined in time; set append_frequency=true (+ "
+                    "const_phase=true) to merge subbands across frequency. Long task; supports "
+                    "async and cancellation.",
         input_model=ArchiveMergeInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_merge,
@@ -221,19 +227,99 @@ async def _convert(ctx: AppContext, inp: ArchiveConvertInput, progress) -> Archi
     return ArchiveConvertResult(artifact=ref, warnings=[])
 
 
+def _is_archive_pattern(ref: str) -> bool:
+    return any(ch in ref for ch in "*?[")
+
+
+def _expand_merge_inputs(ctx: AppContext, refs: list[str], root: str | None) -> list[ResolvedInput]:
+    """Resolve merge inputs; entries containing glob magic are expanded under
+    the configured read roots (never escaping them) and sorted."""
+    roots = [r.expanduser().resolve() for r in ctx.cfg.data.read_roots]
+    if root:
+        roots = [r for r in roots if r.name == root or str(r) == root]
+        if not roots:
+            raise PsrmcpError(ErrorCode.NOT_FOUND, f"specified root not found: {root}")
+    out: list[ResolvedInput] = []
+    seen: set[str] = set()
+    for ref in refs:
+        if not _is_archive_pattern(ref):
+            resolved = ctx.resolver.resolve(ref, root=root, what="archive")
+            key = str(resolved.resolved)
+            if key not in seen:
+                seen.add(key)
+                out.append(resolved)
+            continue
+        if ".." in Path(ref).parts or any(ord(c) < 32 for c in ref):
+            raise PsrmcpError(
+                ErrorCode.PATH_DENIED,
+                f"archive pattern contains '..' or control characters: {ref}",
+            )
+        if Path(ref).is_absolute():
+            raise PsrmcpError(
+                ErrorCode.PATH_DENIED,
+                f"absolute archive patterns are not accepted: {ref}",
+                hint="use a glob pattern relative to a data.read_roots directory",
+            )
+        matches: list[ResolvedInput] = []
+        for base in roots:
+            try:
+                candidates = sorted(base.glob(ref))
+            except (ValueError, OSError):
+                continue
+            for path in candidates:
+                try:
+                    resolved_path = path.resolve()
+                    if not resolved_path.is_relative_to(base) or not resolved_path.is_file():
+                        continue
+                    size = resolved_path.stat().st_size
+                except OSError:
+                    continue
+                key = str(resolved_path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                matches.append(ResolvedInput(
+                    raw=ref, artifact_id=None, resolved=resolved_path,
+                    root=str(base), size_bytes=size,
+                ))
+        if not matches:
+            raise PsrmcpError(
+                ErrorCode.NOT_FOUND,
+                f"archive pattern matched no files: {ref}",
+                hint="check the pattern against data.read_roots; patterns are expanded inside the read roots",
+            )
+        out.extend(matches)
+    if len(out) < 2:
+        raise PsrmcpError(
+            ErrorCode.INVALID_INPUT,
+            "archive_merge needs at least two input archives after pattern expansion",
+        )
+    if len(out) > 10000:
+        raise PsrmcpError(
+            ErrorCode.INVALID_INPUT,
+            f"archive_merge resolved {len(out)} archives (limit 10000)",
+        )
+    return out
+
+
 async def _merge(ctx: AppContext, inp: ArchiveMergeInput, progress) -> ArchiveMergeResult:
     started = utcnow()
     t0 = time.monotonic()
     psr_info = await ctx.backends.require("psrchive")
     binary = _tool(ctx, "psradd")
-    resolved = [ctx.resolver.resolve(a, root=inp.root, what="archive") for a in inp.archives]
+    resolved = _expand_merge_inputs(ctx, inp.archives, inp.root)
+    paths = [str(r.resolved) for r in resolved]
 
     if inp.require_same_source:
-        names = set()
-        for r in resolved:
-            vap = await ctx.runner.run(psa.vap_cmd(_tool(ctx, "vap"), str(r.resolved)), timeout_s=120.0)
-            meta = psa.parse_vap(vap.stdout_text)
-            names.add(str(meta.get("name", "?")))
+        # One vap call per chunk instead of one per archive: 349-file merges
+        # previously paid ~0.04 s of process startup per input.
+        names: set[str] = set()
+        vap_bin = _tool(ctx, "vap")
+        for i in range(0, len(paths), 256):
+            vap = await ctx.runner.run(
+                psa.vap_many_cmd(vap_bin, paths[i:i + 256]), timeout_s=300.0)
+            for row in psa.parse_vap_rows(vap.stdout_text):
+                names.add(str(row.get("name", "?")))
         if len(names) > 1:
             raise PsrmcpError(
                 ErrorCode.SOURCE_MISMATCH,
@@ -244,9 +330,8 @@ async def _merge(ctx: AppContext, inp: ArchiveMergeInput, progress) -> ArchiveMe
     progress("merging", 0.1)
     job_tmp = ctx.ws.new_job_tmp(f"merge_{time.time_ns()}")
     out_path = Path(str(job_tmp / (inp.output_name or "merged")) + ".ar")
-    # In practice psradd only has -o/-O output flags and no weighting flag:
-    # the sum uses psrchive's natural (SNR-derived) weights, and the
-    # time/snr options cannot be mapped — emit a warning
+    # psradd exposes no weighting flag; the sum uses psrchive's natural
+    # (SNR-derived) weights — flag time/snr requests as ineffective.
     warnings = []
     if inp.weighting in ("time", "snr"):
         warnings.append(WarningInfo(
@@ -254,7 +339,10 @@ async def _merge(ctx: AppContext, inp: ArchiveMergeInput, progress) -> ArchiveMe
             message=f"psradd has no weighting flag, weighting={inp.weighting} had no effect; natural (SNR-derived) weights were used",
             severity="warning",
         ))
-    argv = psa.psradd_cmd(binary, [str(r.resolved) for r in resolved], str(out_path))
+    argv = psa.psradd_cmd(
+        binary, paths, str(out_path),
+        append_frequency=inp.append_frequency, const_phase=inp.const_phase,
+    )
     run = await ctx.runner.run(
         argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook()
     )

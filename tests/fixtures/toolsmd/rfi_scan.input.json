@@ -26,6 +26,10 @@
       "maximum": 20,
       "default": 3.0
     },
+    "scan_subints": {
+      "type": "boolean",
+      "default": true
+    },
     "generate_plot": {
       "type": "boolean",
       "default": true

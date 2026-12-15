@@ -184,21 +184,34 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
     elif goal == "rfi_clean":
         ref = ensure_fold()
         add("scan", "rfi_scan", {"archive": ref, **root_kw},
-            "measure per-channel S/N outliers (median/MAD) to locate bad channels")
+            "measure robust per-channel statistics (snr/off:rms/off:rsd via MAD) and "
+            "per-subint outliers (usage of off-pulse RMS catches RFI that S/N alone misses)")
         add("zap", "rfi_zap",
             {"archive": ref, "mask": {"auto": {"method": "psrchive_median", "threshold_sigma": 3.0}},
              **root_kw},
-            "auto-zap the channels flagged by the same per-channel test; "
+            "auto-zap the channels flagged by the same robust per-channel test; "
             "skip this step if the scan flags 0 channels")
         validation.append("scan.suggested_mask.n_channels reported; if it is 0, omit the zap step")
+        validation.append("if scan.statistics.subint_scan.bad_subints is non-empty, rerun "
+                          "rfi_zap with subints=[...] (paz -w) to zero-weight bad integrations")
         validation.append("zap.artifact exists and zap.zapped_fraction is recorded")
         suggestions.append("Threshold guide: conservative 4-5 sigma, default 3, aggressive 2.5")
         suggestions.append("Inspect the rfi_scan mask plot before zapping a large fraction")
+        suggestions.append("Stronger alternatives: rfi_zap mask.auto.method=channel_median "
+                           "(median-smoothed bandpass, -r; optional window), tfzap "
+                           "(time-frequency outlier zapper via psrsh), lawn_mow (phase-bin "
+                           "spike replacement, -L), snr_cutoff (-C), mean_offset (-d)")
+        suggestions.append("Manual extras on rfi_zap: frequency_ranges_mhz (-F), subints (-w), "
+                           "edge_percent (-E), variable_baseline (-b), negative_dropouts (-o)")
+        suggestions.append("Multi-subband data: archive_merge accepts glob patterns in "
+                           "archives (e.g. \"4532/*.ar\", up to 10000 files); merge cleaned "
+                           "subbands with append_frequency=true and const_phase=true; "
+                           "integrate time with archive_transform tscrunch_to=1")
 
     elif goal == "reduce":
         ref = ensure_fold()
         add("scan", "rfi_scan", {"archive": ref, **root_kw},
-            "measure per-channel S/N outliers before cleaning")
+            "measure robust per-channel (snr/off:rms) and per-subint outliers before cleaning")
         add("zap", "rfi_zap",
             {"archive": ref, "mask": {"auto": {"method": "psrchive_median", "threshold_sigma": 3.0}},
              **root_kw},
@@ -429,6 +442,10 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
         sm = (scan.structured_content or {}).get("suggested_mask") or {}
         metrics["rfi_bad_channels"] = sm.get("n_channels")
         metrics["rfi_fraction"] = sm.get("fraction")
+        sstats = (scan.structured_content or {}).get("statistics") or {}
+        subscan = sstats.get("subint_scan") or {}
+        if subscan.get("bad_subints"):
+            metrics["rfi_bad_subints"] = subscan["bad_subints"]
 
     # 4. optional standard-profile comparison (soft)
     if cmp_res is not None:
@@ -545,8 +562,17 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
             issues.append(QualityIssue(
                 severity="warning", code="W_QC_MANY_RFI",
                 message=f"{frac * 100:.0f}% of channels flagged as RFI outliers",
-                suggestion="run rfi_scan/rfi_zap or raise the threshold; check the mask plot",
+                suggestion="run rfi_scan/rfi_zap or raise the threshold; inspect the mask plot; "
+                   "try method=channel_median/tfzap for stronger cleaning",
             ))
+    bad_subints = metrics.get("rfi_bad_subints") or []
+    if bad_subints:
+        issues.append(QualityIssue(
+            severity="warning", code="W_QC_TIME_RFI",
+            message=f"{len(bad_subints)} sub-integration(s) flagged by the per-subint RFI scan",
+            suggestion="zero-weight them with rfi_zap subints=[...] (paz -w), or use "
+                       "rfi_zap mask.auto.method=tfzap for time-frequency outlier clipping",
+        ))
     chi2 = metrics.get("standard_chi2")
     if chi2 is not None and chi2 > 2:
         issues.append(QualityIssue(

@@ -117,7 +117,16 @@ def create_server(cfg: Config):
             "steps with rationale and validation gates) -> workflow_run -> quality_check; "
             "consult pulsar://docs/handbook and pulsar://docs/workflows. For fixed chains "
             "use pipeline_reduce (single observation) or pipeline_timing (multi-archive "
-            "TOAs + timing fit). Use the fewest tool calls that satisfy the request."
+            "TOAs + timing fit). Use the fewest tool calls that satisfy the request.\n\n"
+            "BATCH / MULTI-SUBBAND DATA: use psrmcp tools, not ad-hoc shell/Python scripts, "
+            "when they cover the operation: data_find -> archive_merge (archives accepts "
+            "glob patterns such as \"4532/*.ar\", up to 10000 files; append_frequency=true "
+            "+ const_phase=true for cross-subband merge) -> rfi_scan (robust snr/off:rms "
+            "stats + subint_scan) -> rfi_zap (mask.auto.method=psrchive_median|"
+            "channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset; manual subints/"
+            "frequency_ranges_mhz/edge_percent) -> archive_transform (tscrunch_to=1) -> "
+            "final archive_merge. If custom processing is truly required, state which "
+            "psrmcp capability is missing instead of silently not calling psrmcp."
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,

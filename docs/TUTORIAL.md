@@ -174,8 +174,9 @@ This is the core workflow. Each step below shows what you say → the tool the A
 > First scan for interference, and clean it up if there is any
 
 ```json
-→ rfi_scan  {"archive": "art_..."}                     # per-channel statistics, flags suspicious channels
-→ rfi_zap   {"archive": "art_...", "mask": {"channels": [0, 1, 2]}}
+→ rfi_scan  {"archive": "art_..."}                     # robust snr/off:rms channel stats + subint_scan (bad_subints)
+→ rfi_zap   {"archive": "art_...", "mask": {"channels": [0, 1, 2]}}   # or mask.auto.method=channel_median|tfzap|lawn_mow|...
+              # manual extras: subints / frequency_ranges_mhz / edge_percent
 ```
 
 Don't want to pick channels by hand? Use auto-flagging:

@@ -8,6 +8,7 @@ against recorded output samples.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -28,15 +29,14 @@ VAP_KEYS: list[str] = ["name", "ra", "dec", "dm", "period", "freq", "bw", "nchan
 _PSRCHIVE_NA = {"INVALID", "-"}
 
 
-def parse_vap(text: str) -> dict[str, Any]:
-    """Parse `vap -c <keys> <file>` output: a header row then one data row.
+def parse_vap_rows(text: str) -> list[dict[str, Any]]:
+    """Parse one or more data rows from `vap -c <keys> <file> [<file>...]`.
 
     The installed vap names its leading column "filename" (older versions
-    printed "File"). Missing values print as INVALID. Returns
-    keyword->parsed value with best-effort typing; missing values map to None.
-    """
+    printed "File"); with several input files it prints one row per file.
+    Missing values print as INVALID and map to None."""
     header: str | None = None
-    data: str | None = None
+    rows: list[dict[str, Any]] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -45,24 +45,29 @@ def parse_vap(text: str) -> dict[str, Any]:
         if first in ("file", "filename", "mode") or stripped.lower().startswith("vap"):
             header = stripped
             continue
-        data = stripped  # last data row wins (vap prints one row per file)
-    if data is None:
-        return {}
-    values = data.split()
-    if header is not None:
-        htoks = header.split()
-        if len(htoks) == len(values) and htoks[0].lower() in ("file", "filename"):
-            values = values[1:]
-    fields: dict[str, Any] = {}
-    if len(values) >= len(VAP_KEYS):
-        for key, raw in zip(VAP_KEYS, values):
-            fields[VAP_FIELD.get(key, key)] = _coerce(raw)
-    elif values:
-        # Column count mismatch: keep raw tokens under the keyword names.
-        for key, raw in zip(VAP_KEYS, values):
-            fields[VAP_FIELD.get(key, key)] = raw
-        fields["W_vap_column_mismatch"] = True
-    return fields
+        values = stripped.split()
+        if header is not None:
+            htoks = header.split()
+            if len(htoks) == len(values) and htoks[0].lower() in ("file", "filename"):
+                values = values[1:]
+        fields: dict[str, Any] = {}
+        if len(values) >= len(VAP_KEYS):
+            for key, raw in zip(VAP_KEYS, values):
+                fields[VAP_FIELD.get(key, key)] = _coerce(raw)
+        elif values:
+            # Column count mismatch: keep raw tokens under the keyword names.
+            for key, raw in zip(VAP_KEYS, values):
+                fields[VAP_FIELD.get(key, key)] = raw
+            fields["W_vap_column_mismatch"] = True
+        rows.append(fields)
+    return rows
+
+
+def parse_vap(text: str) -> dict[str, Any]:
+    """Parse `vap` output; the last data row wins for compatibility with the
+    single-file caller (use parse_vap_rows for multi-file output)."""
+    rows = parse_vap_rows(text)
+    return rows[-1] if rows else {}
 
 
 def _coerce(raw: str) -> Any:
@@ -119,6 +124,12 @@ def vap_cmd(binary: str, archive: str, *, extra_keys: list[str] | None = None) -
     return [binary, "-c", ",".join(keys), archive]
 
 
+def vap_many_cmd(binary: str, archives: list[str]) -> list[str]:
+    """`vap -c <keys> file1 file2 ...`: one invocation for many archives
+    (vap prints one row per file), avoiding one subprocess per archive."""
+    return [binary, "-c", ",".join(VAP_KEYS), *archives]
+
+
 def psrstat_cmd(binary: str, archive: str, expressions: list[str]) -> list[str]:
     # No -Q: plain mode prints "key=value" pairs, which parse self-describingly.
     return [binary, "-c", ",".join(expressions), archive]
@@ -144,10 +155,23 @@ def psrconv_cmd(binary: str, source: str, out_ext: str, output_format: str) -> l
     return [binary, "-o", PSRCONV_FORMAT[output_format], "-e", out_ext, source]
 
 
-def psradd_cmd(binary: str, sources: list[str], out_path: str) -> list[str]:
+def psradd_cmd(binary: str, sources: list[str], out_path: str, *,
+               append_frequency: bool = False, const_phase: bool = False,
+               tscrunch: bool = False) -> list[str]:
     # psradd has -o fname (no -N); addition weighting is psrchive's natural
     # (SNR-derived) weighting — there are no weighting flags to pass.
-    return [binary, "-o", out_path, *sources]
+    # -R appends data along frequency (subband combination); -const_phase
+    # leaves amplitudes alone while updating metadata (verified on 2026-10-16:
+    # `psradd -R -const_phase` merges cleaned subbands without phase rotation).
+    args = [binary]
+    if append_frequency:
+        args.append("-R")
+    if const_phase:
+        args.append("-const_phase")
+    if tscrunch:
+        args.append("-T")
+    args += ["-o", out_path, *sources]
+    return args
 
 
 def paz_cmd(binary: str, source: str, channel_mask: str, out_dir: str) -> list[str]:
@@ -156,6 +180,59 @@ def paz_cmd(binary: str, source: str, channel_mask: str, out_dir: str) -> list[s
     # THE INPUT FILE. Callers copy the source into their job tmp dir first
     # and glob *.paz there (out_dir parameter is only the documented intent).
     return [binary, "-z", channel_mask, "-e", "paz", source]
+
+
+def paz_rfi_cmd(
+    binary: str,
+    source: str,
+    *,
+    channel_mask: str = "",
+    freq_ranges_mhz: list[tuple[float, float]] | None = None,
+    subints: list[int] | None = None,
+    edge_percent: float | None = None,
+    channel_median: bool = False,
+    median_window: int | None = None,
+    lawn_mow: bool = False,
+    snr_cutoff: float | None = None,
+    mean_offset: bool = False,
+    variable_baseline: bool = False,
+    negative_dropouts: float | None = None,
+    psrsh_script: str | None = None,
+    out_ext: str = "paz",
+) -> list[str]:
+    """Build a paz command combining manual masks (channels/frequencies/
+    subints/band edges) and PSRCHIVE's automatic RFI algorithms:
+    -r median-smoothed bandpass (-R window), -L lawn mower (replace phase-bin
+    spikes with local median+noise), -C S/N cutoff, -d mean offset rejection,
+    -b variable-baseline removal, -o negative-dropout subints, and -j psrsh
+    preprocessing commands (e.g. "zap tfzap" time-frequency outlier zapping)."""
+    args = [binary]
+    if psrsh_script:
+        args += ["-j", psrsh_script]
+    if channel_mask:
+        args += ["-z", channel_mask]
+    for lo, hi in (freq_ranges_mhz or []):
+        args += ["-F", f"{lo:g} {hi:g}"]
+    if subints:
+        args += ["-w", " ".join(str(int(i)) for i in subints)]
+    if edge_percent is not None:
+        args += ["-E", f"{edge_percent:g}"]
+    if channel_median:
+        args.append("-r")
+    if median_window is not None:
+        args += ["-R", str(int(median_window))]
+    if lawn_mow:
+        args.append("-L")
+    if snr_cutoff is not None:
+        args += ["-C", f"{snr_cutoff:g}"]
+    if mean_offset:
+        args.append("-d")
+    if variable_baseline:
+        args.append("-b")
+    if negative_dropouts is not None:
+        args += ["-o", f"{negative_dropouts:g}"]
+    args += ["-e", out_ext, source]
+    return args
 
 
 def pat_cmd(binary: str, source: str, standard: str, *, algorithm: str = "PGS",
@@ -1031,6 +1108,92 @@ def psrstat_channels_cmd(binary: str, source: str, nchan: int) -> list[str]:
     prints one row per channel of the FIRST sub-integration, e.g.
     `obs.ar chan=7 12.5`; values that cannot be computed print as '-'."""
     return [binary, "-Q", "-l", f"chan=0-{nchan - 1}", "-c", "snr", source]
+
+
+def psrstat_rfi_channels_cmd(binary: str, source: str, nchan: int) -> list[str]:
+    """Per-channel RFI statistics in ONE psrstat invocation (verified on the
+    installed PSRCHIVE build): `snr`, `off:rms` and `off:rsd` all resolve in
+    the chan loop context, unlike `wt` (which prints '-'). Columns are printed
+    in the order requested: `<file> chan=<i> <snr> <off_rms> <off_rsd>`."""
+    return [binary, "-Q", "-l", f"chan=0-{nchan - 1}",
+            "-c", "snr,off:rms,off:rsd", source]
+
+
+def _finite_or_none(raw: str) -> float | None:
+    if raw == "-":
+        return None
+    val = _coerce(raw)
+    if isinstance(val, (int, float)) and math.isfinite(float(val)):
+        return float(val)
+    return None
+
+
+def parse_psrstat_rfi_channels(text: str) -> list[dict[str, Any]]:
+    """Parse `psrstat_rfi_channels_cmd` into [{index, snr, off_rms, off_rsd}]
+    (None for '-'/nan). Tolerates legacy one-column output (snr only)."""
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        toks = stripped.split()
+        if toks and "=" not in toks[0]:
+            toks = toks[1:]  # -Q prefixes every row with the filename
+        chan: int | None = None
+        values: list[float | None] = []
+        for tok in toks:
+            if tok.startswith("chan="):
+                try:
+                    chan = int(tok[5:])
+                except ValueError:
+                    chan = None
+            elif "=" not in tok:
+                values.append(_finite_or_none(tok))
+        if chan is not None and values:
+            rows.append({
+                "index": chan,
+                "snr": values[0] if len(values) > 0 else None,
+                "off_rms": values[1] if len(values) > 1 else None,
+                "off_rsd": values[2] if len(values) > 2 else None,
+            })
+    return rows
+
+
+def psrstat_subint_rfi_cmd(binary: str, source: str, nsub: int, limit: int = 5000) -> list[str]:
+    """Per-sub-integration RFI statistics across the whole band via the
+    subint loop (verified on the installed build): `<file> subint=<i> <snr>
+    <off_rms>` (-Q, comma-separated expressions)."""
+    last = max(min(nsub, limit) - 1, 0)
+    return [binary, "-Q", "-l", f"subint=0-{last}", "-c", "snr,off:rms", source]
+
+
+def parse_psrstat_subint_rfi(text: str) -> list[dict[str, Any]]:
+    """Parse `psrstat_subint_rfi_cmd` into [{index, snr, off_rms}]."""
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        toks = stripped.split()
+        if toks and "=" not in toks[0]:
+            toks = toks[1:]
+        index: int | None = None
+        values: list[float | None] = []
+        for tok in toks:
+            if tok.startswith("subint="):
+                try:
+                    index = int(tok[7:])
+                except ValueError:
+                    index = None
+            elif "=" not in tok:
+                values.append(_finite_or_none(tok))
+        if index is not None and values:
+            rows.append({
+                "index": index,
+                "snr": values[0] if len(values) > 0 else None,
+                "off_rms": values[1] if len(values) > 1 else None,
+            })
+    return rows
 
 
 def parse_psrstat_channels(text: str) -> list[float | None]:

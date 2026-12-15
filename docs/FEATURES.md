@@ -42,7 +42,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 |---|---|
 | `archive_inspect` | header info and dimensions (nbin/nchan/npol/nsubint/frequency band) |
 | `archive_convert` | PSRFITS ↔ PSRARCHIVE ↔ filterbank format conversion |
-| `archive_merge` | merge multiple archives (psradd) |
+| `archive_merge` | merge multiple archives (psradd); accepts glob patterns (up to 10000), `append_frequency` + `const_phase` for phase-preserving subband merging |
 | `archive_transform` ⏱ | scrunch/clean-up: shrink channels/subints/phase bins, sum polarizations, remove baseline, centre (pam); integer factors derived automatically from target counts |
 | `archive_edit` | psredit metadata query/edit (name, DM, frequency, bandwidth, sub-int MJD, etc.); edits are written to a new artifact |
 | `archive_split` ⏱ | psrsplit chunking: group sub-integrations and/or channels per output file; every chunk is a provenance-linked artifact |
@@ -58,8 +58,8 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 
 | Tool | Purpose |
 |---|---|
-| `rfi_scan` | per-channel statistics scan to locate suspicious channels/bands |
-| `rfi_zap` | remove RFI by mask (channels/bands) (paz) |
+| `rfi_scan` | robust per-channel scan (snr/off:rms/off:rsd via psrstat chan loop) plus per-subint outlier scan (`bad_subints`) |
+| `rfi_zap` | RFI cleaning via channels/frequency ranges/subints/band edges and automatic methods (`psrchive_median`, `channel_median`, `tfzap`, `lawn_mow`, `snr_cutoff`, `mean_offset`; paz/psrsh) |
 
 **Profile analysis**
 

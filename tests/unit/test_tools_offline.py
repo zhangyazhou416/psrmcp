@@ -1156,7 +1156,8 @@ async def test_rfi_scan_snr_mad_flagging(ctx, registry, tmp_path, monkeypatch):
     assert body["statistics"]["method"] == "snr_mad"
     assert body["statistics"]["median_snr"] == pytest.approx(10.0)
     argv = [c for c in runner.calls if c[0] == "/fake/psrstat"][0]
-    assert "-l" in argv and "chan=0-63" in argv and "-c" in argv and "snr" in argv
+    assert "-l" in argv and "chan=0-63" in argv and "-c" in argv
+    assert "snr" in argv[argv.index("-c") + 1]
 
     # bandpass method: refused with an explicit hint on this build
     out = await registry.dispatch(
@@ -2528,3 +2529,168 @@ async def test_python_backend_probe_uses_metadata_fast_path(tmp_cfg):
     assert "importlib.metadata" in code and "pint-pulsar" in code
     # a real import remains as the fallback path
     assert "import_module" in code
+
+
+async def test_rfi_scan_robust_off_rms_and_subint_scan(ctx, registry, tmp_path, monkeypatch):
+    """Robust scan: multi-column psrstat channel stats flag high off:rms
+    outliers (not just S/N), and multi-subint archives also report
+    statistics.subint_scan.bad_subints."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    nchan = 64
+    chan_lines = []
+    for ch in range(nchan):
+        snr, rms, rsd = 10.0, 100.0 + (ch % 5), 0.01
+        if ch == 5:
+            rms = 1000.0            # RFI channel: high off-pulse RMS
+        if ch == 6:
+            snr = 0.0               # dead channel
+        if ch == 7:
+            rsd = 1.0               # reported but not zeroed by off:rms rule
+        chan_lines.append(f"obs.ar chan={ch} {snr} {rms} {rsd}")
+    sub_lines = []
+    for i in range(8):
+        snr, rms = 10.0, 100.0 + (i % 3)
+        if i == 3:
+            rms = 500.0             # time RFI outlier subint
+        if i == 4:
+            snr = 0.0
+        sub_lines.append(f"obs.ar subint={i} {snr} {rms}")
+    vap8 = "J0437-4715 12:34 43:56 2.64 5.75e-3 1400.5 256 64 4 1024 8 600 PKS"
+
+    class _RfiRunner(_ScriptedRunner):
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            from psrmcp.execution.runner import CommandRecord, RunResult
+            self.calls.append(list(argv))
+            name = Path(argv[0]).name
+            if name == "psrstat" and "-l" in argv:
+                loop = argv[argv.index("-l") + 1]
+                out = "\n".join(sub_lines if loop.startswith("subint=") else chan_lines) + "\n"
+                exit_code, err = 0, ""
+            else:
+                exit_code, out, err = self.responses.get(name, (0, "", ""))
+            self.history.append(CommandRecord(
+                argv=list(argv), cwd=str(cwd) if cwd else None,
+                exit_code=exit_code, duration_s=0.01, env=dict(env) if env else None))
+            return RunResult(argv=list(argv), exit_code=exit_code, stdout=out.encode(),
+                             stderr=err.encode(), duration_s=0.01, timed_out=False)
+
+    ctx.runner = _RfiRunner({"vap": (0, vap8, "")})
+    out = await registry.dispatch("rfi_scan", {"archive": "obs.ar", "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["suggested_mask"]["channels"] == [5, 6]
+    stats = body["statistics"]
+    assert stats["method"] == "robust_channel_stats"
+    assert stats["n_off_rms_outliers"] == 1 and stats["n_dead_channels"] == 1
+    sub = stats["subint_scan"]
+    assert sub["bad_subints"] == [3, 4]
+    assert "Bad subints: 3,4" in out.content[0].text
+    psrstat_calls = [c for c in ctx.runner.calls if c[0] == "/fake/psrstat"]
+    assert any("chan=0-63" in c for c in psrstat_calls)
+    assert any("subint=0-7" in c for c in psrstat_calls)
+
+
+async def test_rfi_zap_manual_and_auto_algorithm_options(ctx, registry, tmp_path, monkeypatch):
+    """Extended rfi_zap threads manual axes (subints/frequency ranges/edges/
+    baseline/negative dropouts) and automatic PSRCHIVE algorithms into paz."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.rfi._psrchive_tool", lambda c, n: f"/fake/{n}")
+    vap1 = "J0332+5434 12:34 43:56 26.76 7.14e-4 4532 128 64 4 1024 1 3480 PKS"
+
+    def produce(name, cwd):
+        if name == "paz" and cwd:
+            (Path(cwd) / "obs.paz").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({"vap": (0, vap1, ""), "paz": (0, "", "")}, produce=produce)
+    ctx.runner = runner
+    out = await registry.dispatch("rfi_zap", {
+        "archive": "obs.ar", "mask": {"channels": [1, 2]},
+        "subints": [0, 3], "frequency_ranges_mhz": [[1400.0, 1420.0]],
+        "edge_percent": 5.0, "variable_baseline": True, "negative_dropouts": 3.0,
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["n_channels_zapped"] == 2 and body["artifact"]["artifact_id"].startswith("art_")
+    argv = [c for c in runner.calls if c[0] == "/fake/paz"][0]
+    assert argv[argv.index("-z") + 1] == "1-2"
+    assert argv[argv.index("-w") + 1] == "0 3"
+    assert argv[argv.index("-F") + 1] == "1400 1420"
+    assert argv[argv.index("-E") + 1] == "5"
+    assert "-b" in argv and argv[argv.index("-o") + 1] == "3"
+
+    # auto channel_median: median-smoothed bandpass with window, count from nzap
+    def produce2(name, cwd):
+        if name == "paz" and cwd:
+            (Path(cwd) / "obs.paz").write_bytes(b"fake")
+
+    runner2 = _ScriptedRunner(
+        {"vap": (0, vap1, ""), "paz": (0, "", ""),
+         "psrstat": (0, "obs.paz nzap=2\n", "")},
+        produce=produce2)
+    ctx.runner = runner2
+    out = await registry.dispatch("rfi_zap", {
+        "archive": "obs.ar",
+        "mask": {"auto": {"method": "channel_median", "window": 13}},
+    })
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["algorithm"] == "channel_median"
+    assert body["n_channels_zapped"] == 2 and body["n_profiles_zapped"] == 2
+    argv = [c for c in runner2.calls if c[0] == "/fake/paz"][0]
+    assert "-r" in argv and argv[argv.index("-R") + 1] == "13"
+
+    # auto tfzap: psrsh time-frequency zapper through paz -j
+    runner3 = _ScriptedRunner(
+        {"vap": (0, vap1, ""), "paz": (0, "", ""),
+         "psrstat": (0, "obs.paz nzap=4\n", "")},
+        produce=produce2)
+    ctx.runner = runner3
+    out = await registry.dispatch("rfi_zap", {
+        "archive": "obs.ar", "mask": {"auto": {"method": "tfzap"}}})
+    assert out.is_error is False, out.structured_content
+    argv = [c for c in runner3.calls if c[0] == "/fake/paz"][0]
+    assert argv[argv.index("-j") + 1] == "zap tfzap"
+
+
+async def test_archive_merge_globs_and_phase_preserving_flags(ctx, registry, tmp_path, monkeypatch):
+    """archive_merge expands glob patterns under the read root (one entry
+    can match hundreds of files) and passes -R/-const_phase for subband
+    merging; vap source checks are batched into one call."""
+    data = _archive_env(ctx, tmp_path)
+    (data / "sub").mkdir()
+    (data / "sub" / "a.ar").write_bytes(b"a")
+    (data / "sub" / "b.ar").write_bytes(b"b")
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+
+    class _MergeRunner(_ScriptedRunner):
+        async def run(self, argv, *, cwd=None, env=None, timeout_s=None,
+                      cancel=None, stdin_bytes=None):
+            res = await super().run(
+                argv, cwd=cwd, env=env, timeout_s=timeout_s,
+                cancel=cancel, stdin_bytes=stdin_bytes)
+            if Path(argv[0]).name == "psradd" and "-o" in argv:
+                Path(argv[argv.index("-o") + 1]).write_bytes(b"merged")
+            return res
+
+    runner = _MergeRunner({"vap": (0, _VAP_DIMS, ""), "psradd": (0, "", "")})
+    ctx.runner = runner
+    out = await registry.dispatch("archive_merge", {
+        "archives": ["sub/*.ar"], "append_frequency": True,
+        "const_phase": True, "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["n_inputs"] == 2
+    psradd_argv = [c for c in runner.calls if c[-1].endswith(".ar") and "psradd" in c[0]][0]
+    assert "-R" in psradd_argv and "-const_phase" in psradd_argv
+    assert sum(1 for a in psradd_argv if a.endswith("/sub/a.ar") or a.endswith("/sub/b.ar")) == 2
+    # one batched vap call for the source check instead of one per archive
+    batch_calls = [
+        c for c in runner.calls
+        if "vap" in c[0] and str(data / "sub" / "a.ar") in c
+        and str(data / "sub" / "b.ar") in c
+    ]
+    assert len(batch_calls) == 1

@@ -27,7 +27,7 @@ _DOCS: dict[str, str] = {
         "# Single-observation pulsar reduction workflow\n\n"
         "1. `data_find` locates raw data; `archive_inspect` inspects metadata.\n"
         "2. `dedisperse` dedisperses (DM required: from the archive header, an ephemeris, or dm_override).\n"
-        "3. `rfi_scan` assesses bad channels; `rfi_zap` flags them.\n"
+        "3. `rfi_scan` measures robust per-channel (snr/off:rms/off:rsd) and per-subint statistics; `rfi_zap` flags/cleans channels or applies automatic methods (channel_median, tfzap, lawn_mow, snr_cutoff, mean_offset).\n"
         "4. `profile_standardize` produces the standardized profile; `profile_measure` measures S/N and width.\n"
         "5. Reference all products by artifact ID; for long tasks use execution_mode=auto; if a job_id is returned, call job_get with wait_s (e.g. 30) instead of rapid polling.\n\n"
         "Safety constraint: inputs may only be workspace whitelisted paths or artifact IDs; do not pass absolute paths to files outside read_roots."
@@ -47,9 +47,27 @@ _DOCS: dict[str, str] = {
     ),
     "rfi": (
         "# RFI handling guide\n\n"
-        "- `rfi_scan` (method=spectral_kurtosis requires the clfd backend) returns a suggested mask and plot.\n"
-        "- `rfi_zap` accepts explicit channels (e.g. an index list expanded from [0,1,240-255]) or auto.\n"
-        "- zap is an irreversible flag write (produces a .paz); validate on a small range before a full run; the product provenance records the mask."
+        "- `rfi_scan` (default method=psrchive_median) measures per-channel `snr`, `off:rms` and "
+        "`off:rsd` in ONE psrstat chan-loop call and flags dead/missing channels plus robust MAD "
+        "high outliers of `off:rms` (falls back to S/N MAD if off:rms is unavailable). For "
+        "multi-subint archives it also scans per-subint statistics and reports "
+        "`statistics.subint_scan.bad_subints`. `spectral_kurtosis` requires the clfd backend; "
+        "`bandpass` is unsupported in this PSRCHIVE build.\n"
+        "- `rfi_zap` manual masks: explicit `channels` (from suggested_mask.channels), "
+        "`frequency_ranges_mhz` (`paz -F`), `subints` (`paz -w`), `edge_percent` (`paz -E`), "
+        "`variable_baseline` (`-b`), `negative_dropouts` (`-o`).\n"
+        "- `rfi_zap` automatic methods (`mask.auto.method`): `psrchive_median` (same robust "
+        "channel scan), `channel_median` (median-smoothed bandpass `paz -r`, optional `window`, "
+        "`-R`), `tfzap` (PSRCHIVE time-frequency outlier zapper via psrsh `zap tfzap`; zeros "
+        "outlier subint/channel weights), `lawn_mow` (phase-bin spike replacement `paz -L`), "
+        "`snr_cutoff` (`paz -C` with threshold_sigma as cutoff), `mean_offset` (`paz -d`).\n"
+        "- Zapping is a weight write producing a new archive; the input is untouched. Validate "
+        "on a small range before a full run; the product provenance records the exact command.\n"
+        "- Multi-subband workflow: `archive_merge` accepts globs in `archives` (e.g. "
+        "\"4532/*.ar\", up to 10000 files) to merge time/archives per subband; scan/zap with "
+        "the robust methods above; `archive_transform` tscrunch_to=1 integrates time; merge "
+        "subbands with `archive_merge` append_frequency=true + const_phase=true (`psradd -R "
+        "-const_phase`). Use psrmcp tools instead of ad-hoc shell/Python for these steps."
     ),
     "workflows": (
         "# Composing tools with workflow_run\n\n"
@@ -91,6 +109,17 @@ _DOCS: dict[str, str] = {
         "  ]\n"
         "}\n"
         "```\n\n"
+        "## Multi-subband batch reduction (many folded archives per subband)\n"
+        "- Use `data_find` to enumerate subband directories, then per subband "
+        "`archive_merge` with `archives: [\"4532/*.ar\"]` (glob patterns are expanded and sorted; "
+        "up to 10000 files) to combine the time integrations.\n"
+        "- Run `rfi_scan` (robust channel stats + subint_scan) and `rfi_zap` "
+        "(`mask.auto.method=psrchive_median|channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset`; "
+        "`subints`/`frequency_ranges_mhz`/`edge_percent` for manual masks).\n"
+        "- Integrate time with `archive_transform` `tscrunch_to=1` (pam -t), then combine subbands "
+        "with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`).\n"
+        "- Do not replace these steps with ad-hoc shell/Python unless psrmcp lacks a required "
+        "operation; if a gap exists, report it explicitly.\n\n"
         "Tip: inspect a step's structured result names in TOOLS.md to build placeholder paths; "
         "any artifact id is at `<ref>.artifact_id` (e.g. `fold.artifact.artifact_id`, "
         "`smooth.smoothed_archive.artifact_id`, `toa.tim_artifact.artifact_id`).\n\n"
@@ -138,13 +167,27 @@ tempo2 on the same par/tim.
 - Check after fold: dimensions match the request (nchan/nbin/npol), warnings empty.
 
 ## 2. RFI handling
-- `rfi_scan` (default psrchive_median) flags per-channel S/N outliers of the first
-  sub-integration using median/MAD: |snr - median| > threshold * 1.4826 * MAD, plus
-  missing/zero channels. Threshold guide: conservative 4-5, default 3, aggressive 2.5.
-  spectral_kurtosis needs clfd (E_ENV_MISSING if absent); bandpass is unsupported in
-  this PSRCHIVE build.
-- `rfi_zap` accepts explicit channels (from rfi_scan `suggested_mask.channels`) or auto.
-  Zapping is a flag write producing a new `.paz` archive; the input is never modified.
+- `rfi_scan` (default psrchive_median) measures per-channel `snr`, `off:rms` and
+  `off:rsd` in ONE psrstat chan-loop call and flags dead/missing channels plus robust
+  MAD high outliers of `off:rms` (off-pulse RMS catches bandpass/RFI channels that S/N
+  alone misses); if off:rms is unavailable it falls back to two-sided S/N MAD. For
+  nsubint>1 it also scans per-subint statistics and returns
+  `statistics.subint_scan.bad_subints`. Threshold guide: conservative 4-5, default 3,
+  aggressive 2.5. spectral_kurtosis needs clfd (E_ENV_MISSING if absent); bandpass is
+  unsupported in this PSRCHIVE build.
+- `rfi_zap` manual masks: explicit `channels` (from `suggested_mask.channels`),
+  `frequency_ranges_mhz` (-F), `subints` (-w), `edge_percent` (-E), `variable_baseline`
+  (-b), `negative_dropouts` (-o). Automatic methods (`mask.auto.method`):
+  `psrchive_median` (robust channel scan), `channel_median` (median-smoothed bandpass
+  `paz -r`, optional `window`), `tfzap` (time-frequency outlier zapper via psrsh; zeros
+  outlier subint/channel weights — strongest for pulsed/broadband RFI and multi-subint
+  data), `lawn_mow` (phase-bin spike replacement `paz -L`), `snr_cutoff` (`paz -C`),
+  `mean_offset` (`paz -d`). Zapping is a weight write producing a new archive; the
+  input is never modified.
+- Multi-subband/batch: merge archive groups with `archive_merge` using glob patterns in
+  `archives` (e.g. "4532/*.ar", up to 10000 files), clean each subband, integrate time
+  with `archive_transform` (tscrunch_to=1), and merge subbands with
+  `archive_merge` append_frequency=true + const_phase=true (`psradd -R -const_phase`).
 - Sanity gates: flagged fraction > 50% is an error-level problem (band/receiver issue,
   not just RFI); 20-50% warning. Re-scan after zapping and compare S/N.
 
@@ -209,7 +252,8 @@ tempo2 on the same par/tim.
   integrations for timing/weights.
 - DM mismatch between par and header > 1% -> refold at the par DM or edit the header.
 - Signal processing errors: missing standard alignment (0 TOAs), npol<4 for polarization,
-  no CAL info in archive (uncalibrated), psrstat chan loop only resolves `snr`.
+  no CAL info in archive (uncalibrated), psrstat chan loop resolves `snr`, `off:rms`,
+  `off:rsd` but not `wt`.
 - Every response carries a call-flow section (`**调用流程**` / `**Call flow**` in Chinese/English mode),
   a reproduction-commands section (`**复现命令**` / `**Reproduction commands**`) and a processing-flow
   section (`**处理流程**` / `**Processing flow**`); headings/labels follow server.language

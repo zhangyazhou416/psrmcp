@@ -49,7 +49,12 @@
       "enum": [
         "psrchive_median",
         "spectral_kurtosis",
-        "bandpass"
+        "bandpass",
+        "channel_median",
+        "lawn_mow",
+        "snr_cutoff",
+        "mean_offset",
+        "tfzap"
       ],
       "default": "psrchive_median"
     },

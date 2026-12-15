@@ -5,6 +5,7 @@ All models forbid extra properties, mirroring `additionalProperties: false`.
 
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -141,10 +142,22 @@ class ArchiveConvertInput(BaseModel):
 
 class ArchiveMergeInput(BaseModel):
     model_config = FORBID
-    archives: list[str] = Field(min_length=2, max_length=100)
+    archives: list[str] = Field(
+        min_length=1, max_length=10000,
+        description="Archive references: artifact IDs, relative paths, or glob patterns "
+                    "under the read roots (e.g. \"4532/*.ar\"); patterns are expanded to "
+                    "sorted files and the final list must contain at least two archives")
     root: str | None = None
     output_name: str | None = Field(default=None, max_length=128)
     weighting: Literal["none", "time", "snr"] = "none"
+    append_frequency: bool = Field(
+        default=False,
+        description="Append archives in the frequency direction (psradd -R), for merging "
+                    "subbands; by default archives are combined in time")
+    const_phase: bool = Field(
+        default=False,
+        description="Leave amplitudes alone while updating metadata (psradd -const_phase), "
+                    "used with append_frequency to avoid phase rotation across subbands")
     require_same_source: bool = True
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
@@ -452,19 +465,33 @@ class DedisperseInput(BaseModel):
         return self
 
 
+RfiScanMethod = Literal["psrchive_median", "spectral_kurtosis", "bandpass"]
+RfiZapMethod = Literal[
+    "psrchive_median", "spectral_kurtosis", "bandpass",
+    "channel_median", "lawn_mow", "snr_cutoff", "mean_offset", "tfzap",
+]
+
+
 class RfiScanInput(BaseModel):
     model_config = FORBID
     archive: str
     root: str | None = None
-    method: Literal["psrchive_median", "spectral_kurtosis", "bandpass"] = "psrchive_median"
+    method: RfiScanMethod = "psrchive_median"
     threshold_sigma: float = Field(default=3.0, ge=0.5, le=20)
+    scan_subints: bool = Field(
+        default=True,
+        description="For multi-sub-integration archives also scan per-subint statistics "
+                    "and report bad_subints in statistics.subint_scan")
     generate_plot: bool = True
 
 
 class RfiAutoMask(BaseModel):
     model_config = FORBID
-    method: Literal["psrchive_median", "spectral_kurtosis", "bandpass"]
+    method: RfiZapMethod
     threshold_sigma: float = Field(default=3.0, ge=0.5, le=20)
+    window: int | None = Field(
+        default=None, ge=3, le=501,
+        description="Median smoothing window in channels for method=channel_median (paz -R)")
 
 
 class RfiMask(BaseModel):
@@ -485,6 +512,31 @@ class RfiZapInput(BaseModel):
     root: str | None = None
     mask: RfiMask
     output_name: str | None = Field(default=None, max_length=128)
+    subints: list[int] | None = Field(
+        default=None, min_length=1, max_length=10000,
+        description="Zero-weight these sub-integrations (zero-based; paz -w)")
+    frequency_ranges_mhz: list[list[float]] = Field(
+        default_factory=list, max_length=16,
+        description="Zero-weight channels in these [lo, hi] MHz ranges (paz -F); repeated per range")
+    edge_percent: float | None = Field(
+        default=None, ge=0.0, le=50.0,
+        description="Zero-weight this percentage of each band edge (paz -E)")
+    variable_baseline: bool = Field(
+        default=False, description="Remove variable baseline before/with zapping (paz -b)")
+    negative_dropouts: float | None = Field(
+        default=None, gt=0.0,
+        description="Zero-weight sub-integrations with negative dropouts above this cutoff (paz -o)")
+
+    @model_validator(mode="after")
+    def _check_rfi_zap(self) -> "RfiZapInput":
+        for pair in self.frequency_ranges_mhz:
+            if (len(pair) != 2 or not all(math.isfinite(v) for v in pair)
+                    or pair[0] >= pair[1]):
+                raise ValueError(
+                    f"frequency_ranges_mhz entries must be [lo, hi] with lo < hi, got {pair!r}")
+        if self.subints is not None and any(i < 0 for i in self.subints):
+            raise ValueError("subints must be non-negative")
+        return self
 
 
 class ProfileStandardizeInput(BaseModel):
@@ -948,7 +1000,7 @@ class PipelineReduceInput(BaseModel):
     cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$")
     fold: bool = True
     rfi_strategy: Literal["none", "scan", "zap"] = "zap"
-    rfi_method: Literal["psrchive_median", "spectral_kurtosis", "bandpass"] = "psrchive_median"
+    rfi_method: RfiZapMethod = "psrchive_median"
     rfi_threshold_sigma: float = Field(default=3.0, ge=0.5, le=20)
     build_standard: bool = True
     measure: bool = True

@@ -1190,7 +1190,7 @@ MCP `tools/call` 返回：
 
 ### 5.9 `archive_merge`
 
-**用途**：合并多个 archive。默认要求源名一致；不一致时返回 `E_SOURCE_MISMATCH`，除非显式关闭检查。
+**用途**：通过 psradd 合并多个 archive。默认要求源名一致；不一致时返回 `E_SOURCE_MISMATCH`，除非显式关闭检查。`archives` 接受 artifact ID、相对路径或 read_roots 下的 glob 模式（如 `"4532/*.ar"`，展开为排序后的文件列表，最多 10000 个输入；单个模式可匹配多个文件）。默认按时间合并；`append_frequency=true` 传 `psradd -R`，`const_phase=true` 追加 `-const_phase` 用于跨子带保持相位的频率合并。源检查按批调用 `vap`，不再每个 archive 启动一次子进程。
 
 **后端**：psradd  
 **长任务**：是  
@@ -1207,8 +1207,8 @@ MCP `tools/call` 返回：
   "properties": {
     "archives": {
       "type": "array",
-      "minItems": 2,
-      "maxItems": 100,
+      "minItems": 1,
+      "maxItems": 10000,
       "items": {"type": "string"}
     },
     "root": {"type": "string"},
@@ -1218,6 +1218,8 @@ MCP `tools/call` 返回：
       "default": "none"
     },
     "require_same_source": {"type": "boolean", "default": true},
+    "append_frequency": {"type": "boolean", "default": false},
+    "const_phase": {"type": "boolean", "default": false},
     "execution_mode": {
       "enum": ["auto", "sync", "async"],
       "default": "auto"
@@ -2585,7 +2587,7 @@ MCP `tools/call` 返回：
 
 ### 5.15 `rfi_scan`
 
-**用途**：分析 archive 的通道统计，给出建议的坏通道掩膜。只读，不修改数据。`psrchive_median`（默认）通过 psrstat 的 chan 循环（`-Q -l 'chan=0-<n-1>' -c snr`，已在装机栈上验证——chan 上下文只有 `snr` 可解析）测量第一个 sub-int 的逐通道 S/N，用鲁棒 MAD 统计旗标离群通道：|snr - 中位数| > `threshold_sigma` * 1.4826*MAD，外加缺失/零 S/N 通道；零方差频带对任何偏离旗标。`spectral_kurtosis` 依赖 clfd（未安装：`E_ENV_MISSING`）；`bandpass` 在此 PSRCHIVE 构建中没有对应表达式（`E_PROCESS_FAILED` 附提示）。`statistics` 返回方法、频带中位数与推导 sigma。
+**用途**：分析 archive 的逐通道 RFI 统计并给出建议坏通道掩膜。只读，不修改数据。`psrchive_median`（默认）用单次 psrstat chan 循环（`-Q -l 'chan=0-<n-1>' -c snr,off:rms,off:rsd`；装机栈实测 chan 上下文可解析 snr/off:rms/off:rsd，`wt` 输出 '-'）标记：(1) S/N 缺失或 `<=0` 的通道（死通道/不可解析）；(2) `off:rms` 的高侧 MAD 鲁棒离群通道：(off_rms - 中位数) > `threshold_sigma` * 1.4826*MAD。离脉冲 RMS 尖峰能发现仅靠 S/N 看不出的带通/RFI 通道；若 off:rms 不可用（旧输出/短输出）则回退到原先的双侧 S/N MAD 规则。`scan_subints=true`（默认）且 nsubint>1 时还会运行 psrstat 的 subint 循环（`snr,off:rms`），在 `statistics.subint_scan.bad_subints` 报告时间域 RFI 坏 sub-int（同样的死通道/off_rms 高侧判据）；可用 `rfi_zap.subints` 对其置零权重。`statistics` 返回 method、metrics、flagged_criteria、snr/off:rms/off:rsd 的中位数与 sigma 以及各判据计数。`spectral_kurtosis` 依赖 clfd（未安装：`E_ENV_MISSING`）；`bandpass` 在此 PSRCHIVE 构建中没有对应表达式（`E_PROCESS_FAILED` 附提示）。
 
 **后端**：psrchive / clfd  
 **长任务**：否  
@@ -2612,6 +2614,7 @@ MCP `tools/call` 返回：
       "maximum": 20,
       "default": 3.0
     },
+    "scan_subints": {"type": "boolean", "default": true},
     "generate_plot": {"type": "boolean", "default": true}
   },
   "additionalProperties": false
@@ -2644,7 +2647,7 @@ MCP `tools/call` 返回：
     "statistics": {
       "type": "object",
       "additionalProperties": true,
-      "description": "不同 method 返回的统计量不同，至少包含 flagged_count 和 threshold"
+      "description": "随方法而定：method、metrics、flagged_criteria、snr/off:rms/off:rsd 中位数与 sigma、各判据计数；多 sub-int 档案还包含 subint_scan.bad_subints"
     },
     "plot_artifact": {"type": ["string", "null"]},
     "warnings": {
@@ -2662,9 +2665,10 @@ MCP `tools/call` 返回：
 
 ---
 
+
 ### 5.16 `rfi_zap`
 
-**用途**：对 archive 应用通道掩膜，生成新的 archive。支持显式通道列表或自动方法。
+**用途**：对 archive 应用 RFI 清洗并生成新 archive（绝不修改输入）。手动掩膜：显式 `channels`（paz -z）或 `mask.auto.method=psrchive_median`（rfi_scan 的同款鲁棒通道扫描），并可叠加 `frequency_ranges_mhz`（`paz -F`，可重复）、`subints`（`paz -w`）、`edge_percent`（`paz -E`）、`variable_baseline`（`paz -b`）、`negative_dropouts`（`paz -o`）。自动 `mask.auto.method`：`psrchive_median`（鲁棒 snr/off:rms 扫描）、`channel_median`（PSRCHIVE 中值平滑带通 `paz -r`，可选 `window` 映射 `-R`）、`tfzap`（通过 psrsh `zap tfzap` 的时间-频率离群消噪，将离群 subint/通道权重置零）、`lawn_mow`（相位 bin 尖峰替换 `paz -L`）、`snr_cutoff`（`paz -C`，threshold_sigma 即 S/N 截断）、`mean_offset`（`paz -d`）。`spectral_kurtosis` 依赖 clfd；`bandpass` 此构建不支持。精确 paz argv 写入 provenance；`n_profiles_zapped`/`algorithm` 报告非通道权重算法（基于权重的通道计数来自 psrstat 的 nzap 属性）。
 
 **后端**：psrchive / clfd  
 **长任务**：否  
@@ -2708,7 +2712,12 @@ MCP `tools/call` 返回：
                   "enum": [
                     "psrchive_median",
                     "spectral_kurtosis",
-                    "bandpass"
+                    "bandpass",
+                    "channel_median",
+                    "lawn_mow",
+                    "snr_cutoff",
+                    "mean_offset",
+                    "tfzap"
                   ]
                 },
                 "threshold_sigma": {
@@ -2716,6 +2725,11 @@ MCP `tools/call` 返回：
                   "minimum": 0.5,
                   "maximum": 20,
                   "default": 3.0
+                },
+                "window": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "maximum": 501
                 }
               },
               "additionalProperties": false
@@ -2725,6 +2739,25 @@ MCP `tools/call` 返回：
         }
       ]
     },
+    "subints": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {"type": "integer", "minimum": 0}
+    },
+    "frequency_ranges_mhz": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {"type": "number"}
+      }
+    },
+    "edge_percent": {"type": "number", "minimum": 0, "maximum": 50},
+    "variable_baseline": {"type": "boolean", "default": false},
+    "negative_dropouts": {"type": "number", "exclusiveMinimum": 0},
     "output_name": {"type": "string", "maxLength": 128}
   },
   "additionalProperties": false
@@ -2750,6 +2783,8 @@ MCP `tools/call` 返回：
     "artifact": {"$ref": "#/$defs/ArtifactRef"},
     "n_channels_zapped": {"type": "integer", "minimum": 0},
     "zapped_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "n_profiles_zapped": {"type": "integer", "minimum": 0},
+    "algorithm": {"type": ["string", "null"]},
     "warnings": {
       "type": "array",
       "items": {"$ref": "#/$defs/Warning"}
@@ -2764,6 +2799,7 @@ MCP `tools/call` 返回：
 `E_INVALID_INPUT`, `E_NOT_FOUND`, `E_ENV_MISSING`, `E_PROCESS_FAILED`, `E_QUOTA_EXCEEDED`
 
 ---
+
 
 ### 5.17 `profile_standardize`
 
@@ -4483,7 +4519,12 @@ MCP `tools/call` 返回：
       "enum": [
         "psrchive_median",
         "spectral_kurtosis",
-        "bandpass"
+        "bandpass",
+        "channel_median",
+        "lawn_mow",
+        "snr_cutoff",
+        "mean_offset",
+        "tfzap"
       ],
       "default": "psrchive_median"
     },
