@@ -172,9 +172,9 @@ def create_server(cfg: Config):
             "message to the user with the step number/total, what it will do and the expected "
             "output; AFTER each response write one sentence on what was done and what is next. "
             "Never run several state-changing tools in a silent batch. psrmcp automatically "
-            "maintains a human-readable process directory (default processed/ next to the "
-            "processed input data, configurable via [server] process_dir; absolute path "
-            "overrides, empty disables): summary.md (structure, per-step "
+            "maintains a human-readable process directory (default processed/ in the "
+            "directory where Claude/the server was launched, configurable via [server] "
+            "process_dir; absolute path overrides, empty disables): summary.md (structure, per-step "
             "explanations, final summary, reproduction commands), structure.md, process.jsonl, "
             "steps/NN_<tool>.md, scripts/NN_<tool>.py + scripts/run_flow.py (key processing "
             "scripts merged by tool), artifacts/ symlinks and reproduction.sh, updated "
@@ -245,7 +245,7 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        process_dir = "processed"   # processed/ under the processed data directory (or absolute); "" disables
+        process_dir = "processed"   # processed/ in the server/client launch directory (or absolute); "" disables
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2

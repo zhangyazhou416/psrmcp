@@ -37,9 +37,8 @@ def build_context(cfg: Config) -> AppContext:
     if raw_process_dir and str(raw_process_dir).strip():
         pdir = Path(str(raw_process_dir)).expanduser()
         if not pdir.is_absolute():
-            # relative: resolved by ProcessJournal under the processed data
-            # directory (input files/globs), falling back to lazy resolution
-            pdir = Path(str(raw_process_dir))
+            # relative to the server/client launch directory (Claude cwd)
+            pdir = (Path.cwd() / pdir).resolve()
         process_log = ProcessJournal(
             str(pdir),
             workspace_root=ws.root,

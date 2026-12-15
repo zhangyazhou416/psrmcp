@@ -2982,10 +2982,9 @@ async def test_workflow_foreach_substeps_parallel(ctx, registry, tmp_path, monke
     assert all("server" in r and "backends" in r for r in grp["result"])
 
 
-async def test_process_journal_relative_dir_is_created_under_input_data_dir(ctx, tmp_path, monkeypatch):
-    """Default process_dir='processed' (relative) is created under the directory
-    containing the processed input data, not the server/project cwd. Nested
-    workflow_run step arguments are also inspected to find the data directory."""
+async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_path, monkeypatch):
+    """Default process_dir='processed' (relative) is created in the directory
+    where the server/Claude was launched (server cwd)."""
     from psrmcp._context import build_context
     from psrmcp.config import load_config
     from psrmcp.server import build_registry
@@ -2993,17 +2992,15 @@ async def test_process_journal_relative_dir_is_created_under_input_data_dir(ctx,
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
     (data / "obs.ar").write_bytes(b"fake")
-    sub = data / "sub"
-    sub.mkdir()
-    (sub / "a.ar").write_bytes(b"a")
-    (sub / "b.ar").write_bytes(b"b")
     toml = tmp_path / "rel.toml"
     toml.write_text(
         f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
         f'job_timeout_s = 60\n[data]\nread_roots = ["{data}"]\nallow_absolute_paths = false\n',
         encoding="utf-8",
     )
-    monkeypatch.chdir(tmp_path)
+    launch_dir = tmp_path / "launch_here"
+    launch_dir.mkdir()
+    monkeypatch.chdir(launch_dir)
     c = build_context(load_config(toml))
     reg = build_registry(c)
     _fake_backends(c)
@@ -3013,19 +3010,10 @@ async def test_process_journal_relative_dir_is_created_under_input_data_dir(ctx,
     out = await reg.dispatch("profile_measure", {
         "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
-    root = data / "processed"
+    root = launch_dir / "processed"
     assert (root / "summary.md").is_file()
     assert str(root / "summary.md") in out.content[0].text
-    assert not (tmp_path / "processed").exists()
-
-    # nested workflow_run args: globs resolve to the containing data directory
-    nested = {"steps": [{"tool": "archive_merge",
-                          "args": {"archives": ["sub/*.ar"]}}]}
-    assert c.process_log.infer_data_dir(nested) == sub.resolve()
-    nested2 = {"steps": [{"tool": "archive_merge",
-                           "args": {"archives": ["sub/*.ar", "obs.ar"]}}]}
-    assert c.process_log.infer_data_dir(nested2) == data.resolve()
-
+    assert not (data / "processed").exists()
 
 async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, registry, tmp_path, monkeypatch):
     """scripts/ contains only key processing steps, merged by consecutive tool

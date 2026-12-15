@@ -1,8 +1,8 @@
-"""Human-readable process directory journal (default <data_dir>/processed/).
+"""Human-readable process directory journal (default ./processed/ in server cwd).
 
-Every top-level tool call is recorded and mirrored to a process directory under
-the directory of the processed input data/globs (configurable via [server]
-process_dir: a relative path is resolved there, an absolute path is used as-is,
+Every top-level tool call is recorded and mirrored to a process directory in
+the directory where the server/client was launched (server cwd; configurable
+via [server] process_dir: relative resolves against cwd, absolute is used as-is,
 empty disables it). Layout:
 
     processed/
