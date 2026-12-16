@@ -85,6 +85,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "files_list": "文件索引",
         "summary_hint": "详细步骤见 `steps/`，关键步骤合并后的 Python 脚本见 `scripts/`（按工具合并，`run_flow.py` 可顺序运行），产物软链接见 `artifacts/`，全部命令见 `reproduction.sh`。",
         "scripts": "Python 脚本",
+        "verify_note": "> `verify` 阶段为元数据校验（可选）：`run_flow.py --skip-verify` 可跳过。",
         "size_note": "大小",
         "status_table": "已完成 {ok}，失败 {failed}，执行中 {running}，共 {n} 步",
         "current": "当前活动",
@@ -139,6 +140,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "files_list": "File index",
         "summary_hint": "Detailed steps are in `steps/`, key-step Python scripts grouped by tool in `scripts/` (run with `run_flow.py`), artifact symlinks in `artifacts/`, all commands in `reproduction.sh`.",
         "scripts": "Python scripts",
+        "verify_note": "> `verify` stages are optional metadata checks: skip them with `run_flow.py --skip-verify`.",
         "size_note": "size",
         "status_table": "{ok} done, {failed} failed, {running} running, {n} steps total",
         "current": "Current activity",
@@ -746,11 +748,69 @@ class ProcessJournal:
         out.append(str(start) if start == prev else f"{start}-{prev}")
         return ",".join(out)
 
-    def _render_group_script(self, group: dict[str, Any], index: int) -> str:
-        tool = group["tool"]
-        steps = group["steps"]
+    def _command_label(self, cmd: dict[str, Any]) -> str:
+        """Stage label for one recorded command: the binary basename, or the
+        worker module tail for `python -m <module>` invocations."""
+        argv = cmd.get("argv") or []
+        if not argv:
+            return "other"
+        base = os.path.basename(str(argv[0]))
+        if base.startswith("python") and "-m" in [str(a) for a in argv]:
+            try:
+                mod = str(argv[[str(a) for a in argv].index("-m") + 1])
+                return mod.rsplit(".", 1)[-1]
+            except (IndexError, ValueError):
+                return base
+        return base
+
+    def _stage_sections(self, commands: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]], bool]]:
+        """Group recorded commands into pipeline stages: (label, cmds, optional).
+
+        Order follows first appearance in the flow; commands inside a stage are
+        sorted by argv so repeated runs are deterministic (parallel completion
+        order would otherwise shuffle them). Bulk metadata verification (vap)
+        is split into an optional trailing stage when it dominates the flow."""
+        sections: dict[str, list[dict[str, Any]]] = {}
+        order: list[str] = []
+        verify: list[dict[str, Any]] = []
+        total = 0
+        for c in commands:
+            if not (c.get("argv") or []):
+                continue
+            total += 1
+            label = self._command_label(c)
+            if label == "vap":
+                verify.append(c)
+                continue
+            if label not in sections:
+                sections[label] = []
+                order.append(label)
+            sections[label].append(c)
+        nflow = total - len(verify)
+        bulk_verify = len(verify) > 10 and (total == 0 or len(verify) / max(total, 1) > 0.4)
+        if not bulk_verify and verify:
+            sections_vap = sections.get("vap")
+            if sections_vap is not None:
+                sections_vap.extend(verify)
+                verify = []
+        out: list[tuple[str, list[dict[str, Any]], bool]] = []
+        for label in order:
+            if not sections[label]:
+                continue
+            sections[label].sort(key=lambda c: shlex.join([str(a) for a in c.get("argv") or []]))
+            out.append((label, sections[label], False))
+        if verify:
+            verify.sort(key=lambda c: shlex.join([str(a) for a in c.get("argv") or []]))
+            out.append(("verify", verify, True))
+        return out
+
+    def _render_stage_script(self, tool: str, steps: list[int], label: str,
+                             optional: bool, commands: list[dict[str, Any]],
+                             index: int) -> str:
+        """One runnable script per pipeline stage: STAGES is embedded as
+        pretty-printed JSON so users can read and edit the command list."""
         cmds: list[dict[str, Any]] = []
-        for c in group["commands"]:
+        for c in commands:
             item = {
                 "argv": list(c.get("argv") or []),
                 "cwd": c.get("cwd"),
@@ -760,47 +820,55 @@ class ProcessJournal:
             }
             if item["argv"]:
                 cmds.append(item)
-        lines = [
+        stage_title = f"{tool}/{label}" if tool else label
+        stages_json = json.dumps([(stage_title, cmds)], ensure_ascii=False, indent=2)
+        q3 = chr(34) * 3
+        if q3 not in stages_json:
+            # embed the JSON verbatim inside a triple-quoted literal; the JSON's
+            # own newlines stay inside the literal, so this stays valid Python
+            stages_block = "STAGES = json.loads(" + q3 + stages_json + q3 + ")"
+        else:  # fall back to a plain literal when commands contain triple quotes
+            stages_block = "STAGES = " + repr([(stage_title, cmds)])
+        head = [
             "#!/usr/bin/env python3",
-            f'"""Key processing script {index}: {tool}',
+            '"""' + f"Stage script {index}: {stage_title}",
             "",
             f"Recorded steps: {self._compact_steps(steps)}",
             f"Commands: {len(cmds)}",
-            '"""',
-            "",
-            "from __future__ import annotations",
-            "",
-            "import os",
-            "import subprocess",
-            "import sys",
-            "",
-            f"COMMANDS = {cmds!r}",
-            "",
+        ]
+        if optional:
+            head.append("Optional verification stage (skip with run_flow.py --skip-verify)")
+        head += [q3, "", "from __future__ import annotations", "",
+                 "import json", "import os", "import subprocess", "import sys", "",
+                 stages_block, ""]
+        body = [
             "def main() -> int:",
-            "    for i, c in enumerate(COMMANDS, 1):",
-            "        argv = c['argv']",
-            "        if not argv:",
-            "            continue",
-            "        env = os.environ.copy()",
-            "        env.update(c.get('env') or {})",
-            "        stdin = c.get('stdin')",
-            "        print(f'[{i}/{len(COMMANDS)}] {argv}', flush=True)",
-            "        proc = subprocess.run(",
-            "            argv, cwd=c.get('cwd'), env=env,",
-            "            input=stdin.encode('utf-8') if stdin is not None else None,",
-            "        )",
-            "        expected = c.get('exit_code')",
-            "        if expected is not None and proc.returncode != expected:",
-            "            print(f'command failed: exit {proc.returncode} (recorded exit {expected})',",
-            "                  file=sys.stderr)",
-            "            return proc.returncode or 1",
+            "    for stage_title, commands in STAGES:",
+            "        print(f'=== {stage_title} ({len(commands)} commands) ===', flush=True)",
+            "        for i, c in enumerate(commands, 1):",
+            "            argv = c['argv']",
+            "            if not argv:",
+            "                continue",
+            "            env = os.environ.copy()",
+            "            env.update(c.get('env') or {})",
+            "            stdin = c.get('stdin')",
+            "            print(f'[{i}/{len(commands)}] {argv}', flush=True)",
+            "            proc = subprocess.run(",
+            "                argv, cwd=c.get('cwd'), env=env,",
+            "                input=stdin.encode('utf-8') if stdin is not None else None,",
+            "            )",
+            "            expected = c.get('exit_code')",
+            "            if expected is not None and proc.returncode != expected:",
+            "                print(f'command failed: exit {proc.returncode} (recorded exit {expected})',",
+            "                      file=sys.stderr)",
+            "                return proc.returncode or 1",
             "    return 0",
             "",
             'if __name__ == "__main__":',
             "    raise SystemExit(main())",
             "",
         ]
-        return "\n".join(lines)
+        return "\n".join(head + body)
 
     def _render_step_script(self, rec: dict[str, Any]) -> str:
         tool = rec.get("tool")
@@ -869,12 +937,14 @@ class ProcessJournal:
         scripts_dir = self.root / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
         # remove stale generated scripts (previous session/older format)
-        for old in scripts_dir.glob("[0-9][0-9]_*.py"):
-            try:
-                old.unlink()
-            except OSError:
-                pass
-        groups: list[dict[str, Any]] = []
+        for pattern in ("[0-9][0-9][0-9]_*.py", "[0-9][0-9]_*.py"):
+            for old in scripts_dir.glob(pattern):
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        # build pipeline stages from key records, in flow order
+        stages: list[dict[str, Any]] = []
         for rec in self.records:
             tool = rec.get("tool")
             if tool not in _KEY_TOOLS:
@@ -882,48 +952,75 @@ class ProcessJournal:
             cmds = [c for c in (rec.get("commands") or []) if c.get("argv")]
             if not cmds:
                 continue
-            if groups and groups[-1]["tool"] == tool:
-                groups[-1]["steps"].append(int(rec["step"]))
-                groups[-1]["commands"].extend(cmds)
-            else:
-                groups.append({
+            for label, section_cmds, optional in self._stage_sections(cmds):
+                stages.append({
                     "tool": tool,
+                    "label": label,
+                    "optional": optional,
                     "steps": [int(rec["step"])],
-                    "commands": list(cmds),
+                    "commands": list(section_cmds),
                 })
         names: list[str] = []
+        verify_names: list[str] = []
         index_lines = [f"# {self._t('scripts')}", "",
-                       "| Script | Tool | Recorded steps | Commands |",
+                       "| Script | Stage | Recorded steps | Commands |",
                        "|---|---|---|---|"]
-        for i, group in enumerate(groups, 1):
-            name = f"{i:02d}_{group['tool']}.py"
+        for i, stage in enumerate(stages, 1):
+            label = stage["label"]
+            suffix = f"_{label}" if label != stage["tool"] else ""
+            name = f"{i:03d}_{stage['tool']}{suffix}.py"
             names.append(name)
+            if stage["optional"]:
+                verify_names.append(name)
             path = scripts_dir / name
             tmp = path.with_suffix(".py.tmp")
-            tmp.write_text(self._render_group_script(group, i), encoding="utf-8")
+            tmp.write_text(self._render_stage_script(
+                stage["tool"], stage["steps"], label,
+                stage["optional"], stage["commands"], i), encoding="utf-8")
             try:
                 os.chmod(tmp, 0o755)
             except OSError:
                 pass
             os.replace(tmp, path)
+            stage_title = f"{stage['tool']}/{label}"
             index_lines.append(
-                f"| `{name}` | {group['tool']} | "
-                f"{self._compact_steps(group['steps'])} | {len(group['commands'])} |")
+                f"| `{name}` | {stage_title} | "
+                f"{self._compact_steps(stage['steps'])} | {len(stage['commands'])} |")
+        if not stages:
+            index_lines.append("| — | — | — | — |")
+            index_lines.append("")
+            index_lines.append("(No key processing commands recorded yet.)")
+        elif verify_names:
+            index_lines.append("")
+            index_lines.append(self._t("verify_note"))
+        readme = scripts_dir / "README.md"
+        readme.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+
         runner = [
             "#!/usr/bin/env python3",
-            '"""Run the key processing scripts in order (generated by psrmcp)."""',
+            '"""' + "Run the key processing stage scripts in order (generated by psrmcp)." + '"""',
             "",
             "from __future__ import annotations",
+            "import argparse",
             "import subprocess",
             "import sys",
             "from pathlib import Path",
             "",
             f"SCRIPTS = {names!r}",
+            f"VERIFY = {verify_names!r}",
             "HERE = Path(__file__).resolve().parent",
             "",
             "def main() -> int:",
+            "    parser = argparse.ArgumentParser(description=__doc__)",
+            "    parser.add_argument('--skip-verify', action='store_true',",
+            "                        help='skip optional metadata-verification stages')",
+            "    args = parser.parse_args()",
+            "    skip = set(VERIFY) if args.skip_verify else set()",
             "    failed: list[tuple[str, int]] = []",
             "    for name in SCRIPTS:",
+            "        if name in skip:",
+            "            print(f'=== {name} (skipped by --skip-verify) ===', flush=True)",
+            "            continue",
             "        print(f'=== {name} ===', flush=True)",
             "        rc = subprocess.run([sys.executable, str(HERE / name)]).returncode",
             "        if rc != 0:",
@@ -948,12 +1045,6 @@ class ProcessJournal:
         except OSError:
             pass
         os.replace(tmp, rpath)
-        if not groups:
-            index_lines.append("| — | — | — | — |")
-            index_lines.append("")
-            index_lines.append("(No key processing commands recorded yet.)")
-        readme = scripts_dir / "README.md"
-        readme.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
 
     def _write_structure(self, tree: list[str]) -> None:
         lines = [f"# {self._t('structure')}", ""]
@@ -963,7 +1054,7 @@ class ProcessJournal:
             "├── structure.md        # 本文件：数据结构与产物树 / this structure",
             "├── process.jsonl       # 每步机器可读记录 / machine-readable steps",
             "├── reproduction.sh     # 可执行复现脚本 / executable reproduction script",
-            "├── scripts/            # 关键步骤合并后的 Python 脚本 + run_flow.py / merged key-step scripts",
+            "├── scripts/            # 按流水线阶段拆分的可复现脚本 + run_flow.py / per-stage reproducible scripts",
             "├── steps/              # 每步说明 markdown / per-step markdown",
             "│   └── NN_<tool>.md",
             "└── artifacts/          # 产物软链接 + index.md / artifact symlinks + index",

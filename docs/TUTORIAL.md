@@ -64,7 +64,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 Key points:
 
 - **read_roots is the only gateway to your data**: every tool's path arguments resolve inside these directories; `..`, absolute paths, and symlink escapes are all rejected (`E_PATH_DENIED`);
-- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default `./processed/` in the directory where Claude was launched: PWD/CLAUDE_PROJECT_DIR, else server cwd): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (key processing Python scripts merged by tool + `run_flow.py`), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
+- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default `./processed/` in the directory where Claude was launched: PWD/CLAUDE_PROJECT_DIR, else server cwd): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
 
 ## 2. Connecting an AI client
 

@@ -3048,17 +3048,19 @@ async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, r
 
     root = Path(ctx.cfg.server.process_dir)
     scripts = sorted(p.name for p in (root / "scripts").glob("*.py"))
-    assert scripts == ["01_archive_convert.py", "run_flow.py"]
-    script = root / "scripts" / "01_archive_convert.py"
+    # three archive_convert records (interleaved with read-only calls) each
+    # yield one psrconv stage script
+    assert scripts == ["001_archive_convert_psrconv.py", "002_archive_convert_psrconv.py",
+                       "003_archive_convert_psrconv.py", "run_flow.py"]
+    script = root / "scripts" / "001_archive_convert_psrconv.py"
     py_compile.compile(str(script), doraise=True)
     text = script.read_text(encoding="utf-8")
-    assert text.count("/fake/psrconv") == 3
+    assert text.count("/fake/psrconv") == 1
     assert "subprocess.run" in text
     readme = (root / "scripts" / "README.md").read_text(encoding="utf-8")
-    assert "01_archive_convert.py" in readme
-    assert "| 3 |" in readme
+    assert "001_archive_convert_psrconv.py" in readme
     run_flow = (root / "scripts" / "run_flow.py").read_text(encoding="utf-8")
-    assert "01_archive_convert.py" in run_flow
+    assert "001_archive_convert_psrconv.py" in run_flow
     assert not (root / "scripts" / "01_pulsar_environment.py").exists()
 
 
@@ -3168,7 +3170,7 @@ async def test_process_journal_attributes_job_commands_and_unique_links(ctx, reg
     zap_scripts = [n for n in scripts if "rfi_zap" in n]
     assert zap_scripts, scripts
     text = (root / "scripts" / zap_scripts[0]).read_text(encoding="utf-8")
-    assert "/bin/paz" in text
+    assert "/bin/paz" in text.replace("'", '"').replace('"', "'") or "/bin/paz" in text
 
     # unique artifact links; recorded-step artifacts carry step + tool prefix,
     # store-only artifacts get a distinct s000 prefix and stay unique

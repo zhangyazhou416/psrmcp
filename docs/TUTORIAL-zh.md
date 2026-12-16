@@ -64,7 +64,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 要点:
 
 - **read_roots 是唯一的数据库入口**,所有工具的路径参数都解析到这些目录之内,`..`、绝对路径、symlink 逃逸一律被拒(`E_PATH_DENIED`);
-- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认 Claude 启动目录下的 `./processed/`(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd)):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(关键步骤按工具合并的 Python 脚本 + `run_flow.py`)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
+- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认 Claude 启动目录下的 `./processed/`(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd)):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
 
 ## 2. 接入 AI 客户端
 
