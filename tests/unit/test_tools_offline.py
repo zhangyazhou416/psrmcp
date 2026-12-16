@@ -1068,7 +1068,8 @@ async def test_pipeline_reduce_full_chain(ctx, registry, tmp_path, monkeypatch):
     refs = _install_fake_steps(monkeypatch, ctx)
 
     out = await registry.dispatch("pipeline_reduce", {
-        "archive": "obs.ar", "pulsar_name": "J0332+5454", "execution_mode": "sync"})
+        "archive": "obs.ar", "pulsar_name": "J0332+5454",
+        "rfi_strategy": "clean", "execution_mode": "sync"})
     assert out.is_error is False, out.structured_content
     body = out.structured_content
     assert body["succeeded"] is True
@@ -1084,6 +1085,16 @@ async def test_pipeline_reduce_full_chain(ctx, registry, tmp_path, monkeypatch):
     ]
     assert body["warnings"] == []
 
+    # default rfi_strategy='scan' reports WITHOUT cleaning: RFI cleaning must
+    # not run unless requested
+    out = await registry.dispatch("pipeline_reduce", {
+        "archive": "obs.ar", "pulsar_name": "J0332+5454", "execution_mode": "sync"})
+    body = out.structured_content
+    assert body["succeeded"] is True
+    statuses = {s["step"]: s["status"] for s in body["steps"]}
+    assert statuses["rfi_clean"] == "skipped"
+    assert body["final_archive"]["artifact_id"] == refs["folded"].artifact_id
+
 
 async def test_pipeline_reduce_mid_chain_failure_keeps_steps(ctx, registry, tmp_path, monkeypatch):
     """A failed step stops the chain but keeps completed artifacts; the
@@ -1092,7 +1103,8 @@ async def test_pipeline_reduce_mid_chain_failure_keeps_steps(ctx, registry, tmp_
     _install_fake_steps(monkeypatch, ctx, clean_fails=True)
 
     out = await registry.dispatch("pipeline_reduce", {
-        "archive": "obs.ar", "pulsar_name": "J0332+5454", "execution_mode": "sync"})
+        "archive": "obs.ar", "pulsar_name": "J0332+5454",
+        "rfi_strategy": "clean", "execution_mode": "sync"})
     assert out.is_error is False, out.structured_content
     body = out.structured_content
     assert body["succeeded"] is False
@@ -2810,6 +2822,19 @@ async def test_plan_processing_auto_request_vague_rfi(ctx, registry, tmp_path):
     assert body["intent"]["ambiguous"] is True
     assert any(w["code"] == "W_PLAN_AMBIGUOUS" for w in body["warnings"])
 
+    # vague processing wording WITHOUT RFI intent: no cleaning steps planned
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0437-4715.dada", "request": "处理一下数据"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "reduce"
+    assert body["intent"]["workflow"] == "reduce_flow"
+    assert body["intent"]["features"]["rfi_clean"] is False
+    ids = [s["id"] for s in body["steps"]]
+    assert ids == ["fold", "standard", "measure"]
+    assert "rfi_clean" not in ids and "scan" not in ids
+    assert any("not requested" in s for s in body["suggestions"])
+
     # auto without request warns and explains
     out = await registry.dispatch("plan_processing", {
         "goal": "auto", "input": "J0437-4715.dada"})
@@ -2879,6 +2904,51 @@ async def test_plan_processing_auto_multi_subband_directory(ctx, registry, tmp_p
     body = out.structured_content
     assert body["goal"] == "rfi_clean"
     assert "channels" not in [s["id"] for s in body["steps"]]
+
+
+async def test_plan_processing_auto_multi_subband_no_rfi(ctx, registry, tmp_path):
+    """Merge/time-accumulate wording WITHOUT RFI intent must NOT plan any
+    rfi_scan/rfi_clean steps: per-subband merge + tscrunch + frequency merge."""
+    data = _archive_env(ctx, tmp_path)
+    for sub in ("4532", "4660"):
+        d = data / "J0332+5434" / sub
+        d.mkdir(parents=True)
+        for name in ("a.ar", "b.ar"):
+            (d / name).write_bytes(b"fake")
+
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0332+5434",
+        "request": "合并所有子带和时间，时间累加生成多通道成品"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "reduce"
+    assert body["intent"]["workflow"] == "multi_subband_merge"
+    assert body["intent"]["features"]["rfi_clean"] is False
+    ids = [s["id"] for s in body["steps"]]
+    assert ids == ["merges", "final", "quality"]
+    merges = body["steps"][0]
+    tools = [sub["tool"] for sub in merges["steps"]]
+    assert tools == ["archive_merge", "archive_transform"]
+    assert merges["steps"][1]["args"]["tscrunch_to"] == 1
+    final = body["steps"][1]
+    assert final["args"]["archives"] == "${merges[*].artifact.artifact_id}"
+    assert final["args"]["append_frequency"] is True and final["args"]["const_phase"] is True
+    assert body["steps"][2]["tool"] == "quality_check"
+    assert not any(w["code"] == "W_PLAN_PER_CHANNEL_SPLIT" for w in body["warnings"])
+    assert any("No RFI cleaning was requested" in s for s in body["suggestions"])
+    from psrmcp.models.inputs import WorkflowStepInput
+    for step in body["steps"]:
+        WorkflowStepInput.model_validate(step)
+
+    # per-channel wording adds only the split step, still no RFI steps
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0332+5434",
+        "request": "合并所有子带和时间，时间累加生成多通道成品，还要每个通道的数据"})
+    body = out.structured_content
+    ids = [s["id"] for s in body["steps"]]
+    assert ids == ["merges", "final", "quality", "channels"]
+    assert "cleaned" not in ids and "scan" not in ids
+    assert any(w["code"] == "W_PLAN_PER_CHANNEL_SPLIT" for w in body["warnings"])
 
 
 async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, tmp_path):

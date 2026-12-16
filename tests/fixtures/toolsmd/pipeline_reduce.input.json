@@ -43,8 +43,8 @@
         "clean",
         "zap"
       ],
-      "default": "clean",
-      "description": "Recommended default 'clean': rfi_scan then rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights); 'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
+      "default": "scan",
+      "description": "Default 'scan': rfi_scan measures and reports only, no cleaning (use when RFI removal was not requested). Pass 'clean' when the user asked for RFI removal: quality-first rfi_scan -> rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights, never tscrunch before cleaning); 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
     },
     "rfi_method": {
       "enum": [

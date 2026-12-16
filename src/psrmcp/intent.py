@@ -204,47 +204,71 @@ def _workflow(goal: str, features: dict[str, bool]) -> dict[str, Any]:
     ]
 
     if goal in ("rfi_clean", "reduce") and multi:
+        # RFI stages ONLY when the request actually asks for RFI removal
+        # (or the goal is explicitly rfi_clean) — never for plain
+        # merge/time-accumulate requests.
+        wants_rfi = bool(features.get("rfi_clean") or features.get("rfi_scan")) \
+            or goal == "rfi_clean"
         sequence = [
             "data_find/archive_inspect: enumerate subband directories and archive dimensions",
             "per subband: archive_merge time files with globs while KEEPING sub-integrations "
-            "(parallel workflow_run foreach; do NOT tscrunch before cleaning)",
-            "per subband: rfi_scan (method=psrchive_median, threshold_sigma=3, scan_subints=true)",
-            "optional per subband: rfi_zap only when scan reports bad_subints or narrow-band/"
-            "edge masks (subints=[...] or mask.auto.method=tfzap)",
-            "per subband: rfi_clean (same archive; zero_channels=${scan.suggested_mask.channels}; "
-            "threshold_sigma=3; weighting=inverse_variance) -> nsub=1 cleaned subband archive",
-            "archive_merge (append_frequency=true, const_phase=true) over cleaned subbands -> "
-            "final nsub=1 multi-channel time-accumulated product",
-            "before/after: uncleaned time-compressed baseline of the same shape; "
-            "profile_measure(generate_plot=true) on both + rfi_scan(generate_plot=true) mask plot "
-            "+ quality_check; compare S/N and width",
+            "(parallel workflow_run foreach)",
         ]
-        notes = list(rfi_policy_notes)
-        if features.get("per_channel"):
-            sequence.append(
-                "per-channel products: archive_split(per_channel=1) on the cleaned archive "
-                "(and baseline for comparison); confirm whether '每个通道' means the 26 "
-                "subbands or all 3328 individual frequency channels before splitting"
-            )
-            notes.append(
-                "Per-channel clarification: 26 subband cleaned archives already exist from "
-                "the per-subband rfi_clean step; single-channel products need "
-                "archive_split per_channel=1 (3328 files) — confirm before running."
-            )
-        if not features.get("rfi_clean") and goal == "reduce":
-            notes.append(
-                "Even when the user only says '处理/合并/出成品', include the recommended "
-                "RFI stage (rfi_scan -> rfi_clean) before the final frequency merge when "
-                "time-resolved data is available; it gives the best final S/N."
-            )
-        return {
-            "name": "multi_subband_quality_first_rfi",
-            "multi_subband": True,
-            "recommended_tools": [
+        notes: list[str] = []
+        if wants_rfi:
+            sequence += [
+                "per subband: rfi_scan (method=psrchive_median, threshold_sigma=3, scan_subints=true)",
+                "optional per subband: rfi_zap only when scan reports bad_subints or narrow-band/"
+                "edge masks (subints=[...] or mask.auto.method=tfzap)",
+                "per subband: rfi_clean (same archive; zero_channels=${scan.suggested_mask.channels}; "
+                "threshold_sigma=3; weighting=inverse_variance) -> nsub=1 cleaned subband archive",
+                "archive_merge (append_frequency=true, const_phase=true) over cleaned subbands -> "
+                "final nsub=1 multi-channel time-accumulated product",
+                "before/after: uncleaned time-compressed baseline of the same shape; "
+                "profile_measure(generate_plot=true) on both + rfi_scan(generate_plot=true) mask plot "
+                "+ quality_check; compare S/N and width",
+            ]
+            notes += rfi_policy_notes
+            workflow_name = "multi_subband_quality_first_rfi"
+            tools = [
                 "data_find", "archive_inspect", "archive_merge", "rfi_scan",
                 "rfi_zap (optional)", "rfi_clean", "archive_merge",
                 "profile_measure", "quality_check", "archive_split (if single channels)",
-            ],
+            ]
+        else:
+            sequence += [
+                "per subband: archive_transform (tscrunch_to=1) -> nsub=1 per-subband archive "
+                "(robust to unequal sub-int counts across subbands)",
+                "archive_merge (append_frequency=true, const_phase=true) over the per-subband "
+                "archives -> final nsub=1 multi-channel time-accumulated product",
+                "quality_check on the final product",
+            ]
+            notes.append(
+                "No RFI removal was requested: this plan merges and time-accumulates only, "
+                "with no rfi_scan/rfi_clean steps. RFI stages are added only when the user "
+                "asks for 消干扰/RFI removal (say so, or pass goal='rfi_clean'); cleaning "
+                "must happen while the time axis is intact, before time accumulation."
+            )
+            workflow_name = "multi_subband_merge"
+            tools = [
+                "data_find", "archive_inspect", "archive_merge", "archive_transform",
+                "quality_check", "archive_split (if single channels)",
+            ]
+        if features.get("per_channel"):
+            sequence.append(
+                "per-channel products: archive_split(per_channel=1) on the final product; "
+                "confirm whether '每个通道' means the 26 subbands or all individual "
+                "frequency channels before splitting"
+            )
+            notes.append(
+                "Per-channel clarification: per-subband archives already exist from the "
+                "merge step; single-channel products need archive_split per_channel=1 "
+                "(many files) — confirm before running."
+            )
+        return {
+            "name": workflow_name,
+            "multi_subband": True,
+            "recommended_tools": tools,
             "sequence": sequence,
             "notes": notes,
         }
@@ -286,20 +310,35 @@ def _workflow(goal: str, features: dict[str, bool]) -> dict[str, Any]:
             "notes": ["Read-only diagnosis; ask for confirmation before cleaning."],
         }
     if goal == "reduce":
+        if features.get("rfi_clean") or features.get("rfi_scan"):
+            return {
+                "name": "quality_first_reduce",
+                "multi_subband": False,
+                "recommended_tools": [
+                    "rfi_scan", "rfi_clean", "profile_standardize", "profile_measure",
+                    "quality_check",
+                ],
+                "sequence": [
+                    "fold raw input with dedisperse if needed",
+                    "rfi_scan (time axis intact) -> rfi_clean (zero_channels from scan, "
+                    "inverse_variance) -> optional rfi_zap for bad subints/edges",
+                    "profile_standardize -> profile_measure -> quality_check; compare before/after",
+                ],
+                "notes": rfi_policy_notes,
+            }
         return {
-            "name": "quality_first_reduce",
+            "name": "reduce_flow",
             "multi_subband": False,
-            "recommended_tools": [
-                "rfi_scan", "rfi_clean", "profile_standardize", "profile_measure",
-                "quality_check",
-            ],
+            "recommended_tools": ["profile_standardize", "profile_measure", "quality_check"],
             "sequence": [
                 "fold raw input with dedisperse if needed",
-                "rfi_scan (time axis intact) -> rfi_clean (zero_channels from scan, "
-                "inverse_variance) -> optional rfi_zap for bad subints/edges",
-                "profile_standardize -> profile_measure -> quality_check; compare before/after",
+                "profile_standardize -> profile_measure (S/N, width) -> quality_check",
             ],
-            "notes": rfi_policy_notes,
+            "notes": [
+                "No RFI removal was requested: no rfi_scan/rfi_clean steps are planned. "
+                "To include quality-first cleaning (rfi_scan -> rfi_clean, never tscrunch "
+                "before cleaning) say 消干扰/clean RFI, or pass goal='rfi_clean'.",
+            ],
         }
     if goal == "fold":
         return {

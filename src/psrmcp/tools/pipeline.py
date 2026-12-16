@@ -50,10 +50,12 @@ def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="pipeline_reduce",
         description="One-call reduction chain: inspect -> fold (dspsr, DM from pulsar name / "
-                    "par / explicit dm) -> quality-first RFI (default: rfi_scan -> rfi_clean with "
-                    "time-aware median/MAD clipping, TSUBINT averaging and inverse-variance "
-                    "weights; rfi_zap available for channel/subint zapping) -> standard profile "
-                    "-> measure. Never tscrunch before RFI cleaning. Every step reports its own "
+                    "par / explicit dm) -> RFI stage per rfi_strategy (default 'scan': measure "
+                    "and report only, NO cleaning — RFI cleaning runs only when requested via "
+                    "rfi_strategy='clean': quality-first rfi_scan -> rfi_clean with time-aware "
+                    "median/MAD clipping, TSUBINT averaging and inverse-variance weights; "
+                    "rfi_zap available for channel/subint zapping) -> standard profile -> "
+                    "measure. Never tscrunch before RFI cleaning. Every step reports its own "
                     "status and artifact; completed steps survive a failure so the same inputs "
                     "can simply be retried. Long task; supports async and cancellation.",
         input_model=PipelineReduceInput,

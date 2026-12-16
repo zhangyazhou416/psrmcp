@@ -1020,15 +1020,16 @@ class ArtifactDeleteInput(BaseModel):
 
 
 class PipelineReduceInput(BaseModel):
-    """One-call reduction chain: inspect -> fold (dspsr) -> quality-first RFI
-    (rfi_scan -> rfi_clean by default, keeping the time axis intact before
-    cleaning; rfi_zap remains available for channel/subint zapping) ->
-    standard profile -> measure. Every step returns its intermediate artifact
-    and a per-step status; on a step failure the chain stops, completed steps
-    stay available in `steps`, and `succeeded` is false — rerun with the same
-    inputs to retry. The DM source for folding is one of `pulsar_name`
-    (ephemeris auto-exported from the catalogue), `ephemeris` (par file or
-    par artifact ID), or `dm` (direct override)."""
+    """One-call reduction chain: inspect -> fold (dspsr) -> RFI stage selected
+    by `rfi_strategy` (default 'scan': measure and report only, NO cleaning —
+    pass 'clean' when the user asked for RFI removal, which runs quality-first
+    rfi_scan -> rfi_clean with the time axis intact) -> standard profile ->
+    measure. Every step returns its intermediate artifact and a per-step
+    status; on a step failure the chain stops, completed steps stay available
+    in `steps`, and `succeeded` is false — rerun with the same inputs to
+    retry. The DM source for folding is one of `pulsar_name` (ephemeris
+    auto-exported from the catalogue), `ephemeris` (par file or par artifact
+    ID), or `dm` (direct override)."""
 
     model_config = FORBID
     archive: str
@@ -1039,11 +1040,13 @@ class PipelineReduceInput(BaseModel):
     cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$")
     fold: bool = True
     rfi_strategy: Literal["none", "scan", "clean", "zap"] = Field(
-        default="clean",
-        description="Recommended default 'clean': rfi_scan then rfi_clean (time-aware "
-                    "median/MAD clipping + TSUBINT averaging + inverse-variance weights); "
-                    "'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; "
-                    "'none' disables RFI steps")
+        default="scan",
+        description="Default 'scan': rfi_scan measures and reports only, no cleaning (use "
+                    "when RFI removal was not requested). Pass 'clean' when the user asked "
+                    "for RFI removal: quality-first rfi_scan -> rfi_clean (time-aware "
+                    "median/MAD clipping + TSUBINT averaging + inverse-variance weights, "
+                    "never tscrunch before cleaning); 'zap' = legacy scan + rfi_zap channel "
+                    "zapping; 'none' disables RFI steps")
     rfi_method: RfiZapMethod = "psrchive_median"
     rfi_threshold_sigma: float = Field(default=3.0, ge=0.5, le=20)
     build_standard: bool = True

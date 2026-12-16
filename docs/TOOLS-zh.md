@@ -4460,7 +4460,7 @@ MCP `tools/call` 返回：
 
 ### 5.33 `pipeline_reduce`
 
-**用途**：一次调用完成归约链，组合现有工具：`inspect`（archive_inspect）-> `fold`（dedisperse/dspsr；DM 来自 `pulsar_name`（自动从目录导出 ephemeris）、`ephemeris`（par 文件/artifact）或显式 `dm`；`fold=false` 时跳过，用于已折叠输入）-> 质量优先 RFI：默认 `rfi_scan` -> `rfi_clean`（`rfi_strategy=clean`：zero_channels 来自 scan、时间维 median/MAD 裁切、逆方差权重；清洗前禁止 tscrunch）；`scan` 只报告不消除；`zap` 为旧版自动 `rfi_zap`；`none` 全部跳过 -> `standard`（profile_standardize，`build_standard=true` 时）-> `measure`（profile_measure，`measure=true` 时）。组合工具规则：每一步在 `steps` 里报告自身 `status`（`ok`/`skipped`/`failed`）与 artifact；某步失败即停止链条，后续步骤报 skipped，`succeeded=false` 并以 `W_PIPELINE_STEP_FAILED` 警告携带原因——已完成的 artifact 仍然可用，直接重试相同输入即可。`final_archive` 是链上最后一个 archive artifact（折叠 -> 清洗/消噪后）；`standard_profile` 与测量指标/图一并返回。
+**用途**：一次调用完成归约链，组合现有工具：`inspect`（archive_inspect）-> `fold`（dedisperse/dspsr；DM 来自 `pulsar_name`（自动从目录导出 ephemeris）、`ephemeris`（par 文件/artifact）或显式 `dm`；`fold=false` 时跳过，用于已折叠输入）-> RFI 阶段由 `rfi_strategy` 决定：默认 `scan` 只测量并报告，不消除（未要求消干扰时使用）；`clean` 运行质量优先 `rfi_scan` -> `rfi_clean`（zero_channels 来自 scan、时间维 median/MAD 裁切、逆方差权重；清洗前禁止 tscrunch）——仅在用户要求消干扰时传入；`zap` 为旧版自动 `rfi_zap`；`none` 全部跳过 -> `standard`（profile_standardize，`build_standard=true` 时）-> `measure`（profile_measure，`measure=true` 时）。组合工具规则：每一步在 `steps` 里报告自身 `status`（`ok`/`skipped`/`failed`）与 artifact；某步失败即停止链条，后续步骤报 skipped，`succeeded=false` 并以 `W_PIPELINE_STEP_FAILED` 警告携带原因——已完成的 artifact 仍然可用，直接重试相同输入即可。`final_archive` 是链上最后一个 archive artifact（折叠 -> 清洗/消噪后）；`standard_profile` 与测量指标/图一并返回。
 
 **后端**：组合（archive_inspect / dspsr / paz / pam / psrstat）
 **长任务**：是
@@ -4514,8 +4514,8 @@ MCP `tools/call` 返回：
         "clean",
         "zap"
       ],
-      "default": "clean",
-      "description": "Recommended default 'clean': rfi_scan then rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights); 'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
+      "default": "scan",
+      "description": "Default 'scan': rfi_scan measures and reports only, no cleaning (use when RFI removal was not requested). Pass 'clean' when the user asked for RFI removal: quality-first rfi_scan -> rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights, never tscrunch before cleaning); 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
     },
     "rfi_method": {
       "enum": [
@@ -5111,7 +5111,7 @@ MCP `tools/call` 返回：
 
 ### 5.38 `plan_processing`
 
-**用途**：专家规划器 + 模糊意图匹配器，用于复杂流程。给定 `goal`（`auto`、`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_scan`、`rfi_clean`）、实际输入数据（archive、原始数据、artifact ID 或子带目录）以及可选的用户原始表述 `request`，它会用同义词关键词与流程特征（多子带、时间累加、逐通道、前后对比）模糊匹配含糊/口语化的中英文请求（如 `消干扰`、`弄干净点`、`合并子带出成品`、`前后对比`），返回 `intent`（`matched_goal`、`confidence`、`ambiguous`、`matched_keywords`、`features`、`workflow`、`recommended_tools`、`sequence`、`notes`、`alternatives`）。`goal=auto` 时以匹配到的目标生成计划；无法确定时返回空步骤与 `W_PLAN_AMBIGUOUS`，让助手先做简短澄清。它会检查已折叠 archive（格式/维度/源/频率/DM）、推断脉冲星名，并返回可直接传给 `workflow_run` 的 `steps` 列表，附 `rationale`、`validation` 检查点与 `suggestions`。简单步骤使用 `id`/`tool`/`args`；子带目录输入生成并行 `foreach` 步骤及每项子流程：逐子带 `archive_merge`（保留 sub-integration）-> 并行 `rfi_scan -> rfi_clean`（质量优先 RFI；清洗前禁止 tscrunch）-> 跨子带 `archive_merge append_frequency=true + const_phase=true` -> 未清洗时间压缩基线 -> 前后 `profile_measure` + RFI 掩码图 + `quality_check` -> 可选 `archive_split per_channel=1`。单文件原始输入会加入 dspsr `fold` 步骤；RFI 目标默认质量优先顺序（`rfi_scan -> rfi_clean`，`zero_channels` 来自 scan，逆方差权重，`rfi_zap` 仅用于坏 subint/边带）；`goal=rfi_scan` 为只读诊断；timing/polarization/single_pulse/stability 遵循手册配方。警告会提示缺少脉冲星名/DM 来源、输入已折叠、缺少校准文件、子积分过少以及逐通道拆分数量。只读：不执行处理也不产生 artifact。
+**用途**：专家规划器 + 模糊意图匹配器，用于复杂流程。给定 `goal`（`auto`、`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_scan`、`rfi_clean`）、实际输入数据（archive、原始数据、artifact ID 或子带目录）以及可选的用户原始表述 `request`，它会用同义词关键词与流程特征（多子带、时间累加、逐通道、前后对比）模糊匹配含糊/口语化的中英文请求（如 `消干扰`、`弄干净点`、`合并子带出成品`、`前后对比`），返回 `intent`（`matched_goal`、`confidence`、`ambiguous`、`matched_keywords`、`features`、`workflow`、`recommended_tools`、`sequence`、`notes`、`alternatives`）。`goal=auto` 时以匹配到的目标生成计划；无法确定时返回空步骤与 `W_PLAN_AMBIGUOUS`，让助手先做简短澄清。它会检查已折叠 archive（格式/维度/源/频率/DM）、推断脉冲星名，并返回可直接传给 `workflow_run` 的 `steps` 列表，附 `rationale`、`validation` 检查点与 `suggestions`。简单步骤使用 `id`/`tool`/`args`；子带目录输入生成并行 `foreach` 步骤及每项子流程：逐子带 `archive_merge`（保留 sub-integration）-> 并行 `rfi_scan -> rfi_clean`（质量优先 RFI；清洗前禁止 tscrunch）-> 跨子带 `archive_merge append_frequency=true + const_phase=true` -> 未清洗时间压缩基线 -> 前后 `profile_measure` + RFI 掩码图 + `quality_check` -> 可选 `archive_split per_channel=1`。单文件原始输入会加入 dspsr `fold` 步骤；RFI 目标默认质量优先顺序（`rfi_scan -> rfi_clean`，`zero_channels` 来自 scan，逆方差权重，`rfi_zap` 仅用于坏 subint/边带）；`goal=rfi_scan` 为只读诊断；timing/polarization/single_pulse/stability 遵循手册配方。警告会提示缺少脉冲星名/DM 来源、输入已折叠、缺少校准文件、子积分过少以及逐通道拆分数量。`goal='auto'` 时，仅当请求措辞表明要消除 RFI（消干扰/RFI/clean）才加入清洗步骤；纯合并/时间累加措辞只生成合并/压缩计划。只读：不执行处理也不产生 artifact。
 
 **后端**：psrmcp（规划器；元数据检查委托 psrchive/psrcat）
 **长任务**：否

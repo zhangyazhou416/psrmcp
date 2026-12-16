@@ -52,7 +52,7 @@ _DOCS: dict[str, str] = {
         "2. `rfi_scan` (method=psrchive_median, threshold_sigma=3, scan_subints=true): per-channel `snr`/`off:rms`/`off:rsd` + bad_subints; keep suggested_mask.channels and subint_scan.bad_subints.\n"
         "3. `rfi_clean` on the SAME archive with zero_channels=scan.suggested_mask.channels, threshold_sigma=3, weighting=inverse_variance: per-bin median/MAD clipping across sub-integrations, TSUBINT-weighted averaging to one sub-integration (time-accumulated product), inverse-variance channel weights.\n"
         "4. `rfi_zap` only as a supplement: zero flagged bad subints (`subints=scan.statistics.subint_scan.bad_subints`, `paz -w`) or use `mask.auto.method=tfzap` for time-frequency RFI; mask band edges/frequency_ranges_mhz; for nsub=1 archives channel zapping is the fallback (scan first). Never replace time-aware rfi_clean with channel-only zapping.\n"
-        "5. Multi-subband: per subband `archive_merge` time archives with globs while KEEPING sub-integrations, then parallel (`workflow_run` foreach parallel=true) `rfi_scan` -> optional `rfi_zap` for bad subints/edges -> `rfi_clean`; combine cleaned subbands with `archive_merge` append_frequency=true + const_phase=true. Each `rfi_clean` output is already nsub=1 multi-channel time-accumulated data.\n"
+        "5. Multi-subband (only when RFI removal is requested): per subband `archive_merge` time archives with globs while KEEPING sub-integrations, then parallel (`workflow_run` foreach parallel=true) `rfi_scan` -> optional `rfi_zap` for bad subints/edges -> `rfi_clean`; combine cleaned subbands with `archive_merge` append_frequency=true + const_phase=true. Each `rfi_clean` output is already nsub=1 multi-channel time-accumulated data. For merge/time-accumulate requests WITHOUT RFI wording, run merge + archive_transform(tscrunch_to=1) per subband + frequency merge only — no cleaning steps.\n"
         "6. Validate before/after: `profile_measure` S/N+width on uncleaned baseline vs cleaned archive (generate_plot=true for both profile plots), `rfi_scan generate_plot=true` for the mask plot, and `quality_check`; optimize for the best final S/N/profile.\n"
         "7. Use psrmcp tools only — never ad-hoc shell/Python for RFI cleaning.\n\n"
         "## Tool details\n"
@@ -293,10 +293,12 @@ quality_check. Aim for the best result (not fewest calls) and use psrmcp tools o
   single-subint PSRFITS artifact.
 - Multi-subband/batch: merge each subband's archive group with `archive_merge` using glob
   patterns in `archives` (e.g. "4532/*.ar", up to 10000 files) KEEPING sub-integrations;
-  clean each subband in parallel with `rfi_scan` -> optional `rfi_zap` (bad subints/edges/
-  tfzap) -> `rfi_clean` (time-aware clipping + TSUBINT averaging to nsub=1 + inverse-variance
-  weights); do not tscrunch before cleaning; merge cleaned subbands with `archive_merge`
-  append_frequency=true + const_phase=true (`psradd -R -const_phase`).
+  when RFI cleaning is requested, clean each subband in parallel with `rfi_scan` ->
+  optional `rfi_zap` (bad subints/edges/tfzap) -> `rfi_clean` (time-aware clipping +
+  TSUBINT averaging to nsub=1 + inverse-variance weights); do not tscrunch before
+  cleaning; merge subbands with `archive_merge` append_frequency=true + const_phase=true
+  (`psradd -R -const_phase`). When RFI cleaning is NOT requested, just tscrunch each
+  subband merge to nsub=1 and merge across frequency — no cleaning steps.
 - Sanity gates: flagged fraction > 50% is an error-level problem (band/receiver issue,
   not just RFI); 20-50% warning. Re-scan after zapping and compare S/N.
 

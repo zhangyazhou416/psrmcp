@@ -57,5 +57,13 @@ def test_match_request_ambiguous_and_fuzzy_fallback():
 
     m2 = match_request("处理一下数据")
     assert m2["matched_goal"] == "reduce"
-    assert m2["workflow"] == "quality_first_reduce"
-    assert "rfi_clean" in " ".join(m2["recommended_tools"])
+    assert m2["workflow"] == "reduce_flow"
+    assert "rfi_clean" not in " ".join(m2["recommended_tools"])
+    assert m2["features"]["rfi_clean"] is False
+
+    m3 = match_request("合并所有子带和时间，时间累加生成多通道成品")
+    assert m3["matched_goal"] == "reduce"
+    assert m3["workflow"] == "multi_subband_merge"
+    assert m3["features"]["rfi_clean"] is False
+    assert "rfi_clean" not in " ".join(m3["recommended_tools"])
+    assert any("rfi_clean" in t for t in [m3["recommended_tools"]]) is False
