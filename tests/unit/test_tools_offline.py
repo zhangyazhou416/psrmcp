@@ -2787,14 +2787,15 @@ async def test_process_journal_writes_summary_structure_and_artifacts(ctx, regis
     assert str(root / "summary.md") in text
     assert "过程文件" in text or "Process files" in text
     assert (root / "summary.md").is_file()
+    assert (root / "steps" / "001_pulsar_environment.md").is_file()
     assert (root / "structure.md").is_file()
     assert (root / "process.jsonl").is_file()
     assert (root / "reproduction.sh").is_file()
-    assert (root / "steps" / "01_pulsar_environment.md").is_file()
+    assert (root / "steps" / "001_pulsar_environment.md").is_file()
 
     out2 = await registry.dispatch("artifact_list", {})
     assert out2.is_error is False
-    assert (root / "steps" / "02_artifact_list.md").is_file()
+    assert (root / "steps" / "002_artifact_list.md").is_file()
     assert (root / "scripts" / "run_flow.py").is_file()
     assert (root / "scripts" / "README.md").is_file()
     assert not (root / "scripts" / "01_pulsar_environment.py").exists()
@@ -2811,6 +2812,7 @@ async def test_process_journal_writes_summary_structure_and_artifacts(ctx, regis
     import json as _json
     recs = [_json.loads(l) for l in lines]
     assert [r["tool"] for r in recs] == ["pulsar_environment", "artifact_list"]
+    print("STATUSES:", [(r["tool"], r["status"], r.get("error") or {}) for r in recs])
     assert all(r["status"] == "ok" for r in recs)
 
 
@@ -2824,12 +2826,11 @@ async def test_process_journal_records_commands_and_step_details(ctx, registry, 
         "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
     root = Path(ctx.cfg.server.process_dir)
-    step = (root / "steps" / "01_profile_measure.md").read_text(encoding="utf-8")
+    step = (root / "steps" / "001_profile_measure.md").read_text(encoding="utf-8")
     assert "profile_measure" in step and "42.5" in step
     assert "/fake/psrstat" in step and "obs.ar" in step
     assert "Measure profile metrics" in step
-    # profile_measure is read-only, so no key processing script is generated
-    assert not (root / "scripts" / "01_profile_measure.py").exists()
+    assert step.count("# 第 1 步") == 1  # no duplicated heading
     repro = (root / "reproduction.sh").read_text(encoding="utf-8")
     assert "/fake/psrstat" in repro
     summary = (root / "summary.md").read_text(encoding="utf-8")
@@ -3000,7 +3001,10 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     )
     launch_dir = tmp_path / "launch_here"
     launch_dir.mkdir()
-    monkeypatch.chdir(launch_dir)
+    server_dir = tmp_path / "server_repo"
+    server_dir.mkdir()
+    monkeypatch.chdir(server_dir)
+    monkeypatch.setenv("PWD", str(launch_dir))
     c = build_context(load_config(toml))
     reg = build_registry(c)
     _fake_backends(c)
@@ -3013,6 +3017,7 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     root = launch_dir / "processed"
     assert (root / "summary.md").is_file()
     assert str(root / "summary.md") in out.content[0].text
+    assert not (server_dir / "processed").exists()
     assert not (data / "processed").exists()
 
 async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, registry, tmp_path, monkeypatch):
@@ -3121,3 +3126,55 @@ async def test_workflow_foreach_literal_json_list(ctx, registry, tmp_path, monke
     assert out.is_error is False, out.structured_content
     assert out.structured_content["succeeded"] is True
     assert len(out.structured_content["steps"][0]["result"]) == 3
+
+
+async def test_process_journal_attributes_job_commands_and_unique_links(ctx, registry, tmp_path, monkeypatch):
+    """Commands captured inside async jobs are attributed back to the tool that
+    submitted them (via job_get), scripts stay complete, and artifact symlinks
+    get unique step/tool-prefixed names."""
+    from datetime import datetime, timezone
+
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    _archive_env(ctx, tmp_path)
+    prov = Provenance(tool="test", tool_version="0", backend="fake", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    ctx.store.commit_text(text="x", filename="profile.png", kind=ArtifactKind.PLOT,
+                          format_name="png", provenance=prov)
+    ctx.store.commit_text(text="y", filename="profile.png", kind=ArtifactKind.PLOT,
+                          format_name="png", provenance=prov)
+
+    journal = ctx.process_log
+    rec = journal.start("rfi_zap", {"archive": "obs.ar", "mask": {"channels": [1]}},
+                        description="Apply RFI cleaning")
+    journal.finish("rfi_zap", {"archive": "obs.ar", "mask": {"channels": [1]}},
+                   {"result_type": "accepted",
+                    "job": {"job_id": "job_attr0001", "status": "queued"}},
+                   ok=True, summary="RFI zapping submitted", commands=[], error=None,
+                   description="Apply RFI cleaning", record=rec)
+    journal.finish("job_get", {"job_id": "job_attr0001"},
+                   {"result_type": "completed",
+                    "job": {"job_id": "job_attr0001", "status": "completed"}},
+                   ok=True, summary="Job completed",
+                   commands=[{"argv": ["/bin/paz", "-z", "1", "-e", "paz", "obs.ar"],
+                              "cwd": "/t", "exit_code": 0, "duration_s": 1.0}],
+                   error=None, description="Query job", record=None)
+    assert rec["commands"] and rec["commands"][0]["argv"][0] == "/bin/paz"
+
+    root = Path(ctx.cfg.server.process_dir)
+    journal.flush()
+    scripts = sorted(p.name for p in (root / "scripts").glob("*.py"))
+    assert "run_flow.py" in scripts
+    zap_scripts = [n for n in scripts if "rfi_zap" in n]
+    assert zap_scripts, scripts
+    text = (root / "scripts" / zap_scripts[0]).read_text(encoding="utf-8")
+    assert "/bin/paz" in text
+
+    # unique artifact links; recorded-step artifacts carry step + tool prefix,
+    # store-only artifacts get a distinct s000 prefix and stay unique
+    links = sorted(p.name for p in (root / "artifacts").glob("*.png"))
+    assert len(links) == len(set(links))
+    assert all(l.startswith("s0") for l in links)
+    assert len(links) == 2
+    assert "s000_profile.png" in links
+    assert "s000_profile_2.png" in links

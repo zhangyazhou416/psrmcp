@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -14,6 +15,22 @@ from .execution.workspace import ArtifactStore, Workspace
 from .paths import PathResolver
 from .process_log import ProcessJournal
 from .tools._common import AppContext
+
+
+def _launch_cwd() -> Path:
+    """Directory where the user launched Claude/the agent.
+
+    MCP configs often run `uv --directory <repo> run psrmcp`, which changes the
+    server process cwd to the repo while preserving the shell PWD environment
+    variable. Prefer PWD / CLAUDE_PROJECT_DIR when they point to existing
+    directories, otherwise fall back to the process cwd."""
+    for key in ("PWD", "CLAUDE_PROJECT_DIR"):
+        value = os.environ.get(key)
+        if value:
+            p = Path(value).expanduser()
+            if p.is_absolute() and p.is_dir():
+                return p
+    return Path.cwd()
 
 
 def build_context(cfg: Config) -> AppContext:
@@ -37,8 +54,8 @@ def build_context(cfg: Config) -> AppContext:
     if raw_process_dir and str(raw_process_dir).strip():
         pdir = Path(str(raw_process_dir)).expanduser()
         if not pdir.is_absolute():
-            # relative to the server/client launch directory (Claude cwd)
-            pdir = (Path.cwd() / pdir).resolve()
+            # relative to the directory where Claude/the server was launched
+            pdir = (_launch_cwd() / pdir).resolve()
         process_log = ProcessJournal(
             str(pdir),
             workspace_root=ws.root,

@@ -39,7 +39,7 @@ Configuration is a single TOML file (the `PSRMCP_CONFIG` environment variable se
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # where artifacts and the job store live; job_timeout_s caps each task
-process_dir = "processed"           # ./processed in the Claude/server launch directory: summary.md/steps/scripts/artifacts/reproduction.sh ("" disables)
+process_dir = "processed"           # ./processed in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd): summary.md/steps/scripts/artifacts/reproduction.sh ("" disables)
 language = "auto"                   # flow-diagram language: auto | zh | en
 
 [data]
@@ -64,7 +64,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 Key points:
 
 - **read_roots is the only gateway to your data**: every tool's path arguments resolve inside these directories; `..`, absolute paths, and symlink escapes are all rejected (`E_PATH_DENIED`);
-- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default `./processed/` in the directory where Claude/the server was launched): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (key processing Python scripts merged by tool + `run_flow.py`), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
+- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default `./processed/` in the directory where Claude was launched: PWD/CLAUDE_PROJECT_DIR, else server cwd): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (key processing Python scripts merged by tool + `run_flow.py`), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
 
 ## 2. Connecting an AI client
 

@@ -173,8 +173,9 @@ def create_server(cfg: Config):
             "output; AFTER each response write one sentence on what was done and what is next. "
             "Never run several state-changing tools in a silent batch. psrmcp automatically "
             "maintains a human-readable process directory (default processed/ in the "
-            "directory where Claude/the server was launched, configurable via [server] "
-            "process_dir; absolute path overrides, empty disables): summary.md (structure, per-step "
+            "directory where Claude was launched — PWD/CLAUDE_PROJECT_DIR, else server "
+            "cwd — configurable via [server] process_dir; absolute path overrides, empty "
+            "disables): summary.md (structure, per-step "
             "explanations, final summary, reproduction commands), structure.md, process.jsonl, "
             "steps/NN_<tool>.md, scripts/NN_<tool>.py + scripts/run_flow.py (key processing "
             "scripts merged by tool), artifacts/ symlinks and reproduction.sh, updated "
@@ -245,7 +246,7 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        process_dir = "processed"   # processed/ in the server/client launch directory (or absolute); "" disables
+        process_dir = "processed"   # processed/ in Claude launch dir (PWD/CLAUDE_PROJECT_DIR); absolute overrides; "" disables
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2

@@ -457,7 +457,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # ./processed in the launch cwd (or absolute); "" disables
+process_dir = "processed"   # ./processed in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); absolute overrides; "" disables
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

@@ -426,7 +426,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # 启动 Claude/服务时的当前目录下的 processed(或绝对路径);空字符串关闭
+process_dir = "processed"   # Claude 启动目录下的 processed(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd);可写绝对路径;空字符串关闭
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

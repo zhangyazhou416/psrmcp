@@ -1,9 +1,9 @@
-"""Human-readable process directory journal (default ./processed/ in server cwd).
+"""Human-readable process directory journal (default ./processed/ in launch dir).
 
 Every top-level tool call is recorded and mirrored to a process directory in
-the directory where the server/client was launched (server cwd; configurable
-via [server] process_dir: relative resolves against cwd, absolute is used as-is,
-empty disables it). Layout:
+the directory where Claude was launched (PWD/CLAUDE_PROJECT_DIR, else server
+cwd; configurable via [server] process_dir: relative resolves there, absolute is
+used as-is, empty disables it). Layout:
 
     processed/
       summary.md        overall report: structure, step log, final summary,
@@ -88,6 +88,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "size_note": "大小",
         "status_table": "已完成 {ok}，失败 {failed}，执行中 {running}，共 {n} 步",
         "current": "当前活动",
+        "submitted_job": "已提交为后台任务 `{job}`（完成后由后续 job_get 汇报命令与结果）",
     },
     "en": {
         "doc_title": "psrmcp process record",
@@ -141,21 +142,22 @@ _TEXTS: dict[str, dict[str, str]] = {
         "size_note": "size",
         "status_table": "{ok} done, {failed} failed, {running} running, {n} steps total",
         "current": "Current activity",
+        "submitted_job": "Submitted as background job `{job}` (commands and result are reported by the following job_get)",
     },
 }
 
 
-# processing tools that achieve a data-processing goal (read-only inspection /
-# planning / measurement / cleanup calls are omitted from the scripts folder)
+# processing tools that achieve or verify a data-processing goal (pure
+# inspection / planning / cleanup calls are omitted from the scripts folder)
 _KEY_TOOLS = {
     "dedisperse", "archive_merge", "archive_convert", "archive_transform",
     "archive_edit", "archive_split", "rfi_zap", "rfi_clean",
     "profile_standardize", "profile_smooth", "profile_stability", "profile_pca",
-    "profile_optimize", "single_pulse_analyze", "dynamic_spectra",
-    "rotation_measure_fit", "rvm_fit", "polarization_calibrate",
+    "profile_optimize", "profile_measure", "single_pulse_analyze",
+    "dynamic_spectra", "rotation_measure_fit", "rvm_fit", "polarization_calibrate",
     "calibrator_database", "toa_extract", "toa_merge", "timing_fit",
-    "compare_timing_models", "pipeline_reduce", "pipeline_timing",
-    "workflow_run", "workflow_resume",
+    "timing_diagnose", "compare_timing_models", "pipeline_reduce",
+    "pipeline_timing", "workflow_run", "workflow_resume",
 }
 
 
@@ -236,6 +238,7 @@ class ProcessJournal:
         self._next_step = 1
         self._dirs_ready = False
         self._last_progress_flush = 0.0
+        self._job_records: dict[str, dict[str, Any]] = {}
 
     # -- language -----------------------------------------------------------
 
@@ -448,7 +451,8 @@ class ProcessJournal:
                 }
                 self._next_step += 1
                 self.records.append(rec)
-            self._running = None
+            if self._running is rec:
+                self._running = None
             rec["status"] = "ok" if ok else "error"
             rec["ok"] = bool(ok)
             rec["finished_at"] = _now()
@@ -458,6 +462,21 @@ class ProcessJournal:
             rec.pop("current", None)
             if description:
                 rec["description"] = _first_sentence(description)
+            job_id: str | None = None
+            if isinstance(structured, dict):
+                job = structured.get("job")
+                if isinstance(job, dict) and isinstance(job.get("job_id"), str):
+                    job_id = str(job["job_id"])
+                if ok and job_id and structured.get("result_type") == "accepted":
+                    # async submission: real commands arrive later via job_get
+                    rec["summary"] = self._t("submitted_job", job=job_id)
+                    rec["commands"] = []
+                    self._job_records[job_id] = rec
+            if tool == "job_get" and job_id and job_id in self._job_records:
+                target = self._job_records[job_id]
+                if rec["commands"]:
+                    target["commands"] = list(rec["commands"])
+                rec["commands"] = []
             if isinstance(structured, dict):
                 warns = structured.get("warnings")
                 if isinstance(warns, list):
@@ -646,49 +665,44 @@ class ProcessJournal:
             return self._t("status_error")
         return self._t("status_running")
 
-    def _render_step(self, rec: dict[str, Any], *, params_limit: int | None = None) -> list[str]:
-        lines = [f"## {self._t('step', n=rec['step'])} · `{rec['tool']}` — {self._status_text(rec)}", ""]
-        if rec.get("description"):
-            lines += [f"- **{self._t('description')}**: {rec['description']}"]
-        lines.append(f"- **{self._t('status')}**: {self._status_text(rec)}")
-        lines.append(f"- **{self._t('started')}**: {rec.get('started_at') or '—'}")
-        if rec.get("finished_at"):
-            lines.append(f"- **{self._t('finished')}**: {rec['finished_at']}")
-        if rec.get("current"):
-            lines.append(f"- **{self._t('current')}**: {rec['current']}")
+    def _render_step(self, rec: dict[str, Any], *, params_limit: int | None = None,
+                     heading: bool = True) -> list[str]:
+        lines: list[str] = []
+        if heading:
+            lines += [f"### {self._t('step', n=rec['step'])} · `{rec['tool']}` — {self._status_text(rec)}", ""]
         if rec.get("summary"):
             lines.append(f"- **{self._t('result')}**: {rec['summary'].splitlines()[0]}")
-            extra = "\n".join(rec["summary"].splitlines()[1:]).strip()
-            if extra:
-                lines += ["", extra]
+        if rec.get("description"):
+            desc = _first_sentence(str(rec["description"]), 110)
+            lines.append(f"- **{self._t('description')}**: {desc}")
+        if rec.get("current"):
+            lines.append(f"- **{self._t('current')}**: {rec['current']}")
         if rec.get("error"):
             err = rec["error"] or {}
-            lines += ["", f"**{self._t('error')}**: `{err.get('code', 'ERROR')}` — {err.get('message', '')}"]
+            lines.append(f"- **{self._t('error')}**: `{err.get('code', 'ERROR')}` — {err.get('message', '')}")
             if err.get("hint"):
                 lines.append(f"- hint: {err['hint']}")
         warns = rec.get("warnings") or []
         if warns:
             lines.append(f"- **{self._t('warnings')}**: "
-                         + ", ".join(f"`{w.get('code')}` {w.get('message', '')}" for w in warns[:8]))
-        lines += ["", f"### {self._t('params')}", "", _code_block(
+                         + ", ".join(f"`{w.get('code')}`" for w in warns[:8]))
+        lines += ["", f"#### {self._t('params')}", "", _code_block(
             "json", _json_text(rec.get("arguments"), limit=params_limit))]
         subs = rec.get("substeps") or []
         if subs:
-            lines += ["", f"### {self._t('substeps')}", "",
+            lines += ["", f"#### {self._t('substeps')}", "",
                       "| # | id | tool | status | detail |", "|---|---|---|---|---|"]
-            for i, s in enumerate(subs, 1):
-                detail = (s.get("detail") or "").replace("|", "/").replace("\n", " ")[:160]
-                lines.append(f"| {i} | {s.get('id','')} | {s.get('tool','')} | "
-                             f"{s.get('status','')} | {detail} |")
-        lines += ["", f"### {self._t('commands')}", ""]
+            for i, sub in enumerate(subs, 1):
+                detail = (sub.get("detail") or "").replace("|", "/").replace("\n", " ")[:160]
+                lines.append(f"| {i} | {sub.get('id','')} | {sub.get('tool','')} | "
+                             f"{sub.get('status','')} | {detail} |")
         cmd_lines = self._commands_block(rec.get("commands") or [])
         if cmd_lines:
-            lines += [_code_block("bash", "\n".join(cmd_lines))]
-        else:
-            lines.append(f"_{self._t('no_commands')}_")
+            lines += ["", f"#### {self._t('commands')}", "",
+                      _code_block("bash", "\n".join(cmd_lines))]
         arts = rec.get("artifacts") or []
         if arts:
-            lines += ["", f"### {self._t('artifacts')}", "",
+            lines += ["", f"#### {self._t('artifacts')}", "",
                       f"| {self._t('artifact_id')} | {self._t('filename')} | {self._t('kind')} | "
                       f"{self._t('format')} | {self._t('size')} |",
                       "|---|---|---|---|---|"]
@@ -701,10 +715,10 @@ class ProcessJournal:
 
     def _write_steps(self) -> None:
         for rec in self.records:
-            name = f"{rec['step']:02d}_{rec['tool']}.md"
+            name = f"{rec['step']:03d}_{rec['tool']}.md"
             path = self.root / "steps" / name
-            lines = [f"# {self._t('step', n=rec['step'])} · {rec['tool']}", ""]
-            lines += self._render_step(rec)
+            lines = [f"# {self._t('step', n=rec['step'])} · {rec['tool']} — {self._status_text(rec)}", ""]
+            lines += self._render_step(rec, heading=False)
             tmp = path.with_suffix(".md.tmp")
             tmp.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
             os.replace(tmp, path)
@@ -971,20 +985,35 @@ class ProcessJournal:
         tmp.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
+    def _artifact_origin(self, aid: str | None) -> tuple[int | None, str]:
+        """(step, tool) of the first record that produced this artifact."""
+        if not aid:
+            return None, ""
+        for rec in self.records:
+            if any(a.get("artifact_id") == aid for a in (rec.get("artifacts") or [])):
+                return int(rec["step"]), str(rec.get("tool") or "")
+        return None, ""
+
     def _artifact_link_name(self, art: dict[str, Any]) -> str:
         aid = str(art.get("artifact_id") or "artifact")
-        filename = str(art.get("filename") or aid)
-        # prefix with the first step that produced this artifact
-        step = ""
-        for rec in self.records:
-            for a in rec.get("artifacts") or []:
-                if a.get("artifact_id") == aid:
-                    step = f"{rec['step']:02d}_"
-                    break
-            if step:
+        filename = str(art.get("filename") or aid).replace("/", "_")
+        step, tool = self._artifact_origin(aid)
+        prefix = f"s{step:03d}_{tool}" if step is not None else "s000"
+        base = f"{prefix}_{filename}"
+        # keep names unique: count earlier artifacts sharing the same base name
+        same = 0
+        for other in self._all_artifacts():
+            if other.get("artifact_id") == aid:
                 break
-        safe = filename.replace("/", "_")
-        return f"{step}{safe}"
+            o_step, o_tool = self._artifact_origin(other.get("artifact_id"))
+            o_prefix = f"s{o_step:03d}_{o_tool}" if o_step is not None else "s000"
+            o_file = str(other.get("filename") or other.get("artifact_id") or "").replace("/", "_")
+            if f"{o_prefix}_{o_file}" == base:
+                same += 1
+        if same == 0:
+            return base
+        stem, dot, ext = base.rpartition(".")
+        return f"{stem}_{same + 1}.{ext}" if dot else f"{base}_{same + 1}"
 
     def _write_artifact_links(self) -> None:
         arts = self._all_artifacts()

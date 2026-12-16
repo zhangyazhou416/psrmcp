@@ -154,7 +154,8 @@ _DOCS: dict[str, str] = {
         "}\n"
         "```\n"
         "- Process files: psrmcp automatically updates the process directory (default "
-        "`./processed/` in the server/Claude launch directory, config: `[server] "
+        "`./processed/` in the Claude launch directory (PWD/CLAUDE_PROJECT_DIR, else "
+        "server cwd), config: `[server] "
         "process_dir`, absolute overrides, empty disables) "
 
         "after every tool call: `summary.md` (structure, step explanations, final summary, "
@@ -208,8 +209,8 @@ narrate each step: before every tool call give the step number/total, purpose
 and expected output; after the response summarize what happened and what is
 next. Do not run several state-changing tools in a silent batch. psrmcp
 automatically writes a human-readable process directory (default `processed/` in
-the server/Claude launch directory; config `[server] process_dir`: relative
-resolves against cwd, absolute overrides, empty disables) after
+the Claude launch directory — PWD/CLAUDE_PROJECT_DIR, else server cwd; config
+`[server] process_dir`: relative resolves there, absolute overrides, empty disables) after
 every tool call: `summary.md` (structure, per-step explanations, final summary,
 reproduction commands), `structure.md`, `process.jsonl`, `steps/NN_<tool>.md`,
 `scripts/NN_<tool>.py` + `scripts/run_flow.py` (key processing Python
