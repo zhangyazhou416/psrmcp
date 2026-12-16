@@ -33,42 +33,56 @@ _RFI_WORKER_MODULE = "psrmcp.workers.rfi_worker"
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="rfi_scan",
-        description="Analyse per-channel RFI statistics of an archive and suggest a bad-channel mask. "
+        description="First step of the recommended quality-first RFI workflow: analyse per-channel "
+                    "and per-subint RFI statistics of an archive and suggest a bad-channel mask. "
                     "The default psrchive_median method measures snr, off:rms (off-pulse RMS) and "
                     "off:rsd per channel (psrstat chan loop), flags dead/missing channels and "
                     "robust MAD high outliers of off:rms (falling back to S/N outliers if off:rms "
                     "is unavailable), and for multi-subint archives also scans per-subint "
-                    "statistics (bad_subints). Read-only; never modifies data.",
+                    "statistics (bad_subints). Keep the time axis intact; follow with rfi_clean on "
+                    "the same archive (zero_channels=suggested_mask.channels) for best results. "
+                    "Read-only; never modifies data.",
         input_model=RfiScanInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_scan,
     ))
     reg.add(ToolSpec(
         name="rfi_zap",
-        description="Apply RFI cleaning to an archive, producing a new one. Manual masks: explicit "
-                    "channels, frequency_ranges_mhz, subints, edge_percent. Automatic methods "
-                    "(mask.auto.method): psrchive_median (robust channel scan), channel_median "
-                    "(PSRCHIVE median-smoothed bandpass, paz -r, optional window), lawn_mow "
-                    "(phase-bin spike replacement, paz -L), snr_cutoff (paz -C), mean_offset "
-                    "(paz -d), tfzap (time-frequency outlier zapper via psrsh, zeros outlier "
-                    "subint/channel weights). Extras: variable_baseline, negative_dropouts. "
-                    "Zapping is a weight write producing a new archive; the input is untouched.",
+        description="Supplementary RFI zapping / weight masking, producing a new archive. For "
+                    "quality-first RFI cleaning of multi-subint archives use rfi_clean after "
+                    "rfi_scan instead of channel-only zapping; use rfi_zap for what rfi_clean "
+                    "cannot do: zero flagged bad subintegrations (subints from rfi_scan "
+                    "subint_scan.bad_subints or mask.auto.method=tfzap), mask band edges / "
+                    "frequency_ranges_mhz, or single-subint (nsub=1) archives. Manual masks: "
+                    "explicit channels, frequency_ranges_mhz, subints, edge_percent. Automatic "
+                    "methods (mask.auto.method): psrchive_median (robust channel scan), "
+                    "channel_median (PSRCHIVE median-smoothed bandpass, paz -r, optional window), "
+                    "lawn_mow (phase-bin spike replacement, paz -L), snr_cutoff (paz -C), "
+                    "mean_offset (paz -d), tfzap (time-frequency outlier zapper via psrsh, zeros "
+                    "outlier subint/channel weights). Extras: variable_baseline, "
+                    "negative_dropouts. Zapping is a weight write producing a new archive; the "
+                    "input is untouched. Never tscrunch before cleaning.",
         input_model=RfiZapInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_zap,
     ))
     reg.add(ToolSpec(
         name="rfi_clean",
-        description="Robust RFI cleaning of a folded archive (PSRFITS or PSRARCHIVE via psrconv): for "
-                    "every (pol, channel, phase bin), clips samples beyond threshold_sigma * 1.4826 * "
-                    "MAD from the per-bin median across sub-integrations, forms the TSUBINT-weighted "
-                    "mean of kept samples, averages to ONE sub-integration, and writes per-channel "
+        description="Recommended primary RFI cleaning step (quality-first) for a folded archive "
+                    "(PSRFITS or PSRARCHIVE via psrconv). Run rfi_scan first on the archive with "
+                    "its time/sub-integration axis intact (never tscrunch before cleaning), then "
+                    "rfi_clean on the SAME archive with zero_channels=rfi_scan "
+                    "suggested_mask.channels. For every (pol, channel, phase bin) it clips "
+                    "samples beyond threshold_sigma * 1.4826 * MAD from the per-bin median across "
+                    "sub-integrations, forms the TSUBINT-weighted mean of kept samples, averages "
+                    "to ONE sub-integration (time-accumulated product), and writes per-channel "
                     "inverse-variance weights (or uniform=1) derived from the cleaned off-pulse "
                     "noise into a new PSRFITS archive artifact. Existing zero-weight channels/"
-                    "subints are respected; zero_channels forces extra channels to weight 0 (pass "
-                    "rfi_scan suggested_mask.channels); off_phase_ranges are [start,end] turns "
-                    "(empty = auto-detect). Input is never modified. Long task; supports async "
-                    "and cancellation.",
+                    "subints are respected; zero_channels forces extra channels to weight 0; "
+                    "off_phase_ranges are [start,end] turns (empty = auto-detect). For "
+                    "multi-subband data clean each subband while keeping its subints, then merge "
+                    "cleaned subbands with archive_merge append_frequency=true + const_phase=true. "
+                    "Input is never modified. Long task; supports async and cancellation.",
         input_model=RfiCleanInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_clean,

@@ -32,7 +32,7 @@ _DEFS: dict[str, PromptDef] = {
             "Requirements:\n"
             "1. Start with plan_processing (goal=reduce) on the input to obtain a validated workflow_run step plan; execute it with workflow_run. Consult pulsar://docs/handbook when in doubt.\n"
             "2. Confirm backend availability and data metadata; before dedispersing confirm the DM source (header / catalog / user-supplied); ask when unsure.\n"
-            "3. For RFI, scan first then clean; under the conservative policy prefer zapping fewer channels and record the mask.\n"
+            "3. For RFI use the quality-first recommended workflow: preserve the time/sub-integration axis (never tscrunch before cleaning); rfi_scan (method=psrchive_median, threshold_sigma=3, scan_subints=true) -> rfi_clean on the same archive with zero_channels from suggested_mask.channels, threshold_sigma=3, weighting=inverse_variance -> rfi_zap only for flagged bad subints/edges or nsub=1 archives. Record the mask and compare before/after S/N.\n"
             "4. After the run call quality_check on the cleaned archive and act on its recommendations (e.g. low S/N -> profile_optimize/pdmp).\n"
             "5. Reference all products by artifact ID; report the key numbers from structured results at each step; never invent unmeasured values."
         ),
@@ -60,10 +60,10 @@ _DEFS: dict[str, PromptDef] = {
         template=(
             "Please analyze the radio-frequency interference in {archive}.\n\n"
             "Requirements:\n"
-            "1. Run an RFI scan first; report the bad-channel fraction and a suggested mask (with plot).\n"
-            "2. Discuss astronomical plausibility: broadband bursts, persistent narrowband signals, on-pulse vs off-pulse differences.\n"
-            "3. Give zap recommendations (which channels and why); trial-zap a small range first to verify the impact.\n"
-            "4. After cleaning, re-assess profile quality (S/N change) and honestly report where the statistics are limiting."
+            "1. Run rfi_scan first (method=psrchive_median, threshold_sigma=3, scan_subints=true, generate_plot=true); report the bad-channel fraction, suggested mask and bad subints.\n"
+            "2. Follow the quality-first recommended RFI workflow: keep the time axis intact (never tscrunch before cleaning) and use rfi_clean on the same archive with zero_channels from suggested_mask.channels, threshold_sigma=3, weighting=inverse_variance; use rfi_zap only for flagged bad subints (subints=subint_scan.bad_subints or tfzap), narrow-band/edge masks, or an nsub=1 archive where time-aware cleaning is impossible.\n"
+            "3. Discuss astronomical plausibility: broadband bursts, persistent narrowband signals, on-pulse vs off-pulse differences; explain the chosen threshold and why.\n"
+            "4. Compare before/after S/N and width (profile_measure generate_plot=true on the uncleaned baseline and cleaned archive) and run quality_check; honestly report where the statistics are limiting."
         ),
     ),
     "catalog_to_ephemeris": PromptDef(
@@ -94,8 +94,9 @@ _DEFS: dict[str, PromptDef] = {
             "1. Call plan_processing with the goal and input (and pulsar_name if given); present the returned step plan, rationale, key assumptions, inputs/outputs and planned tool/command steps.\n"
             "2. STOP and ask the user to confirm or modify the plan. Do NOT call workflow_run or any state-changing/long processing tool until the user explicitly confirms (e.g. '确认', '开始', '执行', 'ok', 'go'). If the plan's required inputs are missing, ask for them first; if the user modifies the plan, show the updated plan and ask again.\n"
             "3. After confirmation, execute the plan in VISIBLE stages with workflow_run: before each stage/output write a short status line (stage/step number, what will run, how many items, expected output); after each response summarize what was done, key artifact IDs and what is next. Parallelize independent items with foreach + parallel=true + max_concurrency (and optional per-item `steps` sub-workflows); never hide the whole plan inside one silent long workflow. If a job_id is returned, explain what is running and poll job_get with wait_s=30 while reporting updates. The server writes ./processed/ in the directory where Claude was launched (PWD/CLAUDE_PROJECT_DIR, else server cwd) (summary.md, structure.md, steps/, scripts/ key processing Python scripts, artifacts/, reproduction.sh); point the user there.\n"
-            "4. Call quality_check on the final archive (and standard_profile/par/tim when available); act on error-level issues and explain warning-level ones.\n"
-            "5. Report artifacts by ID, the final summary, the reproduction commands, the validation checks that passed or failed, and point to the process directory summary.md (default ./processed/summary.md with structure.md, steps/, scripts/, artifacts/ and reproduction.sh). Consult pulsar://docs/handbook for parameter choices."
+            "4. If the request concerns RFI (消干扰/消除RFI/clean RFI), follow the quality-first RFI order from pulsar://docs/rfi: preserve the time/sub-integration axis (never tscrunch before cleaning), rfi_scan -> rfi_clean on the same archive (zero_channels from scan.suggested_mask.channels, threshold_sigma=3, weighting=inverse_variance) -> rfi_zap only for flagged bad subints/edges or nsub=1 archives; for multi-subband, per-subband time merge keeping subints -> parallel scan/clean -> cross-subband frequency merge (append_frequency=true + const_phase=true). Put this recommended order in the plan even if the user wording suggests compressing time first, and explain why.\n"
+            "5. Call quality_check on the final archive (and standard_profile/par/tim when available); act on error-level issues and explain warning-level ones.\n"
+            "6. Report artifacts by ID, the final summary, the reproduction commands, the validation checks that passed or failed, and point to the process directory summary.md (default ./processed/summary.md with structure.md, steps/, scripts/, artifacts/ and reproduction.sh). Consult pulsar://docs/handbook for parameter choices."
         ),
     ),
     "compare_timing_models": PromptDef(

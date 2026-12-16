@@ -4460,7 +4460,7 @@ MCP `tools/call` 返回：
 
 ### 5.33 `pipeline_reduce`
 
-**用途**：一次调用完成归约链，组合现有工具：`inspect`（archive_inspect）-> `fold`（dedisperse/dspsr；DM 来自 `pulsar_name`（自动从目录导出 ephemeris）、`ephemeris`（par 文件/artifact）或显式 `dm`；`fold=false` 时跳过，用于已折叠输入）-> `rfi_scan`（`rfi_strategy=zap` 时追加 `rfi_zap` 自动掩码；`scan` 只报告不消除；`none` 全部跳过）-> `standard`（profile_standardize，`build_standard=true` 时）-> `measure`（profile_measure，`measure=true` 时）。组合工具规则：每一步在 `steps` 里报告自身 `status`（`ok`/`skipped`/`failed`）与 artifact；某步失败即停止链条，后续步骤报 skipped，`succeeded=false` 并以 `W_PIPELINE_STEP_FAILED` 警告携带原因——已完成的 artifact 仍然可用，直接重试相同输入即可。`final_archive` 是链上最后一个 archive artifact（折叠 -> 消噪后）；`standard_profile` 与测量指标/图一并返回。
+**用途**：一次调用完成归约链，组合现有工具：`inspect`（archive_inspect）-> `fold`（dedisperse/dspsr；DM 来自 `pulsar_name`（自动从目录导出 ephemeris）、`ephemeris`（par 文件/artifact）或显式 `dm`；`fold=false` 时跳过，用于已折叠输入）-> 质量优先 RFI：默认 `rfi_scan` -> `rfi_clean`（`rfi_strategy=clean`：zero_channels 来自 scan、时间维 median/MAD 裁切、逆方差权重；清洗前禁止 tscrunch）；`scan` 只报告不消除；`zap` 为旧版自动 `rfi_zap`；`none` 全部跳过 -> `standard`（profile_standardize，`build_standard=true` 时）-> `measure`（profile_measure，`measure=true` 时）。组合工具规则：每一步在 `steps` 里报告自身 `status`（`ok`/`skipped`/`failed`）与 artifact；某步失败即停止链条，后续步骤报 skipped，`succeeded=false` 并以 `W_PIPELINE_STEP_FAILED` 警告携带原因——已完成的 artifact 仍然可用，直接重试相同输入即可。`final_archive` 是链上最后一个 archive artifact（折叠 -> 清洗/消噪后）；`standard_profile` 与测量指标/图一并返回。
 
 **后端**：组合（archive_inspect / dspsr / paz / pam / psrstat）
 **长任务**：是
@@ -4511,10 +4511,11 @@ MCP `tools/call` 返回：
       "enum": [
         "none",
         "scan",
+        "clean",
         "zap"
       ],
-      "default": "zap",
-      "description": "RFI handling: report only (scan), auto-zap the suspicious channels (zap), or skip (none)"
+      "default": "clean",
+      "description": "Recommended default 'clean': rfi_scan then rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights); 'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
     },
     "rfi_method": {
       "enum": [
@@ -5110,7 +5111,7 @@ MCP `tools/call` 返回：
 
 ### 5.38 `plan_processing`
 
-**用途**：面向复杂工作流的专家规划器。给定 `goal`（`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_clean`）和实际输入数据，先检查输入（已折叠 archive 读取格式/维度/源/频率/DM），从头部或文件名推断脉冲星名，返回可直接作为 `workflow_run` 的 `steps` 参数使用的步骤计划，附带每步 `rationale`、`validation` 校验点（如 `measure.metrics.snr > 8`、`toa.n_toas > 0`、`fit.fit.reduced_chi2 close to 1`）与 `suggestions`。原始数据得到 dspsr `fold` 步骤（`nchan`/`nbin` 默认 1024，给 `cuda` 时透传）；已折叠档案 `goal=timing` 串联 `ephemeris_export -> profile_standardize -> toa_extract -> timing_fit -> timing_diagnose`；`goal=polarization` 串联 `polarization_calibrate -> rotation_measure_fit -> rvm_fit`；其他目标遵循手册配方（`pulsar://docs/handbook`）。缺少脉冲星名/DM 来源、输入已折叠、缺少 calibrator、sub-integration 过少等都有警告。只读：不执行处理，不产生 artifact。
+**用途**：专家规划器 + 模糊意图匹配器，用于复杂流程。给定 `goal`（`auto`、`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_scan`、`rfi_clean`）、实际输入数据（archive、原始数据、artifact ID 或子带目录）以及可选的用户原始表述 `request`，它会用同义词关键词与流程特征（多子带、时间累加、逐通道、前后对比）模糊匹配含糊/口语化的中英文请求（如 `消干扰`、`弄干净点`、`合并子带出成品`、`前后对比`），返回 `intent`（`matched_goal`、`confidence`、`ambiguous`、`matched_keywords`、`features`、`workflow`、`recommended_tools`、`sequence`、`notes`、`alternatives`）。`goal=auto` 时以匹配到的目标生成计划；无法确定时返回空步骤与 `W_PLAN_AMBIGUOUS`，让助手先做简短澄清。它会检查已折叠 archive（格式/维度/源/频率/DM）、推断脉冲星名，并返回可直接传给 `workflow_run` 的 `steps` 列表，附 `rationale`、`validation` 检查点与 `suggestions`。简单步骤使用 `id`/`tool`/`args`；子带目录输入生成并行 `foreach` 步骤及每项子流程：逐子带 `archive_merge`（保留 sub-integration）-> 并行 `rfi_scan -> rfi_clean`（质量优先 RFI；清洗前禁止 tscrunch）-> 跨子带 `archive_merge append_frequency=true + const_phase=true` -> 未清洗时间压缩基线 -> 前后 `profile_measure` + RFI 掩码图 + `quality_check` -> 可选 `archive_split per_channel=1`。单文件原始输入会加入 dspsr `fold` 步骤；RFI 目标默认质量优先顺序（`rfi_scan -> rfi_clean`，`zero_channels` 来自 scan，逆方差权重，`rfi_zap` 仅用于坏 subint/边带）；`goal=rfi_scan` 为只读诊断；timing/polarization/single_pulse/stability 遵循手册配方。警告会提示缺少脉冲星名/DM 来源、输入已折叠、缺少校准文件、子积分过少以及逐通道拆分数量。只读：不执行处理也不产生 artifact。
 
 **后端**：psrmcp（规划器；元数据检查委托 psrchive/psrcat）
 **长任务**：否
@@ -5124,24 +5125,27 @@ MCP `tools/call` 返回：
   "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
   "type": "object",
   "required": [
-    "goal",
     "input"
   ],
   "properties": {
     "goal": {
       "enum": [
+        "auto",
         "fold",
         "reduce",
         "timing",
         "polarization",
         "single_pulse",
         "stability",
+        "rfi_scan",
         "rfi_clean"
       ],
-      "type": "string"
+      "default": "auto",
+      "type": "string",
+      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)"
     },
     "input": {
-      "description": "Data file (raw .dada/.fil or folded archive) or artifact ID",
+      "description": "Data file (raw .dada/.fil or folded archive), subband directory (for multi-subband plans), or artifact ID",
       "type": "string"
     },
     "root": {
@@ -5261,6 +5265,19 @@ MCP `tools/call` 返回：
       ],
       "default": null,
       "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals"
     }
   },
   "additionalProperties": false
@@ -5283,11 +5300,16 @@ MCP `tools/call` 返回：
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "tool", "args"],
+        "required": ["id"],
         "properties": {
           "id": {"type": "string"},
-          "tool": {"type": "string"},
-          "args": {"type": "object", "additionalProperties": true}
+          "tool": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "args": {"type": "object", "additionalProperties": true},
+          "foreach": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "item_var": {"type": "string"},
+          "parallel": {"type": "boolean"},
+          "max_concurrency": {"type": "integer"},
+          "steps": {"anyOf": [{"type": "array", "items": {"type": "object", "additionalProperties": true}}, {"type": "null"}]}
         },
         "additionalProperties": false
       }
@@ -5295,6 +5317,7 @@ MCP `tools/call` 返回：
     "rationale": {"type": "array", "items": {"type": "string"}},
     "validation": {"type": "array", "items": {"type": "string"}},
     "suggestions": {"type": "array", "items": {"type": "string"}},
+    "intent": {"type": "object", "additionalProperties": true},
     "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
   },
   "additionalProperties": false
@@ -5309,7 +5332,7 @@ MCP `tools/call` 返回：
 
 ### 5.39 `quality_check`
 
-**用途**：评估 archive（可选标准轮廓、par、tim）的处理质量并给出可执行的下一步建议。内部委托 `archive_inspect`（维度/源/频率/DM）、`profile_measure`（S/N、宽度）、`rfi_scan`（逐通道 S/N 离群比例）、`archive_compare`（给定 `standard_profile` 时给出加权归约卡方），读取 `par` 的 DM 行并与头部 DM 比较（差异 >1% 报 `W_QC_DM_MISMATCH`），统计 `tim` 中可解析的 TOA 数（0 个报 `E_QC_NO_TOAS`）。规则化问题及级别：`W_QC_VERY_LOW_SNR`（S/N<4，error）/`W_QC_LOW_SNR`（<8，warning）、`W_QC_SINGLE_CHANNEL`（nchan<=1）、`W_QC_NO_FULL_STOKES`（npol<4）、`W_QC_SINGLE_SUBINT`（nsub<2）、`W_QC_MANY_RFI`（>20% 通道被标）/`W_QC_MOSTLY_RFI`（>50%，error）、`W_QC_STANDARD_MISMATCH`（chi^2>2）。存在 error 级问题时 `ok=false`。只读：只调用只读检查，不产生 artifact。在 `workflow_run`/`pipeline_reduce` 之后调用，并按 `recommendations` 行动（如低 S/N → `profile_optimize` pdmp；高 RFI → `rfi_scan`/`rfi_zap`）。
+**用途**：评估 archive（可选标准轮廓、par、tim）的处理质量并给出可执行的下一步建议。内部委托 `archive_inspect`（维度/源/频率/DM）、`profile_measure`（S/N、宽度）、`rfi_scan`（逐通道 S/N 离群比例）、`archive_compare`（给定 `standard_profile` 时给出加权归约卡方），读取 `par` 的 DM 行并与头部 DM 比较（差异 >1% 报 `W_QC_DM_MISMATCH`），统计 `tim` 中可解析的 TOA 数（0 个报 `E_QC_NO_TOAS`）。规则化问题及级别：`W_QC_VERY_LOW_SNR`（S/N<4，error）/`W_QC_LOW_SNR`（<8，warning）、`W_QC_SINGLE_CHANNEL`（nchan<=1）、`W_QC_NO_FULL_STOKES`（npol<4）、`W_QC_SINGLE_SUBINT`（nsub<2）、`W_QC_MANY_RFI`（>20% 通道被标）/`W_QC_MOSTLY_RFI`（>50%，error）、`W_QC_STANDARD_MISMATCH`（chi^2>2）。存在 error 级问题时 `ok=false`。只读：只调用只读检查，不产生 artifact。在 `workflow_run`/`pipeline_reduce` 之后调用，并按 `recommendations` 行动（如低 S/N → `profile_optimize` pdmp；高 RFI → `rfi_scan` -> `rfi_clean`，仅坏 subint/边带再用 `rfi_zap`）。
 
 **后端**：组合（archive_inspect / profile_measure / rfi_scan / archive_compare）
 **长任务**：否

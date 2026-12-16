@@ -122,7 +122,29 @@ def _path_error(expr: str, walked: str, msg: str, node: Any) -> PsrmcpError:
 
 def _lookup(expr: str, results: dict[str, Any]) -> Any:
     parts = expr.split(".")
-    step_id = parts[0]
+    head = parts[0]
+    if head.endswith("[*]"):
+        # wildcard over a top-level foreach result list:
+        # ${step[*].artifact.artifact_id} -> [id1, id2, ...]
+        step_id = head[:-3]
+        if step_id not in results:
+            raise PsrmcpError(
+                ErrorCode.INVALID_INPUT,
+                f"workflow placeholder ${{{expr}}}: step {step_id!r} has no result yet "
+                f"(available: {', '.join(results) or 'none'})",
+                hint="reference an earlier step id, e.g. ${fold.artifact.artifact_id}",
+            )
+        node = results[step_id]
+        if not isinstance(node, list):
+            raise PsrmcpError(
+                ErrorCode.INVALID_INPUT,
+                f"workflow placeholder ${{{expr}}}: step {step_id!r} is not a list "
+                f"(got {type(node).__name__}); ${step_id}[*] is only for foreach steps",
+            )
+        if not parts[1:]:
+            return node
+        return [_walk(item, parts[1:], expr, f"{step_id}[*]") for item in node]
+    step_id = head
     if step_id not in results:
         raise PsrmcpError(
             ErrorCode.INVALID_INPUT,

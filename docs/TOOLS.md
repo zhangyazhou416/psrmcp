@@ -4460,7 +4460,7 @@ Semantic validation:
 
 ### 5.33 `pipeline_reduce`
 
-**Purpose**: One-call reduction chain composing existing tools: `inspect` (archive_inspect) -> `fold` (dedisperse/dspsr; DM from `pulsar_name` with catalogue auto-export, `ephemeris` par file/artifact, or explicit `dm`; skipped entirely when `fold=false` for already-folded input) -> `rfi_scan` (+ `rfi_zap` with an auto mask when `rfi_strategy=zap`; `scan` reports without zapping; `none` skips both) -> `standard` (profile_standardize, when `build_standard=true`) -> `measure` (profile_measure, when `measure=true`). Composite-tool rule: every step reports its own `status` (`ok`/`skipped`/`failed`) and artifact in `steps`; a failed step stops the chain, later steps are reported as skipped, `succeeded=false` and a `W_PIPELINE_STEP_FAILED` warning carries the cause — completed artifacts remain usable and the same inputs can simply be retried. `final_archive` is the last archive artifact of the chain (folded -> zapped); `standard_profile` and the measurement metrics/plot ride along.
+**Purpose**: One-call reduction chain composing existing tools: `inspect` (archive_inspect) -> `fold` (dedisperse/dspsr; DM from `pulsar_name` with catalogue auto-export, `ephemeris` par file/artifact, or explicit `dm`; skipped entirely when `fold=false` for already-folded input) -> quality-first RFI: `rfi_scan` -> `rfi_clean` by default (`rfi_strategy=clean`: zero_channels from scan, time-aware clipping, inverse-variance weights; never tscrunch before cleaning); `scan` reports without cleaning; `zap` uses legacy auto `rfi_zap`; `none` skips both -> `standard` (profile_standardize, when `build_standard=true`) -> `measure` (profile_measure, when `measure=true`). Composite-tool rule: every step reports its own `status` (`ok`/`skipped`/`failed`) and artifact in `steps`; a failed step stops the chain, later steps are reported as skipped, `succeeded=false` and a `W_PIPELINE_STEP_FAILED` warning carries the cause — completed artifacts remain usable and the same inputs can simply be retried. `final_archive` is the last archive artifact of the chain (folded -> cleaned/zapped); `standard_profile` and the measurement metrics/plot ride along.
 
 **Backend**: composite (archive_inspect / dspsr / paz / pam / psrstat)
 **Long-running**: yes
@@ -4511,10 +4511,11 @@ Semantic validation:
       "enum": [
         "none",
         "scan",
+        "clean",
         "zap"
       ],
-      "default": "zap",
-      "description": "RFI handling: report only (scan), auto-zap the suspicious channels (zap), or skip (none)"
+      "default": "clean",
+      "description": "Recommended default 'clean': rfi_scan then rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights); 'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
     },
     "rfi_method": {
       "enum": [
@@ -5110,7 +5111,7 @@ Semantic validation:
 
 ### 5.38 `plan_processing`
 
-**Purpose**: Expert planner for complex workflows. Given a `goal` (`fold`, `reduce`, `timing`, `polarization`, `single_pulse`, `stability`, `rfi_clean`) and the actual input data, it inspects folded archives (format/dimensions/source/frequency/DM), infers the pulsar name from the header or filename, and returns a ready-to-run `workflow_run` step list (`steps`, usable verbatim as the `steps` argument) with per-step `rationale`, `validation` checkpoints (e.g. `measure.metrics.snr > 8`, `toa.n_toas > 0`, `fit.fit.reduced_chi2 close to 1`) and `suggestions`. Raw inputs get a dspsr `fold` step with `nchan`/`nbin` (defaults 1024) and `cuda` when supplied; folded inputs with `goal=timing` chain `ephemeris_export -> profile_standardize -> toa_extract -> timing_fit -> timing_diagnose`; `goal=polarization` chains `polarization_calibrate -> rotation_measure_fit -> rvm_fit`; other goals follow the handbook recipes (`pulsar://docs/handbook`). Warnings flag missing pulsar names/DM sources, already-folded inputs, missing calibrators and too few sub-integrations. Read-only: it runs no processing and creates no artifacts.
+**Purpose**: Expert planner + fuzzy intent matcher for complex workflows. Given a `goal` (`auto`, `fold`, `reduce`, `timing`, `polarization`, `single_pulse`, `stability`, `rfi_scan`, `rfi_clean`), the actual input data (archive, raw data, artifact ID, or a subband directory) and optionally the user's original wording in `request`, it fuzzy-matches vague/colloquial Chinese and English phrasing (`消干扰`, `弄干净点`, `合并子带出成品`, `前后对比`, ...) against synonym keywords and workflow features (multi-subband, time accumulation, per-channel, comparison), returning `intent` (`matched_goal`, `confidence`, `ambiguous`, `matched_keywords`, `features`, `workflow`, `recommended_tools`, `sequence`, `notes`, `alternatives`). With `goal=auto` the matched goal drives the plan; ambiguous wording yields no steps and `W_PLAN_AMBIGUOUS` so the assistant asks a short clarification. It inspects folded archives (format/dimensions/source/frequency/DM), infers the pulsar name, and returns a ready-to-run `workflow_run` step list (`steps`, usable verbatim) with `rationale`, `validation` checkpoints and `suggestions`. Simple steps use `id`/`tool`/`args`; subband-directory inputs produce parallel `foreach` steps with per-item sub-workflows: per-subband `archive_merge` preserving sub-integrations -> parallel `rfi_scan -> rfi_clean` (quality-first RFI; never tscrunch before cleaning) -> cross-subband `archive_merge append_frequency=true + const_phase=true` -> uncleaned time-compressed baseline -> before/after `profile_measure` + RFI mask plot + `quality_check` -> optional `archive_split per_channel=1`. Raw single inputs get a dspsr `fold` step; RFI goals use the quality-first order (`rfi_scan -> rfi_clean`, `zero_channels` from scan, inverse-variance weights, `rfi_zap` only for bad subints/edges); `goal=rfi_scan` is a read-only diagnosis; timing/polarization/single_pulse/stability follow the handbook recipes. Warnings flag missing pulsar names/DM sources, already-folded inputs, missing calibrators, too few sub-integrations and per-channel split volume. Read-only: it runs no processing and creates no artifacts.
 
 **Backend**: psrmcp (planner; metadata inspection via psrchive/psrcat)
 **Long-running**: no
@@ -5124,24 +5125,27 @@ Semantic validation:
   "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
   "type": "object",
   "required": [
-    "goal",
     "input"
   ],
   "properties": {
     "goal": {
       "enum": [
+        "auto",
         "fold",
         "reduce",
         "timing",
         "polarization",
         "single_pulse",
         "stability",
+        "rfi_scan",
         "rfi_clean"
       ],
-      "type": "string"
+      "default": "auto",
+      "type": "string",
+      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)"
     },
     "input": {
-      "description": "Data file (raw .dada/.fil or folded archive) or artifact ID",
+      "description": "Data file (raw .dada/.fil or folded archive), subband directory (for multi-subband plans), or artifact ID",
       "type": "string"
     },
     "root": {
@@ -5261,6 +5265,19 @@ Semantic validation:
       ],
       "default": null,
       "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals"
     }
   },
   "additionalProperties": false
@@ -5283,11 +5300,16 @@ Semantic validation:
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "tool", "args"],
+        "required": ["id"],
         "properties": {
           "id": {"type": "string"},
-          "tool": {"type": "string"},
-          "args": {"type": "object", "additionalProperties": true}
+          "tool": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "args": {"type": "object", "additionalProperties": true},
+          "foreach": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+          "item_var": {"type": "string"},
+          "parallel": {"type": "boolean"},
+          "max_concurrency": {"type": "integer"},
+          "steps": {"anyOf": [{"type": "array", "items": {"type": "object", "additionalProperties": true}}, {"type": "null"}]}
         },
         "additionalProperties": false
       }
@@ -5295,6 +5317,7 @@ Semantic validation:
     "rationale": {"type": "array", "items": {"type": "string"}},
     "validation": {"type": "array", "items": {"type": "string"}},
     "suggestions": {"type": "array", "items": {"type": "string"}},
+    "intent": {"type": "object", "additionalProperties": true},
     "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
   },
   "additionalProperties": false
@@ -5309,7 +5332,7 @@ Semantic validation:
 
 ### 5.39 `quality_check`
 
-**Purpose**: Assess the processing quality of an archive (and optionally a standard profile, par and tim) and return actionable next steps. It delegates to `archive_inspect` (dimensions/source/frequency/DM), `profile_measure` (S/N, width), `rfi_scan` (per-channel S/N outlier fraction), `archive_compare` (weighted reduced chi^2 against `standard_profile` when given), reads the `par` DM line and compares it with the archive header DM (>1% difference -> `W_QC_DM_MISMATCH`), and counts parseable TOAs in `tim` (0 -> `E_QC_NO_TOAS`). Rule-based issues with severities: `W_QC_VERY_LOW_SNR` (S/N<4, error) / `W_QC_LOW_SNR` (<8, warning), `W_QC_SINGLE_CHANNEL` (nchan<=1), `W_QC_NO_FULL_STOKES` (npol<4), `W_QC_SINGLE_SUBINT` (nsub<2), `W_QC_MANY_RFI` (>20% channels flagged) / `W_QC_MOSTLY_RFI` (>50%, error), `W_QC_STANDARD_MISMATCH` (chi^2>2). `ok=false` when any error-severity issue exists. Read-only: it dispatches only read-only checks and creates no artifacts. Call it after `workflow_run` / `pipeline_reduce` and act on `recommendations` (e.g. low S/N -> `profile_optimize` pdmp; high RFI -> `rfi_scan`/`rfi_zap`).
+**Purpose**: Assess the processing quality of an archive (and optionally a standard profile, par and tim) and return actionable next steps. It delegates to `archive_inspect` (dimensions/source/frequency/DM), `profile_measure` (S/N, width), `rfi_scan` (per-channel S/N outlier fraction), `archive_compare` (weighted reduced chi^2 against `standard_profile` when given), reads the `par` DM line and compares it with the archive header DM (>1% difference -> `W_QC_DM_MISMATCH`), and counts parseable TOAs in `tim` (0 -> `E_QC_NO_TOAS`). Rule-based issues with severities: `W_QC_VERY_LOW_SNR` (S/N<4, error) / `W_QC_LOW_SNR` (<8, warning), `W_QC_SINGLE_CHANNEL` (nchan<=1), `W_QC_NO_FULL_STOKES` (npol<4), `W_QC_SINGLE_SUBINT` (nsub<2), `W_QC_MANY_RFI` (>20% channels flagged) / `W_QC_MOSTLY_RFI` (>50%, error), `W_QC_STANDARD_MISMATCH` (chi^2>2). `ok=false` when any error-severity issue exists. Read-only: it dispatches only read-only checks and creates no artifacts. Call it after `workflow_run` / `pipeline_reduce` and act on `recommendations` (e.g. low S/N -> `profile_optimize` pdmp; high RFI -> `rfi_scan` -> `rfi_clean`, plus `rfi_zap` only for bad subints/edges).
 
 **Backend**: composite (archive_inspect / profile_measure / rfi_scan / archive_compare)
 **Long-running**: no

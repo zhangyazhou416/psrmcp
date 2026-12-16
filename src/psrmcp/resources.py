@@ -27,7 +27,7 @@ _DOCS: dict[str, str] = {
         "# Single-observation pulsar reduction workflow\n\n"
         "1. `data_find` locates raw data; `archive_inspect` inspects metadata.\n"
         "2. `dedisperse` dedisperses (DM required: from the archive header, an ephemeris, or dm_override).\n"
-        "3. `rfi_scan` measures robust per-channel (snr/off:rms/off:rsd) and per-subint statistics; `rfi_zap` flags/cleans channels or applies automatic methods (channel_median, tfzap, lawn_mow, snr_cutoff, mean_offset).\n"
+        "3. Quality-first RFI: keep the time axis intact and run `rfi_scan` (robust per-channel snr/off:rms/off:rsd + subint_scan), then `rfi_clean` on the same archive with zero_channels from `suggested_mask.channels` (per-bin time-domain clipping + TSUBINT-weighted time accumulation + inverse-variance weights); add `rfi_zap` only for bad subints (subints from subint_scan.bad_subints or tfzap), narrow-band masks, or single-subint archives. Never tscrunch before cleaning.\n"
         "4. `profile_standardize` produces the standardized profile; `profile_measure` measures S/N and width.\n"
         "5. Reference all products by artifact ID; for long tasks use execution_mode=auto; if a job_id is returned, call job_get with wait_s (e.g. 30) instead of rapid polling.\n\n"
         "Safety constraint: inputs may only be workspace whitelisted paths or artifact IDs; do not pass absolute paths to files outside read_roots."
@@ -47,6 +47,15 @@ _DOCS: dict[str, str] = {
     ),
     "rfi": (
         "# RFI handling guide\n\n"
+        "## Recommended default (quality-first, use whenever the user says 消干扰/消除RFI/clean RFI)\n"
+        "1. Preserve the time/sub-integration axis until cleaning is done: never tscrunch/time-compress a multi-subint archive before `rfi_scan`/`rfi_clean`.\n"
+        "2. `rfi_scan` (method=psrchive_median, threshold_sigma=3, scan_subints=true): per-channel `snr`/`off:rms`/`off:rsd` + bad_subints; keep suggested_mask.channels and subint_scan.bad_subints.\n"
+        "3. `rfi_clean` on the SAME archive with zero_channels=scan.suggested_mask.channels, threshold_sigma=3, weighting=inverse_variance: per-bin median/MAD clipping across sub-integrations, TSUBINT-weighted averaging to one sub-integration (time-accumulated product), inverse-variance channel weights.\n"
+        "4. `rfi_zap` only as a supplement: zero flagged bad subints (`subints=scan.statistics.subint_scan.bad_subints`, `paz -w`) or use `mask.auto.method=tfzap` for time-frequency RFI; mask band edges/frequency_ranges_mhz; for nsub=1 archives channel zapping is the fallback (scan first). Never replace time-aware rfi_clean with channel-only zapping.\n"
+        "5. Multi-subband: per subband `archive_merge` time archives with globs while KEEPING sub-integrations, then parallel (`workflow_run` foreach parallel=true) `rfi_scan` -> optional `rfi_zap` for bad subints/edges -> `rfi_clean`; combine cleaned subbands with `archive_merge` append_frequency=true + const_phase=true. Each `rfi_clean` output is already nsub=1 multi-channel time-accumulated data.\n"
+        "6. Validate before/after: `profile_measure` S/N+width on uncleaned baseline vs cleaned archive (generate_plot=true for both profile plots), `rfi_scan generate_plot=true` for the mask plot, and `quality_check`; optimize for the best final S/N/profile.\n"
+        "7. Use psrmcp tools only — never ad-hoc shell/Python for RFI cleaning.\n\n"
+        "## Tool details\n"
         "- `rfi_scan` (default method=psrchive_median) measures per-channel `snr`, `off:rms` and "
         "`off:rsd` in ONE psrstat chan-loop call and flags dead/missing channels plus robust MAD "
         "high outliers of `off:rms` (falls back to S/N MAD if off:rms is unavailable). For "
@@ -93,12 +102,15 @@ _DOCS: dict[str, str] = {
         "{\n"
         "  \"steps\": [\n"
         "    {\"id\": \"fold\", \"tool\": \"dedisperse\", \"args\": {\"input\": \"J0437-4715.dada\", \"ephemeris\": \"J0437-4715\", \"nchan\": 1024, \"cuda\": \"0\"}},\n"
-        "    {\"id\": \"zap\", \"tool\": \"rfi_zap\", \"args\": {\"archive\": \"${fold.artifact.artifact_id}\", \"mask\": {\"auto\": {\"method\": \"psrchive_median\", \"threshold_sigma\": 3.0}}}},\n"
-        "    {\"id\": \"std\", \"tool\": \"profile_standardize\", \"args\": {\"archive\": \"${zap.artifact.artifact_id}\"}},\n"
-        "    {\"id\": \"measure\", \"tool\": \"profile_measure\", \"args\": {\"archive\": \"${zap.artifact.artifact_id}\", \"standard_profile\": \"${std.artifact.artifact_id}\"}}\n"
+        "    {\"id\": \"scan\", \"tool\": \"rfi_scan\", \"args\": {\"archive\": \"${fold.artifact.artifact_id}\", \"method\": \"psrchive_median\", \"threshold_sigma\": 3.0, \"scan_subints\": true, \"generate_plot\": false}},\n"
+        "    {\"id\": \"clean\", \"tool\": \"rfi_clean\", \"args\": {\"archive\": \"${fold.artifact.artifact_id}\", \"zero_channels\": \"${scan.suggested_mask.channels}\", \"threshold_sigma\": 3.0, \"weighting\": \"inverse_variance\"}},\n"
+        "    {\"id\": \"std\", \"tool\": \"profile_standardize\", \"args\": {\"archive\": \"${clean.artifact.artifact_id}\"}},\n"
+        "    {\"id\": \"measure\", \"tool\": \"profile_measure\", \"args\": {\"archive\": \"${clean.artifact.artifact_id}\", \"standard_profile\": \"${std.artifact.artifact_id}\"}}\n"
         "  ]\n"
         "}\n"
-        "```\n\n"
+        "```\n"
+        "Quality-first RFI order: scan -> clean while the time axis is intact; add rfi_zap only for "
+        "flagged bad subints/narrow masks or nsub=1 archives. Never tscrunch before rfi_scan/rfi_clean.\n\n"
         "## Ephemeris, standard profile, TOAs, timing fit, diagnostics\n"
         "```json\n"
         "{\n"
@@ -121,17 +133,22 @@ _DOCS: dict[str, str] = {
         "}\n"
         "```\n\n"
         "## Multi-subband batch reduction (many folded archives per subband)\n"
-        "- Use `data_find` to enumerate subband directories, then per subband "
+        "- Use `data_find`/`archive_inspect` to enumerate subband directories and dimensions, then per subband "
         "`archive_merge` with `archives: [\"4532/*.ar\"]` (glob patterns are expanded and sorted; "
-        "up to 10000 files) to combine the time integrations.\n"
-        "- Run `rfi_scan` (robust channel stats + subint_scan) and `rfi_zap` "
-        "(`mask.auto.method=psrchive_median|channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset`; "
-        "`subints`/`frequency_ranges_mhz`/`edge_percent` for manual masks).\n"
-        "- Run `rfi_clean` to clip time-domain/phase-bin outliers across sub-integrations, "
-        "TSUBINT-average to one sub-integration, and write inverse-variance channel weights "
-        "(pass `zero_channels` from `rfi_scan` suggested_mask.channels; optional "
-        "`off_phase_ranges`; threshold_sigma default 3). It already produces one subint.\n"
-        "- Combine subbands with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`).\n"
+        "up to 10000 files) to combine the time integrations, KEEPING all sub-integrations "
+        "(do NOT tscrunch before RFI cleaning).\n"
+        "- Recommended quality-first RFI order per subband: `rfi_scan` "
+        "(method=psrchive_median, threshold_sigma=3, scan_subints=true; gives per-channel "
+        "snr/off:rms/off:rsd + bad_subints) -> optional `rfi_zap` only for flagged bad subints "
+        "(`subints`) / narrow-band `frequency_ranges_mhz`/`edge_percent` / automatic methods "
+        "(`channel_median|tfzap|lawn_mow|snr_cutoff|mean_offset`) -> `rfi_clean` on the "
+        "time-resolved archive with `zero_channels: ${scan.suggested_mask.channels}`, "
+        "threshold_sigma=3, weighting=inverse_variance. `rfi_clean` clips per-bin outliers "
+        "across sub-integrations, TSUBINT-averages to one sub-integration (time-accumulated "
+        "product), and writes inverse-variance channel weights. Never replace it with "
+        "channel-only zapping when multiple subints exist.\n"
+        "- Combine cleaned subbands with `archive_merge` `append_frequency=true` + `const_phase=true` (`psradd -R -const_phase`) to get the final nsub=1 multi-channel product.\n"
+        "- Before/after comparison: build the uncleaned time-compressed baseline of the same shape, run `profile_measure` with generate_plot=true (S/N, width) on before and after, `rfi_scan` generate_plot=true for the RFI mask plot, and `quality_check`; choose parameters for the best final S/N/profile.\n"
         "- Do not replace these steps with ad-hoc shell/Python unless psrmcp lacks a required "
         "operation; if a gap exists, report it explicitly.\n"
         "- Parallel execution: independent items (subbands, channels, epochs, archive groups) "
@@ -241,6 +258,15 @@ long workflow or job.
 - Check after fold: dimensions match the request (nchan/nbin/npol), warnings empty.
 
 ## 2. RFI handling
+**Quality-first RFI default (whenever the user asks 消干扰/消除RFI/clean RFI)**: keep the
+time/sub-integration axis until cleaning is complete (never tscrunch first). Run
+`rfi_scan` -> `rfi_clean` on the SAME archive (zero_channels from scan.suggested_mask.channels,
+threshold_sigma=3, weighting=inverse_variance) -> `rfi_zap` only for flagged bad subints
+(`subint_scan.bad_subints`), tfzap/band edges, or nsub=1 archives. For multi-subband:
+per-subband time `archive_merge` keeping subints -> parallel scan/zap-if-needed/clean ->
+cross-subband `archive_merge` append_frequency=true + const_phase=true; `rfi_clean` already
+yields nsub=1. Validate before/after with profile_measure (S/N, width), RFI mask plot and
+quality_check. Aim for the best result (not fewest calls) and use psrmcp tools only.
 - `rfi_scan` (default psrchive_median) measures per-channel `snr`, `off:rms` and
   `off:rsd` in ONE psrstat chan-loop call and flags dead/missing channels plus robust
   MAD high outliers of `off:rms` (off-pulse RMS catches bandpass/RFI channels that S/N
@@ -265,11 +291,12 @@ long workflow or job.
   rfi_scan suggested_mask.channels; optional `off_phase_ranges` ([start,end] turns;
   empty = auto-detect). Works on PSRFITS or PSRARCHIVE (psrconv) and writes a new
   single-subint PSRFITS artifact.
-- Multi-subband/batch: merge archive groups with `archive_merge` using glob patterns in
-  `archives` (e.g. "4532/*.ar", up to 10000 files), clean each subband with
-  `rfi_scan`/`rfi_zap`/`rfi_clean`, integrate time with `archive_transform`
-  (tscrunch_to=1) or rely on rfi_clean, and merge subbands with
-  `archive_merge` append_frequency=true + const_phase=true (`psradd -R -const_phase`).
+- Multi-subband/batch: merge each subband's archive group with `archive_merge` using glob
+  patterns in `archives` (e.g. "4532/*.ar", up to 10000 files) KEEPING sub-integrations;
+  clean each subband in parallel with `rfi_scan` -> optional `rfi_zap` (bad subints/edges/
+  tfzap) -> `rfi_clean` (time-aware clipping + TSUBINT averaging to nsub=1 + inverse-variance
+  weights); do not tscrunch before cleaning; merge cleaned subbands with `archive_merge`
+  append_frequency=true + const_phase=true (`psradd -R -const_phase`).
 - Sanity gates: flagged fraction > 50% is an error-level problem (band/receiver issue,
   not just RFI); 20-50% warning. Re-scan after zapping and compare S/N.
 
@@ -328,8 +355,8 @@ long workflow or job.
 - `dynamic_spectra`: psrflux per-pulse flux table (sub-int x channel ASCII).
 
 ## 7. Quality gates and common failures
-- Low S/N -> profile_optimize (pdmp), longer integration, cleanup RFI, cuda for speed.
-- High RFI fraction -> rfi_scan/rfi_zap; re-check with quality_check.
+- Low S/N -> profile_optimize (pdmp), longer integration, cleanup RFI (quality-first: rfi_scan -> rfi_clean while time axis intact), cuda for speed.
+- High RFI fraction -> rfi_scan -> rfi_clean (plus rfi_zap only for bad subints/edges); re-check with quality_check.
 - Single channel (nchan=1) -> re-fold with nchan=1024; single subint -> multiple
   integrations for timing/weights.
 - DM mismatch between par and header > 1% -> refold at the par DM or edit the header.

@@ -1009,12 +1009,13 @@ def _fake_artifact(ctx, name):
                                  format_name="PSRARCHIVE", provenance=prov)
 
 
-def _install_fake_steps(monkeypatch, ctx, *, zap_fails=False, measure_fails=False):
+def _install_fake_steps(monkeypatch, ctx, *, clean_fails=False, measure_fails=False):
     from types import SimpleNamespace
 
     from psrmcp.models.results import Dimensions, MeasureMetrics, SuggestedMask
 
     folded = _fake_artifact(ctx, "folded.ar")
+    cleaned = _fake_artifact(ctx, "cleaned.ar")
     zapped = _fake_artifact(ctx, "zapped.ar")
     standard = _fake_artifact(ctx, "standard.ar")
 
@@ -1029,10 +1030,17 @@ def _install_fake_steps(monkeypatch, ctx, *, zap_fails=False, measure_fails=Fals
             suggested_mask=SuggestedMask(channels=[3, 7], n_channels=2, fraction=2 / 128),
             statistics={}, plot_artifact="art_plotfake")
 
-    async def fake_zap(ctx, inp, progress):
-        if zap_fails:
+    async def fake_clean(ctx, inp, progress):
+        if clean_fails:
             from psrmcp.errors import PsrmcpError, ErrorCode
-            raise PsrmcpError(ErrorCode.PROCESS_FAILED, "paz exploded")
+            raise PsrmcpError(ErrorCode.PROCESS_FAILED, "worker exploded")
+        return SimpleNamespace(
+            artifact=cleaned, n_subints_in=16, threshold_sigma=3.0, off_mode="auto",
+            off_bins=100, weighting="inverse_variance", zero_channels=[3, 7],
+            weights=SimpleNamespace(n_channels=128, n_zero=2, min=0.1, median=1.0, max=1.2),
+            median_keep_fraction=0.97, min_keep_fraction=0.8, noise_median=None, warnings=[])
+
+    async def fake_zap(ctx, inp, progress):
         return SimpleNamespace(artifact=zapped, n_channels_zapped=2, zapped_fraction=2 / 128,
                                warnings=[])
 
@@ -1048,10 +1056,11 @@ def _install_fake_steps(monkeypatch, ctx, *, zap_fails=False, measure_fails=Fals
     monkeypatch.setattr("psrmcp.tools.pipeline._inspect_step", fake_inspect)
     monkeypatch.setattr("psrmcp.tools.pipeline._fold_step", fake_fold)
     monkeypatch.setattr("psrmcp.tools.pipeline._rfi_scan_step", fake_scan)
+    monkeypatch.setattr("psrmcp.tools.pipeline._rfi_clean_step", fake_clean)
     monkeypatch.setattr("psrmcp.tools.pipeline._rfi_zap_step", fake_zap)
     monkeypatch.setattr("psrmcp.tools.pipeline._standardize_step", fake_standard)
     monkeypatch.setattr("psrmcp.tools.pipeline._measure_step", fake_measure)
-    return {"folded": folded, "zapped": zapped, "standard": standard}
+    return {"folded": folded, "cleaned": cleaned, "zapped": zapped, "standard": standard}
 
 
 async def test_pipeline_reduce_full_chain(ctx, registry, tmp_path, monkeypatch):
@@ -1063,7 +1072,7 @@ async def test_pipeline_reduce_full_chain(ctx, registry, tmp_path, monkeypatch):
     assert out.is_error is False, out.structured_content
     body = out.structured_content
     assert body["succeeded"] is True
-    assert body["final_archive"]["artifact_id"] == refs["zapped"].artifact_id
+    assert body["final_archive"]["artifact_id"] == refs["cleaned"].artifact_id
     assert body["standard_profile"]["artifact_id"] == refs["standard"].artifact_id
     assert body["rfi_report_artifact"] == "art_plotfake"
     assert body["measure_metrics"]["snr"] == 48.2
@@ -1071,7 +1080,7 @@ async def test_pipeline_reduce_full_chain(ctx, registry, tmp_path, monkeypatch):
     statuses = [(s["step"], s["status"]) for s in body["steps"]]
     assert statuses == [
         ("inspect", "ok"), ("fold", "ok"), ("rfi_scan", "ok"),
-        ("rfi_zap", "ok"), ("standard", "ok"), ("measure", "ok"),
+        ("rfi_clean", "ok"), ("standard", "ok"), ("measure", "ok"),
     ]
     assert body["warnings"] == []
 
@@ -1080,7 +1089,7 @@ async def test_pipeline_reduce_mid_chain_failure_keeps_steps(ctx, registry, tmp_
     """A failed step stops the chain but keeps completed artifacts; the
     remaining steps are reported as skipped (composite-tool rule)."""
     _archive_env(ctx, tmp_path)
-    _install_fake_steps(monkeypatch, ctx, zap_fails=True)
+    _install_fake_steps(monkeypatch, ctx, clean_fails=True)
 
     out = await registry.dispatch("pipeline_reduce", {
         "archive": "obs.ar", "pulsar_name": "J0332+5454", "execution_mode": "sync"})
@@ -1090,11 +1099,11 @@ async def test_pipeline_reduce_mid_chain_failure_keeps_steps(ctx, registry, tmp_
     statuses = {s["step"]: s["status"] for s in body["steps"]}
     assert statuses == {
         "inspect": "ok", "fold": "ok", "rfi_scan": "ok",
-        "rfi_zap": "failed", "standard": "skipped", "measure": "skipped",
+        "rfi_clean": "failed", "standard": "skipped", "measure": "skipped",
     }
     codes = [w["code"] for w in body["warnings"]]
     assert "W_PIPELINE_STEP_FAILED" in codes
-    assert "paz exploded" in [w["message"] for w in body["warnings"]][0]
+    assert "worker exploded" in [w["message"] for w in body["warnings"]][0]
 
 
 async def test_pipeline_reduce_minimal_plan_and_dm_source(ctx, registry, tmp_path, monkeypatch):
@@ -1110,7 +1119,7 @@ async def test_pipeline_reduce_minimal_plan_and_dm_source(ctx, registry, tmp_pat
     assert body["succeeded"] is True
     assert {s["step"]: s["status"] for s in body["steps"]} == {
         "inspect": "ok", "fold": "skipped", "rfi_scan": "skipped",
-        "rfi_zap": "skipped", "standard": "skipped", "measure": "skipped",
+        "rfi_clean": "skipped", "standard": "skipped", "measure": "skipped",
     }
     assert body["final_archive"] is None
 
@@ -1694,15 +1703,22 @@ async def test_plan_processing_raw_reduce(ctx, registry, tmp_path):
     assert body["input_summary"]["folded"] is False
     assert body["input_summary"]["source_name"] == "J0437-4715"
     ids = [s["id"] for s in body["steps"]]
-    assert ids == ["fold", "scan", "zap", "standard", "measure"]
+    assert ids == ["fold", "scan", "clean", "standard", "measure"]
     assert [s["tool"] for s in body["steps"]] == [
-        "dedisperse", "rfi_scan", "rfi_zap", "profile_standardize", "profile_measure"]
+        "dedisperse", "rfi_scan", "rfi_clean", "profile_standardize", "profile_measure"]
     fold = body["steps"][0]["args"]
     assert fold["input"] == "J0437-4715.dada"
     assert fold["nchan"] == 1024 and fold["nbin"] == 1024
     assert fold["ephemeris"] == "J0437-4715"  # inferred from filename
     assert fold["cuda"] == "0"
-    assert body["steps"][2]["args"]["archive"] == "${fold.artifact.artifact_id}"
+    scan = body["steps"][1]["args"]
+    assert scan["archive"] == "${fold.artifact.artifact_id}"
+    assert scan["scan_subints"] is True
+    clean = body["steps"][2]["args"]
+    assert clean["archive"] == "${fold.artifact.artifact_id}"
+    assert clean["zero_channels"] == "${scan.suggested_mask.channels}"
+    assert clean["weighting"] == "inverse_variance"
+    assert body["steps"][3]["args"]["archive"] == "${clean.artifact.artifact_id}"
     assert body["steps"][4]["args"]["standard_profile"] == "${standard.artifact.artifact_id}"
     assert len(body["rationale"]) == len(body["steps"]) == 5
     assert body["validation"] and body["suggestions"]
@@ -1857,8 +1873,14 @@ def test_workflow_wildcard_and_condition_eval():
     results = {
         "a": {"n": 5, "list": [{"id": "art_1"}, {"id": "art_2"}], "empty": []},
         "b": {"flag": True, "name": "x"},
+        "cleaned": [{"artifact": {"artifact_id": "art_10"}},
+                     {"artifact": {"artifact_id": "art_11"}}],
     }
     assert resolve_args({"ids": "${a.list[*].id}"}, results) == {"ids": ["art_1", "art_2"]}
+    # wildcard over a top-level foreach result list (used to merge cleaned subbands)
+    assert resolve_args({"archives": "${cleaned[*].artifact.artifact_id}"}, results) == {
+        "archives": ["art_10", "art_11"]}
+    assert resolve_args({"items": "${cleaned[*]}"}, results)["items"][0]["artifact"]["artifact_id"] == "art_10"
     assert resolve_args({"elems": "${a.list[*]}"}, results)["elems"][0]["id"] == "art_1"
     assert eval_condition("${a.n} > 3", results) is True
     assert eval_condition("${a.n} >= 5 and ${b.flag}", results) is True
@@ -2754,6 +2776,111 @@ async def test_rfi_clean_tool_pipeline_and_result(ctx, registry, tmp_path, monke
     assert len(worker_calls) == 1
 
 
+async def test_plan_processing_auto_request_vague_rfi(ctx, registry, tmp_path):
+    """goal='auto' + request uses fuzzy intent matching: vague RFI wording maps
+    to the quality-first rfi_scan -> rfi_clean plan without tscrunching."""
+    data = _archive_env(ctx, tmp_path)
+    (data / "J0437-4715.dada").write_bytes(b"raw")
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0437-4715.dada",
+        "request": "帮我把数据弄干净点，消一下干扰"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "rfi_clean"
+    intent = body["intent"]
+    assert intent["matched_goal"] == "rfi_clean"
+    assert intent["workflow"] == "quality_first_rfi"
+    assert intent["features"]["rfi_clean"] is True
+    assert intent["confidence"] > 0.5 and intent["ambiguous"] is False
+    assert "rfi_scan" in intent["recommended_tools"]
+    assert "rfi_clean" in intent["recommended_tools"]
+    steps = body["steps"]
+    assert [s["id"] for s in steps] == ["fold", "scan", "clean"]
+    assert [s["tool"] for s in steps] == ["dedisperse", "rfi_scan", "rfi_clean"]
+    assert steps[1]["args"]["scan_subints"] is True
+    assert steps[2]["args"]["zero_channels"] == "${scan.suggested_mask.channels}"
+    assert steps[2]["args"]["weighting"] == "inverse_variance"
+
+    # ambiguous wording returns no steps and asks for clarification
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0437-4715.dada", "request": "随便看看"})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "auto" and body["steps"] == []
+    assert body["intent"]["ambiguous"] is True
+    assert any(w["code"] == "W_PLAN_AMBIGUOUS" for w in body["warnings"])
+
+    # auto without request warns and explains
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0437-4715.dada"})
+    assert out.is_error is False, out.structured_content
+    assert any(w["code"] == "W_PLAN_NO_REQUEST" for w in out.structured_content["warnings"])
+
+
+async def test_plan_processing_auto_multi_subband_directory(ctx, registry, tmp_path):
+    """A subband directory + vague multi-subband/RFI wording yields a concrete
+    parallel workflow_run plan: per-subband merge keeping subints -> parallel
+    rfi_scan/rfi_clean -> frequency merge -> before/after comparison ->
+    optional per-channel splits."""
+    data = _archive_env(ctx, tmp_path)
+    for sub, files in (("4532", ["a.ar", "b.ar"]), ("4660", ["c.ar", "d.ar"])):
+        d = data / "J0332+5434" / sub
+        d.mkdir(parents=True)
+        for name in files:
+            (d / name).write_bytes(b"fake")
+
+    request = ("处理一下J0332+5434下的文件，合并所有频率子通道和时间，然后进行消干扰，"
+               "最后合成的成品需要在时间上累加，生成一个多通道的数据，"
+               "还需要生成每个通道的合成数据，也要是消除干扰的，前后可以对比，展示对比图")
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0332+5434", "request": request})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["goal"] == "rfi_clean"
+    intent = body["intent"]
+    assert intent["workflow"] == "multi_subband_quality_first_rfi"
+    assert intent["features"]["multi_subband"]
+    assert intent["features"]["time_accumulate"]
+    assert intent["features"]["per_channel"]
+    assert intent["features"]["comparison"]
+    assert body["input_summary"]["n_subbands"] == 2
+    assert body["input_summary"]["n_archives"] == 4
+    steps = body["steps"]
+    ids = [s["id"] for s in steps]
+    assert ids[:9] == ["merges", "cleaned", "final", "baseline", "before",
+                       "measure_before", "measure_clean", "mask_scan", "quality"]
+    assert "channels" in ids and "before_channels" in ids
+    merges = steps[0]
+    assert "4532" in merges["foreach"] and "4660" in merges["foreach"]
+    assert merges["parallel"] is True
+    merge_sub = merges["steps"][0]
+    assert merge_sub["tool"] == "archive_merge"
+    assert merge_sub["args"]["archives"] == ["J0332+5434/${subband}/*.ar"]
+    cleaned = steps[1]
+    assert [s["tool"] for s in cleaned["steps"]] == ["rfi_scan", "rfi_clean"]
+    assert cleaned["steps"][0]["args"]["scan_subints"] is True
+    assert cleaned["steps"][1]["args"]["zero_channels"] == "${scan.suggested_mask.channels}"
+    assert cleaned["steps"][1]["args"]["weighting"] == "inverse_variance"
+    assert steps[2]["args"]["archives"] == "${cleaned[*].artifact.artifact_id}"
+    assert steps[2]["args"]["append_frequency"] is True
+    assert steps[2]["args"]["const_phase"] is True
+    assert steps[4]["args"]["archives"] == "${baseline[*].artifact.artifact_id}"
+    assert any(w["code"] == "W_PLAN_PER_CHANNEL_SPLIT" for w in body["warnings"])
+    assert len(body["rationale"]) == len(steps)
+    # every plan step validates as a workflow_run step
+    from psrmcp.models.inputs import WorkflowStepInput
+    for step in steps:
+        WorkflowStepInput.model_validate(step)
+
+    # without per-channel wording, no per-channel split steps
+    out = await registry.dispatch("plan_processing", {
+        "goal": "auto", "input": "J0332+5434",
+        "request": "合并所有子带和时间，消干扰，时间累加生成多通道成品"})
+    body = out.structured_content
+    assert body["goal"] == "rfi_clean"
+    assert "channels" not in [s["id"] for s in body["steps"]]
+
+
 async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, tmp_path):
     data = _archive_env(ctx, tmp_path)
     (data / "J0437-4715.dada").write_bytes(b"raw")
@@ -2761,9 +2888,12 @@ async def test_plan_processing_rfi_clean_includes_rfi_clean_step(ctx, registry, 
         "goal": "rfi_clean", "input": "J0437-4715.dada"})
     assert out.is_error is False, out.structured_content
     steps = out.structured_content["steps"]
-    assert [s["id"] for s in steps] == ["fold", "scan", "zap", "clean"]
+    assert [s["id"] for s in steps] == ["fold", "scan", "clean"]
     assert steps[-1]["tool"] == "rfi_clean"
-    assert steps[-1]["args"]["archive"] == "${zap.artifact.artifact_id}"
+    assert steps[-1]["args"]["archive"] == "${fold.artifact.artifact_id}"
+    assert steps[-1]["args"]["zero_channels"] == "${scan.suggested_mask.channels}"
+    assert steps[-1]["args"]["weighting"] == "inverse_variance"
+    assert steps[1]["args"]["scan_subints"] is True
 
 
 # ------------------------------------------------- process journal (./processed/)

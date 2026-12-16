@@ -3,24 +3,27 @@
   "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
   "type": "object",
   "required": [
-    "goal",
     "input"
   ],
   "properties": {
     "goal": {
       "enum": [
+        "auto",
         "fold",
         "reduce",
         "timing",
         "polarization",
         "single_pulse",
         "stability",
+        "rfi_scan",
         "rfi_clean"
       ],
-      "type": "string"
+      "default": "auto",
+      "type": "string",
+      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)"
     },
     "input": {
-      "description": "Data file (raw .dada/.fil or folded archive) or artifact ID",
+      "description": "Data file (raw .dada/.fil or folded archive), subband directory (for multi-subband plans), or artifact ID",
       "type": "string"
     },
     "root": {
@@ -140,6 +143,19 @@
       ],
       "default": null,
       "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals"
     }
   },
   "additionalProperties": false

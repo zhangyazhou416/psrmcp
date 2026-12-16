@@ -1107,17 +1107,25 @@ class WorkflowRunResult(ToolResult):
 
 
 class PlanStep(BaseModel):
-    """One planned workflow_run step (id, tool, args) — pass `steps` straight
-    to workflow_run."""
+    """One planned workflow_run step — pass `steps` straight to workflow_run.
+    Simple steps use id/tool/args; batch steps may instead use foreach + steps
+    (per-item sub-workflow) with optional parallel/max_concurrency controls."""
     model_config = FORBID
     id: str
-    tool: str
+    tool: str | None = Field(default=None, description="Registered tool; omit for foreach-with-steps")
     args: dict[str, Any] = Field(default_factory=dict)
+    foreach: str | None = None
+    item_var: str = "item"
+    parallel: bool = False
+    max_concurrency: int = 8
+    steps: list[dict[str, Any]] | None = None
 
 
 class PlanProcessingResult(ToolResult):
     """A ready-to-run workflow_run plan for the requested goal, with
-    per-step rationale, validation checkpoints and suggestions."""
+    per-step rationale, validation checkpoints and suggestions. `intent`
+    records the fuzzy natural-language match (matched goal, features,
+    confidence, recommended workflow/sequence and notes)."""
     model_config = FORBID
     goal: str
     input_summary: dict[str, Any] = Field(default_factory=dict)
@@ -1125,6 +1133,7 @@ class PlanProcessingResult(ToolResult):
     rationale: list[str] = Field(default_factory=list)
     validation: list[str] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+    intent: dict[str, Any] = Field(default_factory=dict)
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -1137,7 +1146,8 @@ class PlanProcessingResult(ToolResult):
                 lines.append("- Input: " + ", ".join(bits))
         for i, step in enumerate(self.steps, 1):
             why = f" — {self.rationale[i - 1]}" if i - 1 < len(self.rationale) else ""
-            lines.append(f"- {i}. `{step.id}` = {step.tool}{why}")
+            desc = step.tool if step.tool else f"foreach {step.foreach!r} ({len(step.steps or [])} substeps)"
+            lines.append(f"- {i}. `{step.id}` = {desc}{why}")
         for v in self.validation:
             lines.append(f"- ✓ check: {v}")
         for w in self.warnings:

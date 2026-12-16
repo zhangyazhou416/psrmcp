@@ -1,7 +1,8 @@
 """pipeline_reduce (TOOLS.md 5.33): one-call composite reduction chain.
 
 Composes the existing single-step tools — archive_inspect -> dedisperse ->
-rfi_scan(/rfi_zap) -> profile_standardize -> profile_measure — by calling
+rfi_scan -> rfi_clean (quality-first default; optional rfi_zap) ->
+profile_standardize -> profile_measure — by calling
 their handlers in sequence and threading artifact IDs through. Per the
 composite-tool rule (TOOLS.md 6): every completed step's artifact stays
 available, per-step statuses are reported, and a failed run stops the chain
@@ -23,6 +24,7 @@ from ..models.inputs import (
     ProfileMeasureInput,
     ProfileStandardizeInput,
     RfiAutoMask,
+    RfiCleanInput,
     RfiMask,
     RfiScanInput,
     RfiZapInput,
@@ -39,6 +41,7 @@ from .dedispersion import _run as _fold_step
 from .profile import _measure as _measure_step
 from .profile import _standardize as _standardize_step
 from .registry import ToolRegistry, ToolSpec
+from .rfi import _clean as _rfi_clean_step
 from .rfi import _scan as _rfi_scan_step
 from .rfi import _zap as _rfi_zap_step
 
@@ -47,10 +50,12 @@ def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="pipeline_reduce",
         description="One-call reduction chain: inspect -> fold (dspsr, DM from pulsar name / "
-                    "par / explicit dm) -> RFI (scan, optionally auto-zap) -> standard profile "
-                    "-> measure. Every step reports its own status and artifact; completed "
-                    "steps survive a failure so the same inputs can simply be retried. Long "
-                    "task; supports async and cancellation.",
+                    "par / explicit dm) -> quality-first RFI (default: rfi_scan -> rfi_clean with "
+                    "time-aware median/MAD clipping, TSUBINT averaging and inverse-variance "
+                    "weights; rfi_zap available for channel/subint zapping) -> standard profile "
+                    "-> measure. Never tscrunch before RFI cleaning. Every step reports its own "
+                    "status and artifact; completed steps survive a failure so the same inputs "
+                    "can simply be retried. Long task; supports async and cancellation.",
         input_model=PipelineReduceInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_reduce,
@@ -62,11 +67,14 @@ def _plan(inp: PipelineReduceInput) -> list[tuple[str, str]]:
     """The canonical step order with a skip reason for disabled steps."""
     plan: list[tuple[str, str]] = [("inspect", "")]
     plan.append(("fold", "" if inp.fold else "disabled: fold=false"))
+    second = "rfi_zap" if inp.rfi_strategy == "zap" else "rfi_clean"
     if inp.rfi_strategy == "none":
-        plan += [("rfi_scan", "disabled: rfi_strategy=none"), ("rfi_zap", "disabled: rfi_strategy=none")]
+        plan += [("rfi_scan", "disabled: rfi_strategy=none"),
+                 (second, "disabled: rfi_strategy=none")]
     else:
         plan.append(("rfi_scan", ""))
-        plan.append(("rfi_zap", "" if inp.rfi_strategy == "zap" else "disabled: rfi_strategy=scan"))
+        plan.append((second, "disabled: rfi_strategy=scan"
+                     if inp.rfi_strategy == "scan" else ""))
     plan.append(("standard", "" if inp.build_standard else "disabled: build_standard=false"))
     plan.append(("measure", "" if inp.measure else "disabled: measure=false"))
     return plan
@@ -174,11 +182,35 @@ async def _reduce(ctx: AppContext, inp: PipelineReduceInput, progress) -> Pipeli
                     detail=f"{mask.n_channels} suspicious channel(s) ({mask.fraction:.1%})",
                     t0=t0)
 
-        if inp.rfi_strategy == "zap" and res.suggested_mask.n_channels == 0:
+        if inp.rfi_strategy == "clean":
+            # Quality-first: time-aware per-bin clipping + TSUBINT averaging +
+            # inverse-variance weights; zero_channels from the scan mask.
+            t0 = time.monotonic()
+            res = await run("rfi_clean", lambda: _rfi_clean_step(ctx, RfiCleanInput(
+                archive=current_archive,
+                zero_channels=list(mask.channels),
+                threshold_sigma=inp.rfi_threshold_sigma,
+                weighting="inverse_variance",
+            ), progress))
+            if failed:
+                return _finish(False, final_ref, None, rfi_report, metrics, measure_plot,
+                               steps, warnings, plan, "rfi_clean")
+            final_ref = res.artifact
+            current_archive = res.artifact.artifact_id
+            keep = (f", keep={res.median_keep_fraction:.1%}"
+                    if getattr(res, "median_keep_fraction", None) is not None else "")
+            finish_step("rfi_clean", res, artifact_id=current_archive,
+                        detail=(f"nsub {res.n_subints_in} -> 1, zero="
+                                f"{len(mask.channels)}{keep}"), t0=t0)
+        elif inp.rfi_strategy == "scan":
+            steps.append(PipelineStepReport(
+                step="rfi_clean", status=PipelineStepStatus.SKIPPED,
+                detail="disabled: rfi_strategy=scan"))
+        elif res.suggested_mask.n_channels == 0:
             steps.append(PipelineStepReport(
                 step="rfi_zap", status=PipelineStepStatus.SKIPPED,
                 detail="no suspicious channels flagged by rfi_scan"))
-        elif inp.rfi_strategy == "zap":
+        else:
             t0 = time.monotonic()
             res = await run("rfi_zap", lambda: _rfi_zap_step(ctx, RfiZapInput(
                 archive=current_archive,
@@ -195,7 +227,7 @@ async def _reduce(ctx: AppContext, inp: PipelineReduceInput, progress) -> Pipeli
     else:
         steps += [PipelineStepReport(step="rfi_scan", status=PipelineStepStatus.SKIPPED,
                                      detail="disabled: rfi_strategy=none"),
-                  PipelineStepReport(step="rfi_zap", status=PipelineStepStatus.SKIPPED,
+                  PipelineStepReport(step="rfi_clean", status=PipelineStepStatus.SKIPPED,
                                      detail="disabled: rfi_strategy=none")]
 
     # 4. standard profile

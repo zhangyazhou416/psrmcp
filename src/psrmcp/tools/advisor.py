@@ -10,6 +10,7 @@ returns concrete next-step recommendations. Both are read-only.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 from mcp.types import ToolAnnotations
 
 from ..errors import ErrorCode, PsrmcpError
+from ..intent import match_request
 from ..models.common import WarningInfo
 from ..models.inputs import (
     ArchiveInspectInput,
@@ -40,16 +42,25 @@ _DM_LINE = re.compile(r"^DM\s+([0-9.eE+-]+)", re.MULTILINE | re.IGNORECASE)
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="plan_processing",
-        description="Expert planner for complex workflows: given a goal (fold | reduce | timing | "
-                    "polarization | single_pulse | stability | rfi_clean) and the actual input data, "
-                    "inspects the data, infers the pulsar name, and returns a ready-to-run "
-                    "`workflow_run` step list (${id.path} placeholders included) with per-step "
-                    "rationale, validation checkpoints and suggestions. Read-only; runs no "
-                    "processing. PLAN-FIRST PROTOCOL: on complex/multi-step/batch requests, present "
-                    "this plan (steps, tool/command lines, inputs/outputs, assumptions) to the user "
-                    "and wait for explicit confirmation or modification before calling workflow_run "
-                    "or any state-changing/long processing tool. Only after confirmation pass the "
-                    "returned `steps` to workflow_run.",
+        description="Expert planner + fuzzy intent matcher for workflows. Given a goal "
+                    "(auto | fold | reduce | timing | polarization | single_pulse | stability | "
+                    "rfi_scan | rfi_clean), the actual input data and optionally the user's original "
+                    "wording in `request`, it fuzzy-matches vague/colloquial Chinese & English "
+                    "requests (e.g. 消干扰, 弄干净点, 合并子带出成品, 前后对比) to the best matching "
+                    "goal/workflow (returns `intent` with confidence, features, workflow, sequence, "
+                    "notes, alternatives), inspects the data, and returns a ready-to-run "
+                    "`workflow_run` step list (${id.path} placeholders included; directory inputs "
+                    "produce a parallel per-subband plan) with rationale, validation and "
+                    "suggestions. RFI goals (reduce/rfi_clean/auto-matched RFI wording) use the "
+                    "quality-first order by default: preserve the time axis, rfi_scan -> rfi_clean "
+                    "(zero_channels from scan, inverse-variance weights), rfi_zap only as a "
+                    "supplement for bad subints/narrow masks. Read-only; runs no processing. "
+                    "PLAN-FIRST PROTOCOL: on complex/multi-step/batch requests, present this plan "
+                    "(steps, tool/command lines, inputs/outputs, assumptions) to the user and wait "
+                    "for explicit confirmation or modification before calling workflow_run or any "
+                    "state-changing/long processing tool; if intent.ambiguous, ask a short "
+                    "clarification first. Only after confirmation pass the returned `steps` to "
+                    "workflow_run.",
         input_model=PlanProcessingInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_plan,
@@ -85,8 +96,301 @@ def _looks_like_par_ref(value: str | None) -> bool:
     return value.startswith("art_") or value.endswith(".par") or "/" in value
 
 
+def _resolve_directory(ctx: AppContext, reference: str,
+                       root: str | None = None) -> tuple[Path, str] | None:
+    """Resolve a directory reference under the configured read roots.
+    Returns (resolved_dir, path_relative_to_root) or None when the reference
+    is not an existing directory (e.g. it is a file/artifact)."""
+    if not reference or reference.startswith("art_"):
+        return None
+    candidate = Path(reference)
+    if ".." in candidate.parts:
+        return None
+    read_roots = [r.expanduser().resolve() for r in ctx.cfg.data.read_roots]
+    if candidate.is_absolute():
+        if not ctx.cfg.data.allow_absolute_paths:
+            return None
+        resolved = candidate.resolve()
+        for base in read_roots:
+            if resolved.is_relative_to(base) and resolved.is_dir():
+                return resolved, resolved.relative_to(base).as_posix()
+        return None
+    if root is not None:
+        read_roots = [r for r in read_roots if r.name == root or str(r) == root]
+    matches: list[tuple[Path, Path]] = []
+    for base in read_roots:
+        resolved = (base / candidate).resolve()
+        if resolved.is_relative_to(base) and resolved.is_dir():
+            matches.append((base, resolved))
+    if len(matches) != 1:
+        return None
+    base, resolved = matches[0]
+    return resolved, resolved.relative_to(base).as_posix()
+
+
+def _plan_multi_subband(_ctx: AppContext, inp: PlanProcessingInput, goal: str,
+                        intent: dict[str, Any], dir_info: tuple[Path, str]) -> PlanProcessingResult:
+    """Concrete parallel workflow for a directory of subband subdirectories:
+    per-subband time merge (keeping subints) -> quality-first rfi_scan/rfi_clean
+    -> frequency merge of cleaned subbands (rfi_clean already gives nsub=1) and
+    an uncleaned time-compressed baseline for before/after comparison."""
+    dir_path, rel_dir = dir_info
+    warnings: list[WarningInfo] = []
+
+    def has_archives(p: Path) -> bool:
+        return any(p.glob("*.ar")) or any(p.glob("*.fits"))
+
+    subdirs = sorted(p for p in dir_path.iterdir() if p.is_dir() and has_archives(p))
+    if not subdirs:
+        raise PsrmcpError(
+            ErrorCode.INVALID_INPUT,
+            f"directory contains no subband subdirectories with .ar/.fits archives: {inp.input}",
+            hint="point input at a directory of subband folders (e.g. J0332+5434) "
+                 "or at a single archive file",
+        )
+    first = subdirs[0]
+    ext = ".ar" if any(first.glob("*.ar")) else ".fits"
+    counts = {p.name: sum(1 for _ in p.glob(f"*{ext}")) for p in subdirs}
+    total_files = sum(counts.values())
+    subband_names = [p.name for p in subdirs]
+    base_name = re.sub(r"[^A-Za-z0-9+._-]+", "_", dir_path.name).strip("._-") or "subbands"
+    base_name = base_name[:64]
+    root_kw = {"root": inp.root} if inp.root else {}
+    source_name = inp.pulsar_name or _infer_pulsar_name(dir_path.name, inp.input)
+
+    summary: dict[str, Any] = {
+        "input": inp.input,
+        "format": "subband_directory",
+        "folded": True,
+        "directory": rel_dir,
+        "n_subbands": len(subdirs),
+        "subbands": subband_names[:64],
+        "archives_per_subband": counts if len(counts) <= 32 else {
+            "min": min(counts.values()), "max": max(counts.values()), "total": total_files},
+        "n_archives": total_files,
+    }
+    if source_name:
+        summary["source_name"] = source_name
+
+    steps: list[PlanStep] = []
+    rationale: list[str] = []
+    validation: list[str] = []
+    suggestions: list[str] = []
+
+    def add(step: PlanStep, why: str) -> None:
+        steps.append(step)
+        rationale.append(why)
+
+    items_json = json.dumps(subband_names, ensure_ascii=False)
+    add(PlanStep(
+        id="merges", foreach=items_json, item_var="subband",
+        parallel=True, max_concurrency=4,
+        steps=[{
+            "id": "merge", "tool": "archive_merge",
+            "args": {
+                "archives": [f"{rel_dir}/${{subband}}/*{ext}"],
+                "output_name": f"{base_name}_${{subband}}_raw",
+                **root_kw,
+            },
+        }],
+    ), "Step 1 (parallel per subband): archive_merge time files with globs while KEEPING "
+       "all sub-integrations; never tscrunch/time-compress before RFI cleaning")
+
+    if goal == "rfi_scan":
+        add(PlanStep(
+            id="scans", foreach="${merges[*].artifact.artifact_id}", item_var="raw",
+            parallel=True, max_concurrency=4,
+            steps=[{
+                "id": "scan", "tool": "rfi_scan",
+                "args": {
+                    "archive": "${raw}", "method": "psrchive_median",
+                    "threshold_sigma": 3.0, "scan_subints": True,
+                    "generate_plot": True,
+                },
+            }],
+        ), "Step 2 (parallel per subband): read-only rfi_scan with per-channel and per-subint "
+           "statistics; review suggested_mask and bad_subints before any cleaning")
+        validation.append("each scan reports suggested_mask.channels and subint_scan.bad_subints")
+        suggestions.append("If cleaning is desired, rerun plan_processing(goal='rfi_clean', "
+                           "input=...) for the quality-first rfi_scan -> rfi_clean plan")
+        suggestions.append("Clean at the time-resolved stage; never tscrunch before cleaning")
+        return PlanProcessingResult(
+            goal=goal, input_summary=summary, steps=steps, rationale=rationale,
+            validation=validation, suggestions=suggestions, intent=intent, warnings=warnings)
+
+    add(PlanStep(
+        id="cleaned", foreach="${merges[*].artifact.artifact_id}", item_var="raw",
+        parallel=True, max_concurrency=4,
+        steps=[
+            {
+                "id": "scan", "tool": "rfi_scan",
+                "args": {
+                    "archive": "${raw}", "method": "psrchive_median",
+                    "threshold_sigma": 3.0, "scan_subints": True,
+                    "generate_plot": False,
+                },
+            },
+            {
+                "id": "clean", "tool": "rfi_clean",
+                "args": {
+                    "archive": "${raw}",
+                    "zero_channels": "${scan.suggested_mask.channels}",
+                    "threshold_sigma": 3.0,
+                    "weighting": "inverse_variance",
+                },
+            },
+        ],
+    ), "Step 2 (parallel per subband, quality-first RFI): rfi_scan on the time-resolved "
+       "archive then rfi_clean (zero_channels from scan.suggested_mask.channels; "
+       "inverse_variance weights). Clips time-domain outliers across sub-integrations and "
+       "outputs one sub-integration per subband; add rfi_zap(subints=...bad_subints) before "
+       "cleaning only when the scan reports bad subints")
+
+    add(PlanStep(
+        id="final", tool="archive_merge",
+        args={
+            "archives": "${cleaned[*].artifact.artifact_id}",
+            "append_frequency": True, "const_phase": True,
+            "output_name": f"{base_name}_final_clean",
+            **root_kw,
+        },
+    ), "Step 3: merge cleaned subbands across frequency (psradd -R -const_phase) -> final "
+       "nsub=1 multi-channel time-accumulated product")
+
+    add(PlanStep(
+        id="baseline", foreach="${merges[*].artifact.artifact_id}", item_var="raw",
+        parallel=True, max_concurrency=4,
+        steps=[{
+            "id": "tscrunch", "tool": "archive_transform",
+            "args": {"archive": "${raw}", "tscrunch_to": 1,
+                     "output_name": f"{base_name}_before_rfi"},
+        }],
+    ), "Step 4 (for comparison): time-compress the UNCLEANED per-subband merges to nsub=1")
+
+    add(PlanStep(
+        id="before", tool="archive_merge",
+        args={
+            "archives": "${baseline[*].artifact.artifact_id}",
+            "append_frequency": True, "const_phase": True,
+            "output_name": f"{base_name}_before_rfi_combined",
+            **root_kw,
+        },
+    ), "Step 5: merge uncleaned baseline subbands across frequency (same shape as final)")
+
+    add(PlanStep(
+        id="measure_before", tool="profile_measure",
+        args={"archive": "${before.artifact.artifact_id}", "metrics": ["snr", "width"],
+              "generate_plot": True, "plot_type": "profile"},
+    ), "Step 6: measure before-RFI profile S/N+width and render its profile PNG")
+    add(PlanStep(
+        id="measure_clean", tool="profile_measure",
+        args={"archive": "${final.artifact.artifact_id}", "metrics": ["snr", "width"],
+              "generate_plot": True, "plot_type": "profile"},
+    ), "Step 7: measure cleaned final profile S/N+width and render its profile PNG")
+    add(PlanStep(
+        id="mask_scan", tool="rfi_scan",
+        args={"archive": "${before.artifact.artifact_id}", "method": "psrchive_median",
+              "threshold_sigma": 3.0, "scan_subints": False, "generate_plot": True},
+    ), "Step 8: render RFI channel-mask plot for the before/after comparison")
+    add(PlanStep(
+        id="quality", tool="quality_check",
+        args={"archive": "${final.artifact.artifact_id}"},
+    ), "Step 9: verify quality (S/N, dimensions, RFI fraction, recommendations)")
+
+    if intent.get("features", {}).get("per_channel"):
+        add(PlanStep(
+            id="channels", tool="archive_split",
+            args={"archive": "${final.artifact.artifact_id}", "per_channel": 1,
+                  "output_name": f"{base_name}_clean_channel"},
+        ), "Step 10: split the cleaned final archive into per-channel products")
+        add(PlanStep(
+            id="before_channels", tool="archive_split",
+            args={"archive": "${before.artifact.artifact_id}", "per_channel": 1,
+                  "output_name": f"{base_name}_before_channel"},
+        ), "Step 11: split the uncleaned baseline per channel for cleaned-vs-before comparison")
+        warnings.append(WarningInfo(
+            code="W_PLAN_PER_CHANNEL_SPLIT",
+            message="per-channel products mean one archive per frequency channel (e.g. "
+                    "3328 files); if you only need the 26 per-subband cleaned archives, "
+                    "drop the channels/before_channels steps",
+            severity="warning",
+        ))
+
+    validation.append("merges -> cleaned: each per-subband rfi_clean output has one sub-integration "
+                      "(time-accumulated) and inverse-variance weights; inputs untouched")
+    validation.append("final.artifact has nchan = sum of subband channels (e.g. 26*128=3328), "
+                      "nsub=1, and same dimensions/before archive as baseline")
+    validation.append("measure_clean.metrics.snr >= measure_before.metrics.snr (or documented "
+                      "reason); quality.issues has no error-level problems")
+    suggestions.append("Quality-first RFI is built in: rfi_scan -> rfi_clean per subband with the "
+                       "time/sub-integration axis intact; never tscrunch before cleaning. "
+                       "If a subband's scan reports bad_subints, add rfi_zap(subints=[...]) or "
+                       "mask.auto.method=tfzap before rfi_clean")
+    suggestions.append("Parallel foreach default max_concurrency=4 (lower it if disk/memory is "
+                       "tight; 351-file merges are I/O heavy)")
+    suggestions.append("The cleansed result is the time-accumulated multi-channel product; "
+                       "per-subband cleaned archives are intermediate artifacts of the cleaned step")
+    suggestions.append("Use psrmcp tools only for execution (no ad-hoc shell/Python); inspect the "
+                       "before/after profile plots and RFI mask plot from profile_measure/rfi_scan")
+    if intent.get("features", {}).get("per_channel"):
+        suggestions.append("Confirm '每个通道' means the 3328 individual frequency channels or the "
+                           "26 subband cleaned products before running archive_split per_channel=1")
+
+    return PlanProcessingResult(
+        goal=goal, input_summary=summary, steps=steps, rationale=rationale,
+        validation=validation, suggestions=suggestions, intent=intent, warnings=warnings)
+
+
 async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProcessingResult:
     warnings: list[WarningInfo] = []
+    intent = match_request(inp.request or "")
+    if inp.goal == "auto":
+        if not (inp.request or "").strip():
+            return PlanProcessingResult(
+                goal="auto", steps=[], rationale=[], validation=[],
+                suggestions=[
+                    "Pass request=<the user's original wording (any language)> with goal='auto' "
+                    "for fuzzy intent matching, or set goal explicitly to one of: fold, reduce, "
+                    "timing, polarization, single_pulse, stability, rfi_scan, rfi_clean",
+                ],
+                intent=intent,
+                warnings=[WarningInfo(
+                    code="W_PLAN_NO_REQUEST",
+                    message="goal='auto' needs request=<user's original wording> for intent matching",
+                    severity="warning",
+                )],
+            )
+        inferred = str(intent.get("matched_goal") or "auto")
+        if inferred == "auto":
+            return PlanProcessingResult(
+                goal="auto", steps=[], rationale=[], validation=[],
+                suggestions=list(intent.get("notes") or []) + [
+                    "Present the matched candidates/alternatives to the user and ask a short "
+                    "clarifying question; or pass goal explicitly.",
+                ],
+                intent=intent,
+                warnings=[WarningInfo(
+                    code="W_PLAN_AMBIGUOUS",
+                    message="could not confidently match the request wording to a processing goal",
+                    severity="warning",
+                )],
+            )
+        goal = inferred
+    else:
+        goal = inp.goal
+        intent = dict(intent)
+        intent["explicit_goal"] = goal
+
+    dir_info = _resolve_directory(ctx, inp.input, inp.root)
+    if dir_info is not None:
+        if goal in ("reduce", "rfi_clean", "rfi_scan"):
+            return _plan_multi_subband(ctx, inp, goal, intent, dir_info)
+        raise PsrmcpError(
+            ErrorCode.INVALID_INPUT,
+            f"input is a directory; multi-subband planning supports goal=auto/reduce/"
+            f"rfi_clean/rfi_scan, got goal={goal!r}",
+            hint="pass a single archive file for this goal, or use goal='auto' with request=...",
+        )
     resolved = ctx.resolver.resolve(inp.input, root=inp.root, what="input")
     summary: dict[str, Any] = {"input": inp.input}
 
@@ -167,8 +471,6 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
             "raw data must be folded with dspsr before archive-level processing")
         return "${fold.artifact.artifact_id}"
 
-    goal = inp.goal
-
     if goal == "fold":
         if folded:
             warnings.append(WarningInfo(
@@ -185,62 +487,77 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         suggestions.append("If the folded S/N is low, run profile_optimize (pdmp) to refine period/DM")
         suggestions.append("Use cuda='0' for GPU folding when a CUDA device is available")
 
+    elif goal == "rfi_scan":
+        ref = ensure_fold()
+        add("scan", "rfi_scan",
+            {"archive": ref, "method": "psrchive_median", "threshold_sigma": 3.0,
+             "scan_subints": True, **root_kw},
+            "read-only RFI diagnosis: robust per-channel (snr/off:rms/off:rsd) and per-subint "
+            "statistics while the time axis is intact")
+        validation.append("scan.suggested_mask and scan.statistics.subint_scan reported")
+        suggestions.append("If cleaning is desired, run plan_processing(goal='rfi_clean', input=...) "
+                           "for the quality-first rfi_scan -> rfi_clean plan")
+        suggestions.append("Never tscrunch before RFI scanning/cleaning")
+
     elif goal == "rfi_clean":
         ref = ensure_fold()
-        add("scan", "rfi_scan", {"archive": ref, **root_kw},
-            "measure robust per-channel statistics (snr/off:rms/off:rsd via MAD) and "
-            "per-subint outliers (usage of off-pulse RMS catches RFI that S/N alone misses)")
-        add("zap", "rfi_zap",
-            {"archive": ref, "mask": {"auto": {"method": "psrchive_median", "threshold_sigma": 3.0}},
-             **root_kw},
-            "auto-zap the channels flagged by the same robust per-channel test; "
-            "skip this step if the scan flags 0 channels")
-        validation.append("scan.suggested_mask.n_channels reported; if it is 0, omit the zap step")
-        validation.append("if scan.statistics.subint_scan.bad_subints is non-empty, rerun "
-                          "rfi_zap with subints=[...] (paz -w) to zero-weight bad integrations")
+        add("scan", "rfi_scan",
+            {"archive": ref, "method": "psrchive_median", "threshold_sigma": 3.0,
+             "scan_subints": True, **root_kw},
+            "quality-first RFI step 1: measure robust per-channel (snr/off:rms/off:rsd) and "
+            "per-subint statistics while the time/sub-integration axis is intact "
+            "(never tscrunch before cleaning)")
         add("clean", "rfi_clean",
-            {"archive": "${zap.artifact.artifact_id}", "threshold_sigma": 3.0,
-             "weighting": "inverse_variance", **root_kw},
-            "robust per-bin median/MAD clipping across sub-integrations, TSUBINT-weighted "
-            "averaging to one sub-integration, and inverse-variance channel weights "
-            "(pass zero_channels from scan.suggested_mask.channels when desired)")
-        validation.append("zap.artifact exists and zap.zapped_fraction is recorded")
-        validation.append("clean.artifact exists with one sub-integration; clean.weights shows "
-                          "no channel above the noise budget; input archive untouched")
+            {"archive": ref, "zero_channels": "${scan.suggested_mask.channels}",
+             "threshold_sigma": 3.0, "weighting": "inverse_variance", **root_kw},
+            "quality-first RFI step 2 (primary cleaner): per-bin median/MAD clipping across "
+            "sub-integrations, TSUBINT-weighted averaging to one sub-integration, and "
+            "inverse-variance channel weights; zero_channels comes from scan.suggested_mask.channels")
+        validation.append("scan.suggested_mask.n_channels/fraction recorded and scan statistics saved")
+        validation.append("if scan.statistics.subint_scan.bad_subints is non-empty, optionally "
+                          "zero-weight them first with rfi_zap(subints=[...]) or "
+                          "mask.auto.method=tfzap; never tscrunch before cleaning")
+        validation.append("clean.artifact exists with one sub-integration; clean.weights and "
+                          "clean.median_keep_fraction recorded; input archive untouched")
         suggestions.append("Threshold guide: conservative 4-5 sigma, default 3, aggressive 2.5")
-        suggestions.append("Inspect the rfi_scan mask plot before zapping a large fraction")
-        suggestions.append("rfi_clean accepts zero_channels from scan.suggested_mask.channels "
-                           "and optional off_phase_ranges (empty = auto-detect)")
-        suggestions.append("Stronger alternatives: rfi_zap mask.auto.method=channel_median "
-                           "(median-smoothed bandpass, -r; optional window), tfzap "
-                           "(time-frequency outlier zapper via psrsh), lawn_mow (phase-bin "
-                           "spike replacement, -L), snr_cutoff (-C), mean_offset (-d)")
-        suggestions.append("Manual extras on rfi_zap: frequency_ranges_mhz (-F), subints (-w), "
-                           "edge_percent (-E), variable_baseline (-b), negative_dropouts (-o)")
-        suggestions.append("Multi-subband data: archive_merge accepts glob patterns in "
-                           "archives (e.g. \"4532/*.ar\", up to 10000 files); merge cleaned "
-                           "subbands with append_frequency=true and const_phase=true; "
-                           "integrate time with archive_transform tscrunch_to=1")
+        suggestions.append("Compare before/after S/N and width (profile_measure generate_plot=true on "
+                           "the uncleaned baseline and cleaned archive); inspect the rfi_scan mask plot")
+        suggestions.append("Use rfi_zap only as a supplement: bad subints (subints from "
+                           "subint_scan.bad_subints), automatic methods channel_median/tfzap/"
+                           "lawn_mow/snr_cutoff/mean_offset, narrow frequency_ranges_mhz/edge_percent "
+                           "masks, or nsub=1 archives where channel-only zapping is the fallback")
+        suggestions.append("Multi-subband data: archive_merge time files per subband with globs "
+                           "while KEEPING subints -> parallel rfi_scan -> optional rfi_zap for bad "
+                           "subints/edges -> rfi_clean per subband -> merge cleaned subbands with "
+                           "append_frequency=true and const_phase=true (rfi_clean already outputs nsub=1)")
 
     elif goal == "reduce":
         ref = ensure_fold()
-        add("scan", "rfi_scan", {"archive": ref, **root_kw},
-            "measure robust per-channel (snr/off:rms) and per-subint outliers before cleaning")
-        add("zap", "rfi_zap",
-            {"archive": ref, "mask": {"auto": {"method": "psrchive_median", "threshold_sigma": 3.0}},
-             **root_kw},
-            "auto-zap flagged channels; skip if the scan flags 0 channels")
-        add("standard", "profile_standardize", {"archive": "${zap.artifact.artifact_id}"},
+        add("scan", "rfi_scan",
+            {"archive": ref, "method": "psrchive_median", "threshold_sigma": 3.0,
+             "scan_subints": True, **root_kw},
+            "quality-first RFI step 1: robust per-channel (snr/off:rms/off:rsd) and per-subint "
+            "statistics on the time-resolved archive")
+        add("clean", "rfi_clean",
+            {"archive": ref, "zero_channels": "${scan.suggested_mask.channels}",
+             "threshold_sigma": 3.0, "weighting": "inverse_variance", **root_kw},
+            "quality-first RFI step 2: time-domain per-bin clipping, TSUBINT averaging to one "
+            "sub-integration, and inverse-variance channel weights")
+        add("standard", "profile_standardize", {"archive": "${clean.artifact.artifact_id}"},
             "build the standard/tscrunched profile used for TOAs and measurements")
         add("measure", "profile_measure",
-            {"archive": "${zap.artifact.artifact_id}",
+            {"archive": "${clean.artifact.artifact_id}",
              "standard_profile": "${standard.artifact.artifact_id}",
              "metrics": ["snr", "width"]},
             "measure S/N and width of the cleaned archive")
-        validation.append("zap.zapped_fraction < 0.3; otherwise revisit the RFI strategy")
+        validation.append("clean.artifact exists with one sub-integration and recorded weights; "
+                          "flagged fraction moderate (revisit RFI strategy if > 0.3)")
         validation.append("measure.metrics.snr > 8; if lower, run profile_optimize (pdmp) "
                           "to refine period/DM or extend the integration")
-        suggestions.append("After measure, call quality_check on ${zap.artifact.artifact_id} "
+        suggestions.append("For bad subints reported in scan.statistics.subint_scan.bad_subints, "
+                           "add rfi_zap(subints=[...]) or mask.auto.method=tfzap before rfi_clean; "
+                           "never tscrunch before cleaning")
+        suggestions.append("After measure, call quality_check on ${clean.artifact.artifact_id} "
                            "for a diagnostic report")
 
     elif goal == "timing":
@@ -348,6 +665,13 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
                            "profile_stability(archives=[...], turns=...)")
 
     _ = ctx
+    if intent.get("workflow") == "multi_subband_quality_first_rfi":
+        suggestions.append(
+            "Request wording implies a multi-subband workflow; this is a single-archive plan. "
+            "Pass the subband directory as input (with goal='auto' and request=<original wording>) "
+            "to get the generated parallel per-subband merge -> rfi_scan/rfi_clean -> frequency "
+            "merge -> before/after comparison plan"
+        )
     return PlanProcessingResult(
         goal=goal,
         input_summary=summary,
@@ -355,6 +679,7 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         rationale=rationale,
         validation=validation,
         suggestions=suggestions,
+        intent=intent,
         warnings=warnings,
     )
 
@@ -570,22 +895,27 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
             issues.append(QualityIssue(
                 severity="error", code="W_QC_MOSTLY_RFI",
                 message=f"{frac * 100:.0f}% of channels flagged as RFI outliers",
-                suggestion="inspect the band edges/receiver; run rfi_scan then rfi_zap before measuring",
+                suggestion="inspect the band edges/receiver; keep the time axis intact, run "
+                           "rfi_scan then rfi_clean (zero_channels from scan, inverse-variance "
+                           "weights); add rfi_zap only for bad subints/edges",
             ))
         elif frac > 0.2:
             issues.append(QualityIssue(
                 severity="warning", code="W_QC_MANY_RFI",
                 message=f"{frac * 100:.0f}% of channels flagged as RFI outliers",
-                suggestion="run rfi_scan/rfi_zap or raise the threshold; inspect the mask plot; "
-                   "try method=channel_median/tfzap for stronger cleaning",
+                suggestion="quality-first: rfi_scan -> rfi_clean (keep subints; zero_channels "
+                           "from scan, inverse-variance weights); inspect the mask plot and "
+                           "raise the threshold if over-flagging; rfi_zap only for bad "
+                           "subints/edges (tfzap/channel_median available)",
             ))
     bad_subints = metrics.get("rfi_bad_subints") or []
     if bad_subints:
         issues.append(QualityIssue(
             severity="warning", code="W_QC_TIME_RFI",
             message=f"{len(bad_subints)} sub-integration(s) flagged by the per-subint RFI scan",
-            suggestion="zero-weight them with rfi_zap subints=[...] (paz -w), or use "
-                       "rfi_zap mask.auto.method=tfzap for time-frequency outlier clipping",
+            suggestion="keep time resolution; rfi_clean (inverse_variance) clips time outliers "
+                       "across subints; optionally zero-weight them first with rfi_zap "
+                       "subints=[...] (paz -w) or use rfi_zap mask.auto.method=tfzap",
         ))
     chi2 = metrics.get("standard_chi2")
     if chi2 is not None and chi2 > 2:

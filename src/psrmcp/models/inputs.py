@@ -1020,13 +1020,15 @@ class ArtifactDeleteInput(BaseModel):
 
 
 class PipelineReduceInput(BaseModel):
-    """One-call reduction chain: inspect -> fold (dspsr) -> RFI (scan and
-    optionally zap) -> standard profile -> measure. Every step returns its
-    intermediate artifact and a per-step status; on a step failure the chain
-    stops, completed steps stay available in `steps`, and `succeeded` is
-    false — rerun with the same inputs to retry. The DM source for folding
-    is one of `pulsar_name` (ephemeris auto-exported from the catalogue),
-    `ephemeris` (par file or par artifact ID), or `dm` (direct override)."""
+    """One-call reduction chain: inspect -> fold (dspsr) -> quality-first RFI
+    (rfi_scan -> rfi_clean by default, keeping the time axis intact before
+    cleaning; rfi_zap remains available for channel/subint zapping) ->
+    standard profile -> measure. Every step returns its intermediate artifact
+    and a per-step status; on a step failure the chain stops, completed steps
+    stay available in `steps`, and `succeeded` is false — rerun with the same
+    inputs to retry. The DM source for folding is one of `pulsar_name`
+    (ephemeris auto-exported from the catalogue), `ephemeris` (par file or
+    par artifact ID), or `dm` (direct override)."""
 
     model_config = FORBID
     archive: str
@@ -1036,7 +1038,12 @@ class PipelineReduceInput(BaseModel):
     dm: float | None = Field(default=None, gt=0)
     cuda: str | None = Field(default=None, max_length=32, pattern=r"^\d+(,\d+)*$")
     fold: bool = True
-    rfi_strategy: Literal["none", "scan", "zap"] = "zap"
+    rfi_strategy: Literal["none", "scan", "clean", "zap"] = Field(
+        default="clean",
+        description="Recommended default 'clean': rfi_scan then rfi_clean (time-aware "
+                    "median/MAD clipping + TSUBINT averaging + inverse-variance weights); "
+                    "'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; "
+                    "'none' disables RFI steps")
     rfi_method: RfiZapMethod = "psrchive_median"
     rfi_threshold_sigma: float = Field(default=3.0, ge=0.5, le=20)
     build_standard: bool = True
@@ -1221,13 +1228,26 @@ class PlanProcessingInput(BaseModel):
     placeholders) for a pulsar-processing goal, tailored to the actual input
     data. The planner inspects the input (metadata/dimensions when it is a
     folded archive), infers the pulsar name from the header or filename,
-    and returns steps + rationale + validation checkpoints. Read-only: it
+    and returns steps + rationale + validation checkpoints. With goal="auto"
+    and request=<the user's original wording>, it fuzzy-matches vague Chinese/
+    English phrasing (e.g. 消干扰 / 弄干净 / 合并子带出成品) to a canonical goal
+    and recommended workflow (quality-first RFI by default). Read-only: it
     does not run any processing."""
 
     model_config = FORBID
-    goal: Literal["fold", "reduce", "timing", "polarization", "single_pulse",
-                  "stability", "rfi_clean"]
-    input: str = Field(description="Data file (raw .dada/.fil or folded archive) or artifact ID")
+    goal: Literal["auto", "fold", "reduce", "timing", "polarization", "single_pulse",
+                  "stability", "rfi_scan", "rfi_clean"] = Field(
+        default="auto",
+        description="Processing goal; 'auto' infers it from request via fuzzy "
+                    "natural-language matching (Chinese/English synonyms, vague wording)")
+    input: str = Field(
+        description="Data file (raw .dada/.fil or folded archive), subband directory "
+                    "(for multi-subband plans), or artifact ID")
+    request: str | None = Field(
+        default=None, max_length=4000,
+        description="Original user request in natural language (may be vague/colloquial, "
+                    "Chinese or English). Used for fuzzy intent matching when goal='auto' "
+                    "and to attach recommended-workflow guidance for explicit goals")
     root: str | None = None
     pulsar_name: str | None = Field(
         default=None, description="Pulsar name; inferred from the archive header or filename when omitted")

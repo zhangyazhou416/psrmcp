@@ -40,10 +40,11 @@
       "enum": [
         "none",
         "scan",
+        "clean",
         "zap"
       ],
-      "default": "zap",
-      "description": "RFI handling: report only (scan), auto-zap the suspicious channels (zap), or skip (none)"
+      "default": "clean",
+      "description": "Recommended default 'clean': rfi_scan then rfi_clean (time-aware median/MAD clipping + TSUBINT averaging + inverse-variance weights); 'scan' = scan only; 'zap' = legacy scan + rfi_zap channel zapping; 'none' disables RFI steps"
     },
     "rfi_method": {
       "enum": [

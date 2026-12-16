@@ -66,9 +66,12 @@ def register(reg: ToolRegistry) -> None:
         description="Merge multiple archives via psradd (requires matching source names by default). "
                     "`archives` accepts artifact IDs, relative paths, or glob patterns under the read "
                     "roots (e.g. \"4532/*.ar\", expanded to sorted files; up to 10000 inputs). By "
-                    "default archives are combined in time; set append_frequency=true (+ "
-                    "const_phase=true) to merge subbands across frequency. Long task; supports "
-                    "async and cancellation.",
+                    "default archives are combined in time while preserving their sub-integrations; "
+                    "set append_frequency=true (+ const_phase=true) to merge subbands across "
+                    "frequency. For RFI cleaning of multi-subband data, merge each subband's time "
+                    "files first WITHOUT tscrunching, run rfi_scan -> rfi_clean per subband, then "
+                    "merge cleaned subbands with append_frequency=true + const_phase=true. Long "
+                    "task; supports async and cancellation.",
         input_model=ArchiveMergeInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_merge,
@@ -76,7 +79,7 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="archive_transform",
-        description="Scrunch or clean a folded archive: reduce frequency channels / sub-integrations / phase bins, sum polarisations, remove the baseline, or centre the profile. Targets are final counts; an integral factor is derived automatically (infeasible targets are skipped with a warning). The input is never modified — output is a new artifact. Long task; supports async and cancellation.",
+        description="Scrunch or clean a folded archive: reduce frequency channels / sub-integrations / phase bins, sum polarisations, remove the baseline, or centre the profile. Targets are final counts; an integral factor is derived automatically (infeasible targets are skipped with a warning). Do NOT tscrunch/time-compress a multi-subint archive before RFI cleaning: use rfi_scan -> rfi_clean on the time-resolved data first (rfi_clean already averages to one sub-integration), then scrunch if needed. The input is never modified — output is a new artifact. Long task; supports async and cancellation.",
         input_model=ArchiveTransformInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_transform,

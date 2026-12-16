@@ -73,15 +73,16 @@ async def test_golden_offline_reduce_plan_and_loop(ctx, registry, tmp_path, monk
         "goal": "reduce", "input": "J0437-4715.dada", "nchan": 1024, "cuda": "0"})
     assert out.is_error is False, out.structured_content
     body = out.structured_content
-    assert [s["id"] for s in body["steps"]] == ["fold", "scan", "zap", "standard", "measure"]
+    assert [s["id"] for s in body["steps"]] == ["fold", "scan", "clean", "standard", "measure"]
     assert [s["tool"] for s in body["steps"]] == [
-        "dedisperse", "rfi_scan", "rfi_zap", "profile_standardize", "profile_measure"]
+        "dedisperse", "rfi_scan", "rfi_clean", "profile_standardize", "profile_measure"]
     assert body["steps"][0]["args"] == {
         "input": "J0437-4715.dada", "ephemeris": "J0437-4715",
         "nchan": 1024, "nbin": 1024, "cuda": "0"}
-    assert body["steps"][2]["args"]["mask"] == {
-        "auto": {"method": "psrchive_median", "threshold_sigma": 3.0}}
-    assert body["steps"][3]["args"] == {"archive": "${zap.artifact.artifact_id}"}
+    assert body["steps"][1]["args"]["scan_subints"] is True
+    assert body["steps"][2]["args"]["zero_channels"] == "${scan.suggested_mask.channels}"
+    assert body["steps"][2]["args"]["weighting"] == "inverse_variance"
+    assert body["steps"][3]["args"] == {"archive": "${clean.artifact.artifact_id}"}
     assert body["validation"] and body["suggestions"]
 
     # 2. end-to-end workflow_run with a scripted stack
