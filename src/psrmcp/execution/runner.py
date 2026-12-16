@@ -96,6 +96,7 @@ class CommandRecord:
     env: dict[str, str] | None = None
     cancelled: bool = False
     stdin: str | None = None
+    seq: int = 0
 
     def as_dict(self) -> dict:
         out = {
@@ -125,6 +126,7 @@ class ProcessRunner:
         self._max_output_bytes = max_output_bytes
         self._audit_log = audit_log
         self.history: list[CommandRecord] = []
+        self._seq = 0
 
     async def run(
         self,
@@ -240,13 +242,20 @@ class ProcessRunner:
                 stdin_text = stdin.decode("utf-8")
             except UnicodeDecodeError:
                 stdin_text = stdin.decode("utf-8", errors="replace")
+        self._seq += 1
         self.history.append(CommandRecord(
             argv=list(argv), cwd=str(cwd) if cwd else None, exit_code=exit_code,
             duration_s=duration_s, env=dict(env) if env else None,
-            cancelled=cancelled, stdin=stdin_text,
+            cancelled=cancelled, stdin=stdin_text, seq=self._seq,
         ))
         if len(self.history) > _HISTORY_CAP:
             del self.history[: len(self.history) - _HISTORY_CAP]
+
+    @property
+    def history_seq(self) -> int:
+        """Monotonic sequence number of the latest recorded command (stable
+        even when the bounded history list drops older entries)."""
+        return self._seq
 
     def _audit(self, result: RunResult, cwd: Path | None) -> None:
         if self._audit_log is None:

@@ -646,13 +646,15 @@ def _plot_mask(ctx: AppContext, bad: list[int], nchan: int, name: str, warnings:
     try:
         from ..plotting.profile_plots import plot_channel_mask
 
-        png = ctx.ws.new_job_tmp(f"rfiplot_{time.time_ns()}") / "mask.png"
+        from pathlib import Path as _Path
+        plot_name = f"{_Path(str(name)).stem}_rfi_mask.png"
+        png = ctx.ws.new_job_tmp(f"rfiplot_{time.time_ns()}") / plot_name
         plot_channel_mask(bad, nchan, png, title=f"RFI mask: {name}")
         from ..execution.workspace import utcnow as _now
 
         ref = ctx.store.commit(
             src_path=png,
-            filename="mask.png",
+            filename=plot_name,
             kind=ArtifactKind.PLOT,
             format_name="png",
             provenance=make_provenance(

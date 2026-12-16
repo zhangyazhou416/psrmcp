@@ -1203,7 +1203,7 @@ async def test_profile_measure_psrplot_png(ctx, registry, tmp_path, monkeypatch)
 
     def _png_produce(name, cwd):
         if name == "psrplot" and cwd:
-            (cwd / "profile.png").write_bytes(b"\x89PNG fake")
+            (cwd / "obs_profile.png").write_bytes(b"\x89PNG fake")
 
     runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w50=5.5", ""),
                               "psrplot": (0, "", "")}, produce=_png_produce)
@@ -2804,9 +2804,12 @@ async def test_process_journal_writes_summary_structure_and_artifacts(ctx, regis
     assert "处理步骤" in summary or "Processing steps" in summary
     assert "最终总结" in summary or "Final summary" in summary
     assert "复现命令" in summary or "Reproduction commands" in summary
-    assert ref.artifact_id in summary
+    # humanized processed/ output: readable filenames, no opaque artifact ids
+    assert "demo.ar" in summary
+    assert ref.artifact_id not in summary
     structure = (root / "structure.md").read_text(encoding="utf-8")
-    assert ref.artifact_id in structure
+    assert "demo.ar" in structure
+    assert ref.artifact_id not in structure
     assert any(p.is_symlink() for p in (root / "artifacts").iterdir())
     lines = [l for l in (root / "process.jsonl").read_text(encoding="utf-8").splitlines() if l]
     import json as _json
@@ -2834,12 +2837,74 @@ async def test_process_journal_records_commands_and_step_details(ctx, registry, 
     repro = (root / "reproduction.sh").read_text(encoding="utf-8")
     assert "/fake/psrstat" in repro
     summary = (root / "summary.md").read_text(encoding="utf-8")
-    assert "/fake/psrstat" in summary and "42.5" in summary
+    assert "42.5" in summary  # summary is concise: results + pointer to scripts
+    assert "scripts/run_flow.py" in summary
+    script = (root / "scripts" / "001_measure.py").read_text(encoding="utf-8")
+    assert "/fake/psrstat" in script
     import json as _json
     rec = _json.loads((root / "process.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert rec["tool"] == "profile_measure"
     assert rec["commands"] and rec["commands"][0]["argv"][0] == "/fake/psrstat"
     assert rec["summary"].startswith("Profile measurement")
+
+
+def test_process_journal_humanizes_paths_in_scripts_steps_and_repro(ctx):
+    """processed/ uses readable artifact/work names everywhere (no art_ ids or
+    opaque tmp timestamps); generated stage scripts resolve them via symlinks
+    and remain executable."""
+    import subprocess as _subprocess
+    import sys as _sys
+    from datetime import datetime, timezone
+
+    from psrmcp.models.common import ArtifactKind, Provenance
+
+    prov = Provenance(tool="test", tool_version="0", backend="fake", params={},
+                      started_at=datetime.now(timezone.utc), duration_s=0.0)
+    ref = ctx.store.commit_text(text="fits", filename="J0332_clean.fits",
+                                kind=ArtifactKind.ARCHIVE, format_name="PSRFITS",
+                                provenance=prov)
+    art_path = str(ctx.ws.root / ref.path)
+    job_tmp = ctx.ws.new_job_tmp("rfi_clean_123456789")
+    job_tmp.mkdir(parents=True, exist_ok=True)
+    (job_tmp / "in.fits").write_bytes(b"fits")
+    args = {"archive": "J0332.fits"}
+    journal = ctx.process_log
+    rec = journal.start("rfi_clean", args, description="Clean RFI")
+    journal.finish("rfi_clean", args, {"result_type": "completed"},
+                   ok=True, summary=f"Cleaned {ref.artifact_id}",
+                   commands=[{"argv": ["/bin/echo", art_path, str(job_tmp / "in.fits")],
+                              "cwd": str(job_tmp), "exit_code": 0, "duration_s": 0.1}],
+                   error=None, description="Clean RFI", record=rec)
+    journal.flush()
+    root = Path(ctx.cfg.server.process_dir)
+    texts = {
+        "summary": (root / "summary.md").read_text(encoding="utf-8"),
+        "structure": (root / "structure.md").read_text(encoding="utf-8"),
+        "index": (root / "artifacts" / "index.md").read_text(encoding="utf-8"),
+        "step": (root / "steps" / "001_rfi_clean.md").read_text(encoding="utf-8"),
+        "repro": (root / "reproduction.sh").read_text(encoding="utf-8"),
+    }
+    scripts = sorted((root / "scripts").glob("[0-9]*.py"))
+    assert scripts and "clean" in scripts[0].name
+    script_text = scripts[0].read_text(encoding="utf-8")
+    for name, text in texts.items():
+        assert ref.artifact_id not in text, name
+        assert "rfi_clean_123456789" not in text, name
+    for text in (*texts.values(), script_text):
+        assert "J0332_clean.fits" in text
+    assert "@artifacts/J0332_clean.fits" in script_text
+    assert "@work/rfi_clean_01/in.fits" in script_text
+    assert '"$PROC_DIR"/artifacts/J0332_clean.fits' in texts["repro"]
+    assert (root / "artifacts" / "J0332_clean.fits").is_symlink()
+    assert (root / "work" / "rfi_clean_01").is_symlink()
+    # script compiles and runs: placeholders resolve to processed symlinks
+    import py_compile
+    py_compile.compile(str(scripts[0]), doraise=True)
+    proc = _subprocess.run([_sys.executable, str(scripts[0])],
+                           capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert str(root / "artifacts" / "J0332_clean.fits") in proc.stdout
+    assert str(root / "work" / "rfi_clean_01" / "in.fits") in proc.stdout
 
 
 async def test_process_journal_can_be_disabled(ctx, registry, tmp_path, monkeypatch):
@@ -3050,17 +3115,17 @@ async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, r
     scripts = sorted(p.name for p in (root / "scripts").glob("*.py"))
     # three archive_convert records (interleaved with read-only calls) each
     # yield one psrconv stage script
-    assert scripts == ["001_archive_convert_psrconv.py", "002_archive_convert_psrconv.py",
-                       "003_archive_convert_psrconv.py", "run_flow.py"]
-    script = root / "scripts" / "001_archive_convert_psrconv.py"
+    assert scripts == ["001_convert.py", "002_convert.py",
+                       "003_convert.py", "run_flow.py"]
+    script = root / "scripts" / "001_convert.py"
     py_compile.compile(str(script), doraise=True)
     text = script.read_text(encoding="utf-8")
     assert text.count("/fake/psrconv") == 1
     assert "subprocess.run" in text
     readme = (root / "scripts" / "README.md").read_text(encoding="utf-8")
-    assert "001_archive_convert_psrconv.py" in readme
+    assert "001_convert.py" in readme
     run_flow = (root / "scripts" / "run_flow.py").read_text(encoding="utf-8")
-    assert "001_archive_convert_psrconv.py" in run_flow
+    assert "001_convert.py" in run_flow
     assert not (root / "scripts" / "01_pulsar_environment.py").exists()
 
 
@@ -3167,16 +3232,100 @@ async def test_process_journal_attributes_job_commands_and_unique_links(ctx, reg
     journal.flush()
     scripts = sorted(p.name for p in (root / "scripts").glob("*.py"))
     assert "run_flow.py" in scripts
-    zap_scripts = [n for n in scripts if "rfi_zap" in n]
+    zap_scripts = [n for n in scripts if "zap" in n]
     assert zap_scripts, scripts
     text = (root / "scripts" / zap_scripts[0]).read_text(encoding="utf-8")
     assert "/bin/paz" in text.replace("'", '"').replace('"', "'") or "/bin/paz" in text
 
-    # unique artifact links; recorded-step artifacts carry step + tool prefix,
-    # store-only artifacts get a distinct s000 prefix and stay unique
+    # human-readable unique artifact links (no step prefixes or opaque ids)
     links = sorted(p.name for p in (root / "artifacts").glob("*.png"))
     assert len(links) == len(set(links))
-    assert all(l.startswith("s0") for l in links)
-    assert len(links) == 2
-    assert "s000_profile.png" in links
-    assert "s000_profile_2.png" in links
+    assert links == ["profile.png", "profile_2.png"]
+    index = (root / "artifacts" / "index.md").read_text(encoding="utf-8")
+    assert "art_" not in index.split("index")[0] or "art_" not in index
+    assert "profile.png" in index and "profile_2.png" in index
+
+
+def test_process_journal_stage_order_and_verify_split(registry, tmp_path):
+    """Commands are grouped into semantic stages ordered by pipeline rank,
+    deterministic within a stage, with bulk vap checks as an optional verify
+    stage last and stray vap checks dropped."""
+    from psrmcp.process_log import ProcessJournal
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path, session_id="t")
+    # deliberately scrambled parallel order
+    cmds = [
+        {"argv": ["/x/psrstat", "-Q", "-c", "snr", "/d/b.ar"], "exit_code": 0},
+        {"argv": ["/x/vap", "-c", "name", "/d/a.ar"], "exit_code": 0},
+        {"argv": ["/x/psradd", "-o", "/o/b.ar", "/d/b.ar"], "exit_code": 0},
+        {"argv": ["/x/psrstat", "-Q", "-c", "snr", "/d/a.ar"], "exit_code": 0},
+        {"argv": ["/x/psradd", "-o", "/o/a.ar", "/d/a.ar"], "exit_code": 0},
+        {"argv": ["/x/psrstat", "-Q", "-c", "snr", "/d/c.ar"], "exit_code": 0},
+        {"argv": ["/x/pam", "-t", "2", "-e", "tr", "/d/a.ar"], "exit_code": 0},
+        {"argv": ["/x/psrdiff", "-p", "/d/a.ar", "/d/b.ar"], "exit_code": 0},
+    ] + [{"argv": ["/x/vap", "-c", "name", f"/d/{i}.ar"], "exit_code": 0} for i in range(10)]
+    secs = j._stage_sections(cmds, tool="workflow_run")
+    assert [st for st, _l, _c, _o in secs] == ["merge", "transform", "scan", "compare", "verify"]
+    assert secs[-1][3] is True  # verify is optional
+    assert all(c["argv"][-1].endswith("a.ar") or c["argv"][-2].endswith("a.ar")
+               for c in secs[0][2]) is False  # sanity: sorted by argv
+    # deterministic sort inside scan stage
+    scan = [c["argv"][-1] for c in secs[2][2]]
+    assert scan == sorted(scan)
+    # stray single vap check is dropped (not a script stage)
+    one = j._stage_sections([cmds[2], cmds[0], cmds[1]], tool="workflow_run")
+    assert "verify" not in [st for st, *_ in one]
+
+
+def test_commands_since_survives_history_cap(registry, tmp_path):
+    """Bounded runner history must not drop commands once >200 commands ran."""
+    from psrmcp.execution.runner import CommandRecord
+
+    class _CappedRunner:
+        history_seq = 205
+        history = [CommandRecord(argv=[f"/bin/cmd{i}"], cwd=None, exit_code=0,
+                                 duration_s=0.0, seq=i) for i in range(6, 206)]
+
+    old = registry.ctx.runner
+    registry.ctx.runner = _CappedRunner()
+    try:
+        assert registry._history_len() == 205
+        got = registry._commands_since(204)
+        assert [c["argv"][0] for c in got] == ["/bin/cmd205"]
+        got2 = registry._commands_since(200)
+        assert [c["argv"][0] for c in got2] == [f"/bin/cmd{i}" for i in range(201, 206)]
+    finally:
+        registry.ctx.runner = old
+
+
+def test_process_journal_script_compresses_long_file_lists(tmp_path):
+    """Long same-directory input lists collapse into a glob token (with slice
+    when the original was a batch), and the embedded helper expands them back
+    to the exact original file list."""
+    from psrmcp.process_log import ProcessJournal
+
+    d = tmp_path / "sub"
+    d.mkdir()
+    files = []
+    for i in range(12):
+        f = d / f"2026-06-25-10-{i:02d}-00.ar"
+        f.write_bytes(b"x")
+        files.append(str(f))
+    # full-set command compresses to one glob
+    argv = ["/bin/psradd", "-o", "/out/x.ar"] + files
+    out, changed, slices = ProcessJournal._compress_argv(argv)
+    assert changed and not slices
+    assert out[-1] == str(d / "2026-06-25-10-*.ar")
+    # subset slice keeps exact range
+    half = files[2:7]
+    out2, changed2, slices2 = ProcessJournal._compress_argv(
+        ["/bin/psradd", "-o", "/out/y.ar"] + half)
+    assert changed2 and len(slices2) == 1
+    pattern, (start, count) = next(iter(slices2.items()))
+    import glob as _glob
+    assert sorted(_glob.glob(pattern))[start:start + count] == sorted(half)
+    assert start == 2 and count == 5
+    # short lists are left alone
+    out3, changed3, _ = ProcessJournal._compress_argv(
+        ["/bin/psradd", "-o", "/out/z.ar"] + files[:3])
+    assert not changed3 and out3[-3:] == files[:3]

@@ -159,9 +159,10 @@ _DOCS: dict[str, str] = {
         "process_dir`, absolute overrides, empty disables) "
 
         "after every tool call: `summary.md` (structure, step explanations, final summary, "
-        "reproduction commands), `structure.md`, `process.jsonl`, `steps/NN_<tool>.md`, "
-        "`scripts/NN_<tool>.py` + `scripts/run_flow.py` (key processing Python "
-        "scripts merged by tool), `artifacts/` symlinks and `reproduction.sh`.\n\n"
+        "reproduction commands), `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`, "
+        "`scripts/NNN_<stage>.py` + `scripts/run_flow.py` (per-stage reproducible "
+        "Python scripts), `artifacts/` symlinks (readable filenames), `work/` temp "
+        "symlinks and `reproduction.sh`.\n\n"
         "Tip: inspect a step's structured result names in TOOLS.md to build placeholder paths; "
         "any artifact id is at `<ref>.artifact_id` (e.g. `fold.artifact.artifact_id`, "
         "`smooth.smoothed_archive.artifact_id`, `toa.tim_artifact.artifact_id`).\n\n"
@@ -212,9 +213,10 @@ automatically writes a human-readable process directory (default `processed/` in
 the Claude launch directory — PWD/CLAUDE_PROJECT_DIR, else server cwd; config
 `[server] process_dir`: relative resolves there, absolute overrides, empty disables) after
 every tool call: `summary.md` (structure, per-step explanations, final summary,
-reproduction commands), `structure.md`, `process.jsonl`, `steps/NN_<tool>.md`,
-`scripts/NN_<tool>.py` + `scripts/run_flow.py` (key processing Python
-scripts merged by tool), `artifacts/` symlinks and `reproduction.sh`. Relay the summary.md
+reproduction commands), `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`,
+`scripts/NNN_<stage>.py` + `scripts/run_flow.py` (per-stage reproducible Python
+scripts), `artifacts/` symlinks (readable filenames), `work/` temp symlinks and
+`reproduction.sh`. Relay the summary.md
 path; at the end include the final summary and reproduction commands in the
 reply. Prefer parallel execution for independent items in a plan (workflow_run
 `foreach` with `parallel=true` + `max_concurrency`, and optional per-item

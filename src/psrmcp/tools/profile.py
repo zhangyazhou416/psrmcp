@@ -365,13 +365,15 @@ async def _plot_profile(ctx: AppContext, path, plot_type: str, backend_version: 
     this stays server-safe; computed charts (residuals, masks) keep using
     matplotlib. Degrades to a warning when rendering fails."""
     import time as _time
+    from pathlib import Path as _Path
 
     from ..execution.workspace import utcnow as _now
 
     try:
         binary = _psrchive_tool(ctx, "psrplot")
         job_tmp = ctx.ws.new_job_tmp(f"psrplot_{_time.time_ns()}")
-        png_path = job_tmp / "profile.png"
+        plot_name = f"{_Path(str(path)).stem}_profile.png"
+        png_path = job_tmp / plot_name
         argv = psa.psrplot_cmd(binary, str(path), str(png_path), plot_type)
         run = await ctx.runner.run(argv, cwd=job_tmp, timeout_s=300.0)
         if run.exit_code != 0 or not png_path.exists():
@@ -379,7 +381,7 @@ async def _plot_profile(ctx: AppContext, path, plot_type: str, backend_version: 
                 f"psrplot exit={run.exit_code}: {run.stderr_tail(200) or 'no PNG produced'}")
         ref = ctx.store.commit(
             src_path=png_path,
-            filename="profile.png",
+            filename=plot_name,
             kind=ArtifactKind.PLOT,
             format_name="png",
             provenance=make_provenance(

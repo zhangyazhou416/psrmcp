@@ -136,13 +136,21 @@ class ToolRegistry:
     # -- command capture (reproducibility) --------------------------------
 
     def _history_len(self) -> int:
+        """Monotonic command counter (not len(history), which is capped)."""
+        seq = getattr(self.ctx.runner, "history_seq", None)
+        if isinstance(seq, int):
+            return seq
         history = getattr(self.ctx.runner, "history", None) or []
         return len(history)
 
     def _commands_since(self, n0: int) -> list[dict[str, Any]]:
         history = getattr(self.ctx.runner, "history", None) or []
+        if hasattr(self.ctx.runner, "history_seq"):
+            items = [h for h in history if getattr(h, "seq", 0) > n0]
+        else:
+            items = history[n0:]
         out: list[dict[str, Any]] = []
-        for h in history[n0:]:
+        for h in items:
             argv = list(getattr(h, "argv", []) or [])
             if _is_backend_probe(argv):
                 continue  # backend version probes are not part of the workflow

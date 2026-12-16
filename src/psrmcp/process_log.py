@@ -12,7 +12,7 @@ used as-is, empty disables it). Layout:
                         and output symlinks
       process.jsonl     one machine-readable JSON object per tool call
       reproduction.sh   accumulated executable shell commands
-      scripts/          key-step Python scripts merged by tool + run_flow.py
+      scripts/          per-stage reproducible Python scripts + run_flow.py
       steps/01_<tool>.md per-step explanation, parameters, commands, outputs
       artifacts/        symlinks to produced workspace artifacts + index.md
 
@@ -22,9 +22,11 @@ must never fail a tool call.
 
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import os
+import re
 import shlex
 import time
 from datetime import datetime, timezone
@@ -83,9 +85,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "artifact_tree_empty": "（本会话尚未产生产物）",
         "artifact_tree": "产物树",
         "files_list": "文件索引",
-        "summary_hint": "详细步骤见 `steps/`，关键步骤合并后的 Python 脚本见 `scripts/`（按工具合并，`run_flow.py` 可顺序运行），产物软链接见 `artifacts/`，全部命令见 `reproduction.sh`。",
+        "summary_hint": "详细步骤见 `steps/`，按流水线阶段拆分的可复现 Python 脚本见 `scripts/`（`run_flow.py` 可顺序运行），产物软链接见 `artifacts/`，全部原始命令见 `reproduction.sh`。",
         "scripts": "Python 脚本",
         "verify_note": "> `verify` 阶段为元数据校验（可选）：`run_flow.py --skip-verify` 可跳过。",
+        "repro_scripts_note": "逐条原始命令见 `reproduction.sh`；分阶段脚本见 `scripts/`。",
         "size_note": "大小",
         "status_table": "已完成 {ok}，失败 {failed}，执行中 {running}，共 {n} 步",
         "current": "当前活动",
@@ -138,9 +141,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "artifact_tree_empty": "(no artifacts produced in this session yet)",
         "artifact_tree": "Artifact tree",
         "files_list": "File index",
-        "summary_hint": "Detailed steps are in `steps/`, key-step Python scripts grouped by tool in `scripts/` (run with `run_flow.py`), artifact symlinks in `artifacts/`, all commands in `reproduction.sh`.",
+        "summary_hint": "Detailed steps are in `steps/`, per-stage reproducible Python scripts are in `scripts/` (run with `run_flow.py`), artifact symlinks in `artifacts/`, all raw commands in `reproduction.sh`.",
         "scripts": "Python scripts",
         "verify_note": "> `verify` stages are optional metadata checks: skip them with `run_flow.py --skip-verify`.",
+        "repro_scripts_note": "Full raw command lines are in `reproduction.sh`; per-stage scripts are in `scripts/`.",
         "size_note": "size",
         "status_table": "{ok} done, {failed} failed, {running} running, {n} steps total",
         "current": "Current activity",
@@ -160,6 +164,37 @@ _KEY_TOOLS = {
     "calibrator_database", "toa_extract", "toa_merge", "timing_fit",
     "timing_diagnose", "compare_timing_models", "pipeline_reduce",
     "pipeline_timing", "workflow_run", "workflow_resume",
+}
+
+# semantic pipeline stage for each CLI binary / worker module
+_STAGE_BY_BINARY = {
+    "psradd": "merge", "psrconv": "convert", "pam": "transform", "paz": "zap",
+    "rfi_worker": "clean", "psrstat": "scan", "vap": "verify", "psrdiff": "compare",
+    "psrplot": "plot", "pat": "toa", "psrcat": "catalog", "tempo2": "fit",
+    "psrmodel": "fit", "psrsmooth": "smooth", "psrstability": "stability",
+    "psrpca": "pca", "psrflux": "dynamic_spectra", "psrspa": "single_pulse",
+    "psredit": "edit", "psrsplit": "split", "rmfit": "rm", "psrsh": "script",
+}
+_STAGE_BY_TOOL = {
+    "dedisperse": "fold", "archive_merge": "merge", "archive_convert": "convert",
+    "archive_transform": "transform", "archive_edit": "edit", "archive_split": "split",
+    "rfi_scan": "scan", "rfi_zap": "zap", "rfi_clean": "clean",
+    "profile_measure": "measure", "profile_standardize": "standard",
+    "profile_smooth": "smooth", "profile_stability": "stability",
+    "profile_pca": "pca", "profile_optimize": "optimize",
+    "single_pulse_analyze": "single_pulse", "dynamic_spectra": "dynamic_spectra",
+    "rotation_measure_fit": "rm", "rvm_fit": "rvm",
+    "polarization_calibrate": "calibrate", "calibrator_database": "calibrate",
+    "toa_extract": "toa", "toa_merge": "toa", "timing_fit": "fit",
+    "timing_diagnose": "diagnose", "compare_timing_models": "compare",
+    "pipeline_reduce": "pipeline", "pipeline_timing": "pipeline",
+    "workflow_run": "workflow", "workflow_resume": "workflow",
+}
+_STAGE_ORDER = {
+    "convert": 10, "fold": 15, "merge": 20, "transform": 30, "edit": 35, "split": 38,
+    "zap": 40, "scan": 50, "clean": 60, "standard": 65, "measure": 70,
+    "compare": 80, "plot": 85, "toa": 90, "fit": 100, "diagnose": 110,
+    "verify": 999,
 }
 
 
@@ -579,12 +614,14 @@ class ProcessJournal:
         lines: list[str] = []
         visited: set[str] = set()
 
+        aliases, _paths = self._artifact_aliases()
+
         def label(aid: str) -> str:
             a = by_id[aid]
             tool = a.get("tool")
-            tool_part = f" · {tool}" if tool else ""
-            return (f"`{aid}` {a.get('kind','?')} · {a.get('filename','?')} "
-                    f"({_human_size(a.get('size_bytes'))}{tool_part})")
+            tool_part = f", {tool}" if tool else ""
+            name = aliases.get(aid) or a.get("filename", "?")
+            return (f"{name} ({a.get('kind','?')}, {_human_size(a.get('size_bytes'))}{tool_part})")
 
         def walk(aid: str, prefix: str, connector: str) -> None:
             if aid in visited:
@@ -640,11 +677,29 @@ class ProcessJournal:
         return lines
 
     def _write_reproduction(self) -> None:
-        body = self._all_commands()
+        # Human-readable repro: artifact/work paths point at processed/ symlinks
+        # via $PROC_DIR (raw workspace paths stay in process.jsonl).
+        aliases, paths = self._artifact_aliases()
+        sentinel = "@@PROCDIR@@"
+        body: list[str] = []
+        for rec in self.records:
+            if not rec.get("commands"):
+                continue
+            summary = self._humanize_text(rec.get("summary") or "", aliases, paths).splitlines()
+            body.append(f"# Step {rec['step']}: {rec['tool']}"
+                        + (f" — {summary[0][:80]}" if summary else ""))
+            hcmds = self._humanize_obj(
+                rec.get("commands") or [], aliases, paths,
+                artifact_prefix=sentinel + "/artifacts/",
+                work_prefix=sentinel + "/work/")
+            body.extend(self._commands_block(hcmds))
+            body.append("")
+        body = [line.replace(sentinel, '"$PROC_DIR"') for line in body]
         header = [
             "#!/usr/bin/env bash",
             "# Auto-generated by psrmcp process journal",
-            f"# session: {self.session_id}",
+            "# Run from anywhere; artifact/work symlinks are relative to this file.",
+            'PROC_DIR="$(cd "$(dirname "$0")" && pwd)"',
             f"# generated: {_now()}",
         ]
         text = "\n".join(header + [""] + (body if body else ["# (no external commands recorded yet)"])) + "\n"
@@ -667,50 +722,185 @@ class ProcessJournal:
             return self._t("status_error")
         return self._t("status_running")
 
+    def _artifact_aliases(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Map artifact ids and absolute workspace paths to concise human
+        filenames (duplicates get _2/_3 suffixes)."""
+        aliases: dict[str, str] = {}
+        paths: dict[str, str] = {}
+        used: set[str] = set()
+        for a in self._all_artifacts():
+            aid = str(a.get("artifact_id") or "")
+            raw = str(a.get("filename") or aid or "artifact").replace("/", "_").strip()
+            raw = "".join(ch if ch not in ' \t\n\r\"\'' else "_" for ch in raw) or "artifact"
+            stem, dot, ext = raw.rpartition(".")
+            name = raw
+            i = 2
+            while name in used:
+                name = f"{stem}_{i}.{ext}" if dot else f"{raw}_{i}"
+                i += 1
+            used.add(name)
+            if aid:
+                aliases[aid] = name
+            rel = a.get("path")
+            if rel:
+                full = str((self.workspace_root / str(rel)).resolve())
+                paths[full] = name
+                paths[str(self.workspace_root / str(rel))] = name
+        return aliases, paths
+
+    def _work_aliases(self) -> dict[str, str]:
+        """Map opaque workspace tmp dir names (e.g. rfi_clean_1797...) to short
+        stable labels (rfi_clean_01) across all recorded commands. Processed
+        scripts/steps use `work/<label>` symlinks instead of timestamp paths."""
+        cache = getattr(self, "_work_alias_cache", None)
+        if cache is None:
+            cache = {}
+            self._work_alias_cache = cache
+            self._work_alias_used = set()
+        used: set[str] = self._work_alias_used
+        tmp_root = str(self.workspace_root / "tmp")
+        pat = re.compile(re.escape(tmp_root) + r"/([^/\s\"']+)")
+        for rec in self.records:
+            for c in rec.get("commands") or []:
+                texts = [str(a) for a in (c.get("argv") or [])]
+                if c.get("cwd"):
+                    texts.append(str(c["cwd"]))
+                if c.get("stdin"):
+                    texts.append(str(c["stdin"]))
+                for text in texts:
+                    for m in pat.finditer(text):
+                        d = m.group(1)
+                        if d in cache:
+                            continue
+                        base = d
+                        m2 = re.match(r"^(.*?)(?:_\d+)+$", d)
+                        if m2 and m2.group(1):
+                            base = m2.group(1)
+                        base = base.strip("_-") or "work"
+                        i = 1
+                        name = f"{base}_{i:02d}"
+                        while name in used:
+                            i += 1
+                            name = f"{base}_{i:02d}"
+                        used.add(name)
+                        cache[d] = name
+        return cache
+
+    def _humanize_text(self, text: str, aliases: dict[str, str],
+                       paths: dict[str, str], *, artifact_prefix: str = "artifacts/",
+                       work_prefix: str = "work/") -> str:
+        out = str(text)
+        tmp_root = str(self.workspace_root / "tmp") + "/"
+        for d, name in sorted(self._work_aliases().items(),
+                              key=lambda kv: len(kv[0]), reverse=True):
+            if d and (tmp_root + d) in out:
+                out = out.replace(tmp_root + d, work_prefix + name)
+        for path in sorted(paths, key=len, reverse=True):
+            if path and path in out:
+                out = out.replace(path, artifact_prefix + paths[path])
+        for aid in sorted(aliases, key=len, reverse=True):
+            if aid in out:
+                out = out.replace(aid, aliases[aid])
+        return out
+
+    def _humanize_obj(self, value: Any, aliases: dict[str, str],
+                      paths: dict[str, str], *, artifact_prefix: str = "artifacts/",
+                      work_prefix: str = "work/") -> Any:
+        if isinstance(value, str):
+            return self._humanize_text(value, aliases, paths,
+                                       artifact_prefix=artifact_prefix, work_prefix=work_prefix)
+        if isinstance(value, list):
+            return [self._humanize_obj(v, aliases, paths,
+                                       artifact_prefix=artifact_prefix, work_prefix=work_prefix)
+                    for v in value]
+        if isinstance(value, dict):
+            return {k: self._humanize_obj(v, aliases, paths,
+                                          artifact_prefix=artifact_prefix, work_prefix=work_prefix)
+                    for k, v in value.items()}
+        return value
+
+    def _write_work_links(self) -> None:
+        """Create readable `work/<label>` symlinks for recorded workspace tmp
+        directories so generated scripts and steps stay runnable without opaque
+        timestamped paths."""
+        if self.root is None:
+            return
+        mapping = self._work_aliases()
+        work_dir = self.root / "work"
+        if not mapping:
+            return
+        work_dir.mkdir(parents=True, exist_ok=True)
+        wanted = set(mapping.values())
+        for old in list(work_dir.iterdir()):
+            if old.is_symlink() and old.name not in wanted:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        for d, name in mapping.items():
+            target = self.workspace_root / "tmp" / d
+            if not target.exists():
+                continue
+            link = work_dir / name
+            try:
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(target)
+            except OSError:
+                pass
+
     def _render_step(self, rec: dict[str, Any], *, params_limit: int | None = None,
-                     heading: bool = True) -> list[str]:
+                     heading: bool = True, include_commands: bool = True) -> list[str]:
+        aliases, paths = self._artifact_aliases()
         lines: list[str] = []
         if heading:
             lines += [f"### {self._t('step', n=rec['step'])} · `{rec['tool']}` — {self._status_text(rec)}", ""]
         if rec.get("summary"):
-            lines.append(f"- **{self._t('result')}**: {rec['summary'].splitlines()[0]}")
+            summary = self._humanize_text(rec["summary"], aliases, paths)
+            lines.append(f"- **{self._t('result')}**: {summary.splitlines()[0]}")
         if rec.get("description"):
             desc = _first_sentence(str(rec["description"]), 110)
             lines.append(f"- **{self._t('description')}**: {desc}")
         if rec.get("current"):
-            lines.append(f"- **{self._t('current')}**: {rec['current']}")
+            lines.append(f"- **{self._t('current')}**: {self._humanize_text(str(rec['current']), aliases, paths)}")
         if rec.get("error"):
             err = rec["error"] or {}
-            lines.append(f"- **{self._t('error')}**: `{err.get('code', 'ERROR')}` — {err.get('message', '')}")
+            msg = self._humanize_text(str(err.get("message", "")), aliases, paths)
+            lines.append(f"- **{self._t('error')}**: `{err.get('code', 'ERROR')}` — {msg}")
             if err.get("hint"):
                 lines.append(f"- hint: {err['hint']}")
         warns = rec.get("warnings") or []
         if warns:
             lines.append(f"- **{self._t('warnings')}**: "
                          + ", ".join(f"`{w.get('code')}`" for w in warns[:8]))
+        args = self._humanize_obj(rec.get("arguments") or {}, aliases, paths)
         lines += ["", f"#### {self._t('params')}", "", _code_block(
-            "json", _json_text(rec.get("arguments"), limit=params_limit))]
+            "json", _json_text(args, limit=params_limit))]
         subs = rec.get("substeps") or []
         if subs:
             lines += ["", f"#### {self._t('substeps')}", "",
-                      "| # | id | tool | status | detail |", "|---|---|---|---|---|"]
+                      "| # | tool | status | detail |", "|---|---|---|---|"]
             for i, sub in enumerate(subs, 1):
-                detail = (sub.get("detail") or "").replace("|", "/").replace("\n", " ")[:160]
-                lines.append(f"| {i} | {sub.get('id','')} | {sub.get('tool','')} | "
+                detail = self._humanize_text(sub.get("detail") or "", aliases, paths)
+                detail = detail.replace("|", "/").replace("\n", " ")[:160]
+                lines.append(f"| {i} | {sub.get('tool','')} | "
                              f"{sub.get('status','')} | {detail} |")
-        cmd_lines = self._commands_block(rec.get("commands") or [])
-        if cmd_lines:
-            lines += ["", f"#### {self._t('commands')}", "",
-                      _code_block("bash", "\n".join(cmd_lines))]
+        if include_commands:
+            cmd_lines = self._commands_block(
+                self._humanize_obj(rec.get("commands") or [], aliases, paths,
+                                   artifact_prefix="artifacts/"))
+            if cmd_lines:
+                lines += ["", f"#### {self._t('commands')}", "",
+                          _code_block("bash", "\n".join(cmd_lines))]
         arts = rec.get("artifacts") or []
         if arts:
             lines += ["", f"#### {self._t('artifacts')}", "",
-                      f"| {self._t('artifact_id')} | {self._t('filename')} | {self._t('kind')} | "
-                      f"{self._t('format')} | {self._t('size')} |",
-                      "|---|---|---|---|---|"]
+                      f"| {self._t('filename')} | {self._t('kind')} | {self._t('size')} |",
+                      "|---|---|---|"]
             for a in arts:
-                lines.append(f"| `{a.get('artifact_id')}` | {a.get('filename')} | "
-                             f"{a.get('kind')} | {a.get('format')} | "
+                aid = str(a.get("artifact_id") or "")
+                label = aliases.get(aid) or self._artifact_link_name(a)
+                lines.append(f"| `{label}` | {a.get('kind')} | "
                              f"{_human_size(a.get('size_bytes'))} |")
         lines.append("")
         return lines
@@ -749,29 +939,43 @@ class ProcessJournal:
         return ",".join(out)
 
     def _command_label(self, cmd: dict[str, Any]) -> str:
-        """Stage label for one recorded command: the binary basename, or the
-        worker module tail for `python -m <module>` invocations."""
+        """CLI binary basename, or worker module tail for `python -m ...`."""
         argv = cmd.get("argv") or []
         if not argv:
             return "other"
         base = os.path.basename(str(argv[0]))
-        if base.startswith("python") and "-m" in [str(a) for a in argv]:
+        args = [str(a) for a in argv]
+        if base.startswith("python") and "-m" in args:
             try:
-                mod = str(argv[[str(a) for a in argv].index("-m") + 1])
-                return mod.rsplit(".", 1)[-1]
+                return args[args.index("-m") + 1].rsplit(".", 1)[-1]
             except (IndexError, ValueError):
                 return base
         return base
 
-    def _stage_sections(self, commands: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]], bool]]:
-        """Group recorded commands into pipeline stages: (label, cmds, optional).
+    def _stage_of(self, tool: str | None, label: str) -> str:
+        """Map (tool, command label) to a semantic pipeline stage."""
+        if label == "vap":
+            return "verify"
+        if tool in ("workflow_run", "workflow_resume", "pipeline_reduce",
+                    "pipeline_timing"):
+            return _STAGE_BY_BINARY.get(label, label)
+        if tool in _STAGE_BY_TOOL:
+            if tool == "profile_measure" and label == "psrplot":
+                return "plot"
+            return _STAGE_BY_TOOL[tool]
+        return _STAGE_BY_BINARY.get(label, label)
 
-        Order follows first appearance in the flow; commands inside a stage are
-        sorted by argv so repeated runs are deterministic (parallel completion
-        order would otherwise shuffle them). Bulk metadata verification (vap)
-        is split into an optional trailing stage when it dominates the flow."""
+    def _stage_sections(self, commands: list[dict[str, Any]],
+                        tool: str | None = None) -> list[tuple[str, str, list[dict[str, Any]], bool]]:
+        """Group recorded commands into semantic pipeline stages.
+
+        Returns [(stage, label, commands, optional)] ordered by pipeline rank
+        (merge -> scan -> clean -> ... -> verify). Commands inside a stage are
+        sorted by argv so parallel completion order cannot shuffle them. Bulk
+        `vap` metadata checks become an optional trailing `verify` stage when
+        they are numerous; a stray vap check is dropped from the scripts."""
         sections: dict[str, list[dict[str, Any]]] = {}
-        order: list[str] = []
+        labels: dict[str, set[str]] = {}
         verify: list[dict[str, Any]] = []
         total = 0
         for c in commands:
@@ -782,79 +986,187 @@ class ProcessJournal:
             if label == "vap":
                 verify.append(c)
                 continue
-            if label not in sections:
-                sections[label] = []
-                order.append(label)
-            sections[label].append(c)
-        nflow = total - len(verify)
-        bulk_verify = len(verify) > 10 and (total == 0 or len(verify) / max(total, 1) > 0.4)
-        if not bulk_verify and verify:
-            sections_vap = sections.get("vap")
-            if sections_vap is not None:
-                sections_vap.extend(verify)
-                verify = []
-        out: list[tuple[str, list[dict[str, Any]], bool]] = []
-        for label in order:
-            if not sections[label]:
-                continue
-            sections[label].sort(key=lambda c: shlex.join([str(a) for a in c.get("argv") or []]))
-            out.append((label, sections[label], False))
-        if verify:
-            verify.sort(key=lambda c: shlex.join([str(a) for a in c.get("argv") or []]))
-            out.append(("verify", verify, True))
-        return out
+            stage = self._stage_of(tool, label)
+            sections.setdefault(stage, []).append(c)
+            labels.setdefault(stage, set()).add(label)
 
-    def _render_stage_script(self, tool: str, steps: list[int], label: str,
+        found: list[tuple[str, str, list[dict[str, Any]], bool]] = []
+        stage_names = sorted(
+            sections,
+            key=lambda st: (_STAGE_ORDER.get(st, 500), st))
+        for stage in stage_names:
+            cmds = sorted(sections[stage],
+                          key=lambda c: shlex.join([str(a) for a in c.get("argv") or []]))
+            label = "+".join(sorted(labels.get(stage, set())))
+            found.append((stage, label, cmds, stage == "verify"))
+        if verify:
+            keep_verify = len(verify) >= 6 or (len(verify) > 1 and total > 0 and len(verify) / total > 0.3)
+            if keep_verify:
+                verify.sort(key=lambda c: shlex.join(
+                    [str(a) for a in c.get("argv") or []]))
+                found.append(("verify", "vap", verify, True))
+        return found
+
+    @staticmethod
+    def _compress_argv(argv: list[str]) -> tuple[list[str], bool, dict[str, list[int]]]:
+        """Collapse long runs of existing input files in one directory into a
+        glob token (e.g. .../4532/2026-06-25-*.ar); when the run is only a slice
+        of the glob matches (e.g. a 256-file batch), record the slice so the
+        script expands exactly the original files at run time."""
+        out: list[str] = []
+        slices: dict[str, list[int]] = {}
+        changed = False
+        i = 0
+        n = len(argv)
+        while i < n:
+            tok = argv[i]
+            if tok.startswith("-") or not os.path.isabs(tok) or not os.path.isfile(tok):
+                out.append(tok)
+                i += 1
+                continue
+            parent = os.path.dirname(tok)
+            ext = os.path.splitext(tok)[1]
+            j = i
+            while (j < n and not argv[j].startswith("-")
+                   and os.path.isabs(argv[j]) and os.path.isfile(argv[j])
+                   and os.path.dirname(argv[j]) == parent
+                   and os.path.splitext(argv[j])[1] == ext):
+                j += 1
+            run = argv[i:j]
+            if len(run) >= 5 and ext:
+                prefix = os.path.commonprefix([os.path.basename(x) for x in run])
+                pattern = os.path.join(parent, prefix + "*" + ext)
+                try:
+                    matches = sorted(glob.glob(pattern))
+                except OSError:
+                    matches = []
+                run_sorted = sorted(run)
+                if run_sorted == matches:
+                    out.append(pattern)
+                    changed = True
+                    i = j
+                    continue
+                if matches and all(x in matches for x in run_sorted):
+                    start_idx = matches.index(run_sorted[0])
+                    end_idx = start_idx + len(run_sorted)
+                    if matches[start_idx:end_idx] == run_sorted:
+                        out.append(pattern)
+                        slices[pattern] = [start_idx, len(run_sorted)]
+                        changed = True
+                        i = j
+                        continue
+            out.extend(run)
+            i = j
+        return out, changed, slices
+
+    def _render_stage_script(self, tool: str, steps: list[int], stage: str, label: str,
                              optional: bool, commands: list[dict[str, Any]],
                              index: int) -> str:
-        """One runnable script per pipeline stage: STAGES is embedded as
-        pretty-printed JSON so users can read and edit the command list."""
-        cmds: list[dict[str, Any]] = []
+        """One concise runnable script per pipeline stage. Commands are embedded
+        as JSON with one command per line so the file stays readable/editable."""
+        aliases, art_paths = self._artifact_aliases()
+
+        def _human_paths(text: str, *, script: bool = True) -> str:
+            return self._humanize_text(
+                str(text), aliases, art_paths,
+                artifact_prefix="@artifacts/" if script else "artifacts/",
+                work_prefix="@work/" if script else "work/")
+
+        clean: list[dict[str, Any]] = []
         for c in commands:
+            argv = list(c.get("argv") or [])
+            if not argv:
+                continue
+            argv = [_human_paths(a, script=True) for a in argv]
+            cwd = _human_paths(c.get("cwd"), script=True) if c.get("cwd") else None
+            stdin = _human_paths(c.get("stdin"), script=True) if c.get("stdin") else None
+            compressed, expanded, slices = self._compress_argv([str(a) for a in argv])
             item = {
-                "argv": list(c.get("argv") or []),
-                "cwd": c.get("cwd"),
+                "argv": compressed,
+                "cwd": cwd,
                 "env": c.get("env"),
-                "stdin": c.get("stdin"),
+                "stdin": stdin,
                 "exit_code": c.get("exit_code"),
             }
-            if item["argv"]:
-                cmds.append(item)
-        stage_title = f"{tool}/{label}" if tool else label
-        stages_json = json.dumps([(stage_title, cmds)], ensure_ascii=False, indent=2)
-        q3 = chr(34) * 3
-        if q3 not in stages_json:
-            # embed the JSON verbatim inside a triple-quoted literal; the JSON's
-            # own newlines stay inside the literal, so this stays valid Python
-            stages_block = "STAGES = json.loads(" + q3 + stages_json + q3 + ")"
-        else:  # fall back to a plain literal when commands contain triple quotes
-            stages_block = "STAGES = " + repr([(stage_title, cmds)])
+            if expanded:
+                item["expand_globs"] = True
+            if slices:
+                item["glob_slices"] = slices
+            clean.append(item)
+        title = f"{stage} ({tool})" if tool and stage != tool else stage
         head = [
             "#!/usr/bin/env python3",
-            '"""' + f"Stage script {index}: {stage_title}",
+            '"""' + f"Stage script {index}: {title}",
             "",
             f"Recorded steps: {self._compact_steps(steps)}",
-            f"Commands: {len(cmds)}",
+            f"Commands: {len(clean)}",
         ]
         if optional:
             head.append("Optional verification stage (skip with run_flow.py --skip-verify)")
-        head += [q3, "", "from __future__ import annotations", "",
-                 "import json", "import os", "import subprocess", "import sys", "",
-                 stages_block, ""]
+        head += ['"""', "", "from __future__ import annotations", "",
+                 "import glob", "import json", "import os", "import subprocess", "import sys",
+                 "", "import re",
+                 "from pathlib import Path",
+                 "HERE = Path(__file__).resolve().parent",
+                 "ARTIFACTS = HERE.parent / 'artifacts'",
+                 "WORK = HERE.parent / 'work'",
+                 "_PH = re.compile(r'@(artifacts|work)/([^\"\\s]+)')",
+                 "def _subst(text):",
+                 "    if not isinstance(text, str):",
+                 "        return text",
+                 "    def repl(m):",
+                 "        base = ARTIFACTS if m.group(1) == 'artifacts' else WORK",
+                 "        return str(base / m.group(2))",
+                 "    return _PH.sub(repl, text)",
+                 "",
+                 "def _expand_globs(argv, slices=None):",
+                 "    slices = slices or {}",
+                 "    out = []",
+                 "    for a in argv:",
+                 "        if a in slices:",
+                 "            start, count = slices[a]",
+                 "            hits = sorted(glob.glob(a))",
+                 "            out.extend(hits[start:start + count] if hits else [a])",
+                 "        elif any(ch in a for ch in '*?['):",
+                 "            hits = sorted(glob.glob(a))",
+                 "            out.extend(hits or [a])",
+                 "        else:",
+                 "            out.append(a)",
+                 "    return out", ""]
+        # compact JSON: outer stage/list indentation, one command dict per line
+        json_lines = ["["]
+        json_lines.append(f'  [{json.dumps(title, ensure_ascii=False)}, [')
+        for i, c in enumerate(clean):
+            comma = "," if i < len(clean) - 1 else ""
+            json_lines.append("    " + json.dumps(c, ensure_ascii=False,
+                                                    separators=(",", ":")) + comma)
+        json_lines.append("  ]]")
+        json_lines.append("]")
+        payload = "\n".join(json_lines)
+        q3 = chr(34) * 3
+        if q3 not in payload:
+            stages_block = "STAGES = json.loads(" + q3 + payload + q3 + ")"
+        else:
+            stages_block = "STAGES = json.loads(" + repr(payload) + ")"
+        head += [stages_block, ""]
         body = [
             "def main() -> int:",
             "    for stage_title, commands in STAGES:",
             "        print(f'=== {stage_title} ({len(commands)} commands) ===', flush=True)",
             "        for i, c in enumerate(commands, 1):",
-            "            argv = c['argv']",
+            "            argv = [_subst(a) for a in (c['argv'])]",
+            "            argv = _expand_globs(argv, c.get('glob_slices')) if c.get('expand_globs') else argv",
             "            if not argv:",
             "                continue",
             "            env = os.environ.copy()",
             "            env.update(c.get('env') or {})",
-            "            stdin = c.get('stdin')",
+            "            stdin = _subst(c.get('stdin'))",
+            "            cwd = _subst(c.get('cwd'))",
+            "            if cwd:",
+            "                os.makedirs(cwd, exist_ok=True)",
             "            print(f'[{i}/{len(commands)}] {argv}', flush=True)",
             "            proc = subprocess.run(",
-            "                argv, cwd=c.get('cwd'), env=env,",
+            "                argv, cwd=cwd, env=env,",
             "                input=stdin.encode('utf-8') if stdin is not None else None,",
             "            )",
             "            expected = c.get('exit_code')",
@@ -936,14 +1248,12 @@ class ProcessJournal:
             return
         scripts_dir = self.root / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
-        # remove stale generated scripts (previous session/older format)
         for pattern in ("[0-9][0-9][0-9]_*.py", "[0-9][0-9]_*.py"):
             for old in scripts_dir.glob(pattern):
                 try:
                     old.unlink()
                 except OSError:
                     pass
-        # build pipeline stages from key records, in flow order
         stages: list[dict[str, Any]] = []
         for rec in self.records:
             tool = rec.get("tool")
@@ -952,9 +1262,10 @@ class ProcessJournal:
             cmds = [c for c in (rec.get("commands") or []) if c.get("argv")]
             if not cmds:
                 continue
-            for label, section_cmds, optional in self._stage_sections(cmds):
+            for stage, label, section_cmds, optional in self._stage_sections(cmds, tool):
                 stages.append({
                     "tool": tool,
+                    "stage": stage,
                     "label": label,
                     "optional": optional,
                     "steps": [int(rec["step"])],
@@ -963,31 +1274,29 @@ class ProcessJournal:
         names: list[str] = []
         verify_names: list[str] = []
         index_lines = [f"# {self._t('scripts')}", "",
-                       "| Script | Stage | Recorded steps | Commands |",
-                       "|---|---|---|---|"]
-        for i, stage in enumerate(stages, 1):
-            label = stage["label"]
-            suffix = f"_{label}" if label != stage["tool"] else ""
-            name = f"{i:03d}_{stage['tool']}{suffix}.py"
+                       "| Script | Stage | Tool | Recorded steps | Commands |",
+                       "|---|---|---|---|---|"]
+        for i, item in enumerate(stages, 1):
+            stage = item["stage"]
+            name = f"{i:03d}_{stage}.py"
             names.append(name)
-            if stage["optional"]:
+            if item["optional"]:
                 verify_names.append(name)
             path = scripts_dir / name
             tmp = path.with_suffix(".py.tmp")
             tmp.write_text(self._render_stage_script(
-                stage["tool"], stage["steps"], label,
-                stage["optional"], stage["commands"], i), encoding="utf-8")
+                item["tool"], item["steps"], stage, item["label"],
+                item["optional"], item["commands"], i), encoding="utf-8")
             try:
                 os.chmod(tmp, 0o755)
             except OSError:
                 pass
             os.replace(tmp, path)
-            stage_title = f"{stage['tool']}/{label}"
             index_lines.append(
-                f"| `{name}` | {stage_title} | "
-                f"{self._compact_steps(stage['steps'])} | {len(stage['commands'])} |")
+                f"| `{name}` | {stage} | {item['tool']} | "
+                f"{self._compact_steps(item['steps'])} | {len(item['commands'])} |")
         if not stages:
-            index_lines.append("| — | — | — | — |")
+            index_lines.append("| — | — | — | — | — |")
             index_lines.append("")
             index_lines.append("(No key processing commands recorded yet.)")
         elif verify_names:
@@ -998,7 +1307,7 @@ class ProcessJournal:
 
         runner = [
             "#!/usr/bin/env python3",
-            '"""' + "Run the key processing stage scripts in order (generated by psrmcp)." + '"""',
+            '"""Run the stage scripts in order (generated by psrmcp)."""',
             "",
             "from __future__ import annotations",
             "import argparse",
@@ -1030,7 +1339,7 @@ class ProcessJournal:
             "        for name, rc in failed:",
             "            print(f'FAILED: {name} (exit {rc})', file=sys.stderr)",
             "        return 1",
-            "    print('all key scripts completed')",
+            "    print('all stage scripts completed')",
             "    return 0",
             "",
             'if __name__ == "__main__":',
@@ -1054,23 +1363,22 @@ class ProcessJournal:
             "├── structure.md        # 本文件：数据结构与产物树 / this structure",
             "├── process.jsonl       # 每步机器可读记录 / machine-readable steps",
             "├── reproduction.sh     # 可执行复现脚本 / executable reproduction script",
-            "├── scripts/            # 按流水线阶段拆分的可复现脚本 + run_flow.py / per-stage reproducible scripts",
+            "├── scripts/            # 语义阶段脚本 merge/scan/clean/transform/compare/verify + run_flow.py",
             "├── steps/              # 每步说明 markdown / per-step markdown",
             "│   └── NN_<tool>.md",
-            "└── artifacts/          # 产物软链接 + index.md / artifact symlinks + index",
+            "├── artifacts/          # 产物软链接 + index.md / artifact symlinks + index",
+            "└── work/               # 运行临时目录软链接（脚本使用） / work temp symlinks",
         ]))]
         lines += ["", "## " + self._t("artifact_tree"), "", _code_block("text", "\n".join(tree))]
         arts = self._all_artifacts()
         if arts:
             lines += ["", "## " + self._t("files_list"), "",
-                      f"| {self._t('artifact_id')} | {self._t('filename')} | {self._t('path')} | "
-                      f"{self._t('symlink')} |", "|---|---|---|---|"]
+                      f"| {self._t('filename')} | {self._t('kind')} | {self._t('format')} | "
+                      f"{self._t('size')} |", "|---|---|---|---|"]
             for a in arts:
-                aid = a["artifact_id"]
                 link = self._artifact_link_name(a)
-                lines.append(f"| `{aid}` | {a.get('filename')} | "
-                             f"`{self.workspace_root / str(a.get('path') or '')}` | "
-                             f"`artifacts/{link}` |")
+                lines.append(f"| `artifacts/{link}` | {a.get('kind')} | "
+                             f"{a.get('format')} | {_human_size(a.get('size_bytes'))} |")
         path = self.root / "structure.md"
         tmp = path.with_suffix(".md.tmp")
         tmp.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
@@ -1087,33 +1395,20 @@ class ProcessJournal:
 
     def _artifact_link_name(self, art: dict[str, Any]) -> str:
         aid = str(art.get("artifact_id") or "artifact")
+        aliases, _paths = self._artifact_aliases()
+        if aid in aliases:
+            return aliases[aid]
         filename = str(art.get("filename") or aid).replace("/", "_")
-        step, tool = self._artifact_origin(aid)
-        prefix = f"s{step:03d}_{tool}" if step is not None else "s000"
-        base = f"{prefix}_{filename}"
-        # keep names unique: count earlier artifacts sharing the same base name
-        same = 0
-        for other in self._all_artifacts():
-            if other.get("artifact_id") == aid:
-                break
-            o_step, o_tool = self._artifact_origin(other.get("artifact_id"))
-            o_prefix = f"s{o_step:03d}_{o_tool}" if o_step is not None else "s000"
-            o_file = str(other.get("filename") or other.get("artifact_id") or "").replace("/", "_")
-            if f"{o_prefix}_{o_file}" == base:
-                same += 1
-        if same == 0:
-            return base
-        stem, dot, ext = base.rpartition(".")
-        return f"{stem}_{same + 1}.{ext}" if dot else f"{base}_{same + 1}"
+        return filename
 
     def _write_artifact_links(self) -> None:
         arts = self._all_artifacts()
         index_lines = [f"# {self._t('artifacts')}", "",
-                       f"| {self._t('artifact_id')} | {self._t('filename')} | "
-                       f"{self._t('kind')} | {self._t('size')} | {self._t('symlink')} |",
-                       "|---|---|---|---|---|"]
+                       f"| {self._t('filename')} | {self._t('kind')} | {self._t('format')} | "
+                       f"{self._t('size')} |", "|---|---|---|---|"]
+        aliases, _paths = self._artifact_aliases()
         for a in arts:
-            link_name = self._artifact_link_name(a)
+            link_name = aliases.get(str(a.get("artifact_id") or "")) or self._artifact_link_name(a)
             link_path = self.root / "artifacts" / link_name
             rel = a.get("path")
             if rel:
@@ -1125,9 +1420,8 @@ class ProcessJournal:
                         link_path.symlink_to(target)
                 except OSError:
                     pass
-            index_lines.append(f"| `{a.get('artifact_id')}` | {a.get('filename')} | "
-                               f"{a.get('kind')} | {_human_size(a.get('size_bytes'))} | "
-                               f"`artifacts/{link_name}` |")
+            index_lines.append(f"| `artifacts/{link_name}` | {a.get('kind')} | "
+                               f"{a.get('format')} | {_human_size(a.get('size_bytes'))} |")
         path = self.root / "artifacts" / "index.md"
         tmp = path.with_suffix(".md.tmp")
         tmp.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
@@ -1151,35 +1445,43 @@ class ProcessJournal:
         else:
             lines += [f"## {self._t('steps')}", ""]
             for rec in self.records:
-                lines += self._render_step(rec, params_limit=1800)
+                lines += self._render_step(rec, params_limit=600, include_commands=False)
             lines += [f"## {self._t('final_summary')}", ""]
+            aliases, paths = self._artifact_aliases()
             last = self.records[-1]
+            last_summary = self._humanize_text(last.get("summary") or "", aliases, paths)
             lines.append(f"- **{self._t('last_step')}**: `{last['tool']}` — "
                          f"{self._status_text(last)} — "
-                         f"{(last.get('summary') or '').splitlines()[0][:200] if last.get('summary') else '—'}")
+                         f"{(last_summary.splitlines()[0][:200] if last_summary else '—')}")
             arts = self._all_artifacts()
             if arts:
                 lines += ["", f"### {self._t('all_artifacts')}", "",
-                          f"| {self._t('artifact_id')} | {self._t('filename')} | {self._t('kind')} | "
-                          f"{self._t('format')} | {self._t('size')} | {self._t('symlink')} |",
-                          "|---|---|---|---|---|---|"]
+                          f"| {self._t('filename')} | {self._t('kind')} | {self._t('format')} | "
+                          f"{self._t('size')} |", "|---|---|---|---|"]
                 for a in arts:
-                    lines.append(f"| `{a.get('artifact_id')}` | {a.get('filename')} | "
+                    link = aliases.get(str(a.get("artifact_id") or "")) or self._artifact_link_name(a)
+                    lines.append(f"| `artifacts/{link}` | "
                                  f"{a.get('kind')} | {a.get('format')} | "
-                                 f"{_human_size(a.get('size_bytes'))} | "
-                                 f"`artifacts/{self._artifact_link_name(a)}` |")
+                                 f"{_human_size(a.get('size_bytes'))} |")
             errors = [r for r in self.records if r.get("status") == "error"]
             if errors:
                 lines += ["", f"### {self._t('errors')}", ""]
                 for r in errors:
                     err = r.get("error") or {}
+                    msg = self._humanize_text(str(err.get("message", "")), aliases, paths)
                     lines.append(f"- {self._t('step', n=r['step'])} `{r['tool']}`: "
-                                 f"`{err.get('code', 'ERROR')}` {err.get('message', '')}")
+                                 f"`{err.get('code', 'ERROR')}` {msg}")
             lines.append("")
             lines += [f"## {self._t('repro_all')}", ""]
-            cmds = self._all_commands()
-            if cmds:
-                lines += [_code_block("bash", "\n".join(cmds).rstrip())]
+            # concise reproduction instructions: stage scripts (full raw commands
+            # stay in reproduction.sh) instead of dumping hundreds of long lines
+            if (self.root / "scripts" / "run_flow.py").is_file():
+                lines += ["```bash",
+                          f"cd {shlex.quote(str(self.root))}",
+                          "python scripts/run_flow.py --skip-verify   # optional checks omitted",
+                          "python scripts/run_flow.py                  # include verify stages",
+                          "```", "",
+                          f"_{self._t('repro_scripts_note')}_"]
             else:
                 lines.append(f"_{self._t('no_commands')}_")
             lines.append("")
@@ -1214,6 +1516,7 @@ class ProcessJournal:
             self._write_scripts()
             self._write_structure(tree)
             self._write_artifact_links()
+            self._write_work_links()
             self._write_summary(tree)
             data = []
             for rec in self.records:
