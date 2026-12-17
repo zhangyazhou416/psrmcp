@@ -1,11 +1,11 @@
 [project]
 name = "psrmcp"
-version = "0.1.8"
+version = "0.2.0"
 description = "MCP server wrapping pulsar astronomy software (dspsr, psrchive, tempo2, psrcat, PINT)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "psrmcp contributors" }]
+authors = [{ name = "zhangyazhou" }]
 dependencies = [
     "mcp>=2.3,<3",
     "pydantic>=2.14,<3",
