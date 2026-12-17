@@ -67,3 +67,33 @@ def test_match_request_ambiguous_and_fuzzy_fallback():
     assert m3["features"]["rfi_clean"] is False
     assert "rfi_clean" not in " ".join(m3["recommended_tools"])
     assert any("rfi_clean" in t for t in [m3["recommended_tools"]]) is False
+
+
+@pytest.mark.parametrize("text,goal", [
+    ("消一下干扰", "rfi_clean"),
+    ("滤除干扰", "rfi_clean"),
+    ("剔除干扰", "rfi_clean"),
+    ("去掉坏通道", "rfi_clean"),
+    ("clean up the RFI", "rfi_clean"),
+    ("zap the bad channels", "rfi_clean"),
+    ("把数据合起来", "reduce"),
+    ("拼起来", "reduce"),
+    ("只留频率", "reduce"),
+    ("提取轮廓", "fold"),
+    ("算一下旋转量度", "polarization"),
+    ("看看轮廓稳不稳定", "stability"),
+    ("看一下信噪比", "reduce"),
+    ("检查数据质量", "reduce"),
+])
+def test_match_request_expanded_synonyms(text, goal):
+    m = match_request(text)
+    assert m["matched_goal"] == goal, (text, m["matched_goal"], m["scores"])
+    assert m["workflow"] != "clarify"
+
+
+def test_compound_request_is_not_ambiguous():
+    m = match_request("消干扰之后做计时")
+    assert m["matched_goal"] == "timing"
+    assert m["features"]["rfi_clean"] is True
+    assert m["ambiguous"] is False
+    assert "rfi_clean" in m["secondary_goals"]

@@ -4788,6 +4788,10 @@ MCP `tools/call` 返回：
 
 **用途**：面向复杂多步任务的一次性有序工作流。每个步骤为 `{id?, tool, args}`；参数中整个字符串为占位符时保留 JSON 类型，内嵌占位符按文本插值。后一步用 `${<步骤id>.<点分路径>}` 引用前一步的结构化结果，通配符列表 `${id.path[*].field}` 解析为列表。步骤控制：`when`（条件；为假跳过）、`expect`（步骤后断言；失败标记 failed）、`foreach` + `item_var`（对列表每项调用一次；可用 `parallel=true` + `max_concurrency` 并发执行且保持顺序；也可给出逐项 `steps` 子工作流，子步骤可引用 `${<item_var>}` 和更早子步骤 id，外层 result 为每项最后一个子步骤的结果）、`on_error` = `stop` | `skip` | `retry` 配合 `retries`。长任务步骤强制内联执行（`execution_mode=sync`）。运行状态持久化为 JSON artifact（`run_artifact`、`run_id` `wf_...`）供 `workflow_resume` 续跑。成功时 `final_result` 为最后一个已完成步骤的结构化结果。并发/子工作流保持 result 与 `items` 顺序；`on_error=stop` 时未开始的并发元素报告为 skipped。
 
+**小模型模式**：配置 `[server] model_profile = "small"` 时，工具列表额外包含 `run_plan`（参数 `plan_id`、`execution_mode`；输出 `WorkflowRunResult`），即 `workflow_run(plan_id=...)` 的简单封装；其余工具与参数与标准模式完全相同。
+
+`plan_id`：可代替 `steps` 传入 `plan_processing` 返回的计划句柄，服务端直接展开已保存的计划（与 `steps` 互斥），无需客户端复制完整步骤列表。
+
 **后端**：组合（任意已注册工具）
 **长任务**：是
 **Annotations**：`readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
@@ -4799,7 +4803,7 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
   "additionalProperties": false,
-  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it.",
+  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it. Provide either `steps` or, when executing a plan returned by\nplan_processing, just its `plan_id` (the server expands the stored plan,\navoiding a copy of the full step list).",
   "properties": {
     "steps": {
       "items": {
@@ -4895,7 +4899,7 @@ MCP `tools/call` 返回：
               }
             ],
             "default": null,
-            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element",
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element; a literal JSON list string like '[\"4532\",\"4660\"]' is also accepted",
             "title": "Foreach"
           },
           "item_var": {
@@ -5018,9 +5022,23 @@ MCP `tools/call` 返回：
         "type": "object"
       },
       "maxItems": 20,
-      "minItems": 1,
       "title": "Steps",
       "type": "array"
+    },
+    "plan_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^plan_[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Handle returned by plan_processing; expands the stored plan into steps (mutually exclusive with steps)",
+      "title": "Plan Id"
     },
     "execution_mode": {
       "enum": [
@@ -5032,9 +5050,6 @@ MCP `tools/call` 返回：
       "type": "string"
     }
   },
-  "required": [
-    "steps"
-  ],
   "type": "object"
 }
 ```
@@ -5112,6 +5127,8 @@ MCP `tools/call` 返回：
 ### 5.38 `plan_processing`
 
 **用途**：专家规划器 + 模糊意图匹配器，用于复杂流程。给定 `goal`（`auto`、`fold`、`reduce`、`timing`、`polarization`、`single_pulse`、`stability`、`rfi_scan`、`rfi_clean`）、实际输入数据（archive、原始数据、artifact ID 或子带目录）以及可选的用户原始表述 `request`，它会用同义词关键词与流程特征（多子带、时间累加、逐通道、前后对比）模糊匹配含糊/口语化的中英文请求（如 `消干扰`、`弄干净点`、`合并子带出成品`、`前后对比`），返回 `intent`（`matched_goal`、`confidence`、`ambiguous`、`matched_keywords`、`features`、`workflow`、`recommended_tools`、`sequence`、`notes`、`alternatives`）。`goal=auto` 时以匹配到的目标生成计划；无法确定时返回空步骤与 `W_PLAN_AMBIGUOUS`，让助手先做简短澄清。它会检查已折叠 archive（格式/维度/源/频率/DM）、推断脉冲星名，并返回可直接传给 `workflow_run` 的 `steps` 列表，附 `rationale`、`validation` 检查点与 `suggestions`。简单步骤使用 `id`/`tool`/`args`；子带目录输入生成并行 `foreach` 步骤及每项子流程：逐子带 `archive_merge`（保留 sub-integration）-> 并行 `rfi_scan -> rfi_clean`（质量优先 RFI；清洗前禁止 tscrunch）-> 跨子带 `archive_merge append_frequency=true + const_phase=true` -> 未清洗时间压缩基线 -> 前后 `profile_measure` + RFI 掩码图 + `quality_check` -> 可选 `archive_split per_channel=1`。单文件原始输入会加入 dspsr `fold` 步骤；RFI 目标默认质量优先顺序（`rfi_scan -> rfi_clean`，`zero_channels` 来自 scan，逆方差权重，`rfi_zap` 仅用于坏 subint/边带）；`goal=rfi_scan` 为只读诊断；timing/polarization/single_pulse/stability 遵循手册配方。警告会提示缺少脉冲星名/DM 来源、输入已折叠、缺少校准文件、子积分过少以及逐通道拆分数量。`goal='auto'` 时，仅当请求措辞表明要消除 RFI（消干扰/RFI/clean）才加入清洗步骤；纯合并/时间累加措辞只生成合并/压缩计划。只读：不执行处理也不产生 artifact。
+
+**方案交接**：结果携带 `plan_id`（传给 `workflow_run(plan_id=...)`；小模型模式下用 `run_plan(plan_id=...)`）、`plan_text`（服务端语言、可直接展示的方案文本：编号步骤、关键参数、输入、需确认项、检查点与确认提示）；对于单工具请求（合并文件 / 格式转换 / 拆分），返回 `direct_tool` + `direct_args` 给出精确的工具调用，此时 `steps` 为空。
 
 **后端**：psrmcp（规划器；元数据检查委托 psrchive/psrcat）
 **长任务**：否
@@ -5318,7 +5335,27 @@ MCP `tools/call` 返回：
     "validation": {"type": "array", "items": {"type": "string"}},
     "suggestions": {"type": "array", "items": {"type": "string"}},
     "intent": {"type": "object", "additionalProperties": true},
-    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}},
+    "plan_id": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Short handle for this plan; pass it to workflow_run(plan_id=...) to execute the returned steps without re-typing them"
+    },
+    "plan_text": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Ready-to-present plan (numbered steps, key arguments, inputs, assumptions, checks and a confirmation prompt) in the server language; show it to the user directly and ask for confirmation"
+    },
+    "direct_tool": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Set when the request is a single archive-level operation (merge files / convert format / split): the tool to call directly instead of running a multi-step plan (steps is then empty)"
+    },
+    "direct_args": {
+      "anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}],
+      "default": null,
+      "description": "Schema-valid arguments for direct_tool, derived from the request wording"
+    }
   },
   "additionalProperties": false
 }

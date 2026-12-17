@@ -29,6 +29,30 @@ VAP_KEYS: list[str] = ["name", "ra", "dec", "dm", "period", "freq", "bw", "nchan
 _PSRCHIVE_NA = {"INVALID", "-"}
 
 
+_VAP_DIAGNOSTIC_PREFIXES = (
+    "error", "warning", "failed to ", "cannot ", "could not ", "unable to ",
+)
+
+
+def is_vap_diagnostic(stripped: str) -> bool:
+    """True for PSRCHIVE diagnostic lines. When vap cannot load an archive it
+    still exits 0 and prints e.g. `Program: 999` /
+    `Getheader: header record read error` on stdout; such lines are never
+    data rows (a data row starts with the file name)."""
+    toks = stripped.split()
+    if not toks:
+        return False
+    first = toks[0]
+    return (first.endswith(":") and first.lower() not in ("file:", "filename:", "mode:")
+            or stripped.lower().startswith(_VAP_DIAGNOSTIC_PREFIXES))
+
+
+def vap_diagnostics(text: str) -> list[str]:
+    """Diagnostic lines from `vap` stdout (why an archive could not be read)."""
+    return [ln.strip() for ln in text.splitlines()
+            if ln.strip() and is_vap_diagnostic(ln.strip())]
+
+
 def parse_vap_rows(text: str) -> list[dict[str, Any]]:
     """Parse one or more data rows from `vap -c <keys> <file> [<file>...]`.
 
@@ -45,6 +69,8 @@ def parse_vap_rows(text: str) -> list[dict[str, Any]]:
         if first in ("file", "filename", "mode") or stripped.lower().startswith("vap"):
             header = stripped
             continue
+        if is_vap_diagnostic(stripped):
+            continue  # not a data row: the archive could not be loaded
         values = stripped.split()
         if header is not None:
             htoks = header.split()

@@ -49,15 +49,13 @@ def _tempo2_runtime(ctx: AppContext) -> str:
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="dedisperse",
-        description="Dedisperse and fold raw data or an archive with dspsr, producing a new archive artifact. "
-                    "For a plain fold request call this tool ONCE, e.g. fold X with 1024 channels: "
-                    "input=\"X.dada\", ephemeris=\"<pulsar name or .par path>\" (a pulsar name is "
-                    "auto-exported; or pass dm_override), nchan=1024 (emits -F 1024:D), optional nbin, "
-                    "optional cuda=\"0\" for GPU (-cuda 0, usually much faster). No planning or source "
-                    "inspection is needed for a simple fold. Every dspsr option is available as an "
-                    "optional field (filterbank/taper/fft/rotation measure, RFI spectral kurtosis, cyclic "
-                    "spectroscopy, detection, folding, time division, output archive; see the field "
-                    "descriptions). Long task; supports async and cancellation.",
+        description="Dedisperse and fold raw data or an archive with dspsr, producing a new "
+                    "archive artifact. For a plain fold request call this tool ONCE, e.g. fold X "
+                    "with 1024 channels: input='X.dada', ephemeris='<pulsar name or .par path>' "
+                    "(a pulsar name is auto-exported; or pass dm_override), nchan=1024 (emits "
+                    "-F 1024:D), optional nbin, optional cuda='0' for GPU. No planning or source "
+                    "inspection is needed. Every dspsr option is available as an optional field "
+                    "(see field descriptions). Long task; supports async and cancellation.",
         input_model=DedisperseInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,

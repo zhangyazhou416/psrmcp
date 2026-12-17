@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,11 +30,46 @@ class ResolvedInput:
 class PathResolver:
     """Resolves artifact IDs / relative paths under configured read roots."""
 
-    def __init__(self, cfg: Config, artifact_lookup=None) -> None:
+    def __init__(self, cfg: Config, artifact_lookup=None, artifact_suggest=None) -> None:
         self._cfg = cfg
         # artifact_lookup: Callable[[str], ResolvedInput | Path | None] — the
         # store returns bare paths; resolve() wraps them into the contract.
         self._artifact_lookup = artifact_lookup
+        # artifact_suggest: optional Callable[[int], list[str]] listing recent
+        # artifact ids, used to make "unknown artifact" errors actionable.
+        self._artifact_suggest = artifact_suggest
+
+    def _suggest_files(self, reference: str, roots: list[Path]) -> str:
+        """Bounded basename search under the read roots for a not-found path;
+        returns an actionable hint so the client does not need a data_find
+        round-trip before retrying."""
+        name = Path(reference).name
+        if not name:
+            return "call data_find to locate the file"
+        matches: list[str] = []
+        visited = 0
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                visited += 1
+                if visited > 4000 or len(matches) >= 5:
+                    break
+                rel_dir = Path(dirpath).relative_to(base)
+                if len(rel_dir.parts) >= 5:
+                    dirnames[:] = []
+                else:
+                    dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))[:100]
+                if name in filenames:
+                    rel = (rel_dir / name).as_posix()
+                    if rel not in matches:
+                        matches.append(rel)
+            if len(matches) >= 5:
+                break
+        if matches:
+            return ("did you mean: " + ", ".join(matches)
+                    + "? (pass the path relative to the data root)")
+        return f"call data_find(pattern='*{name}*') to locate it"
 
     def _check_text(self, value: str, what: str) -> None:
         if not value or _CONTROL_CHARS_RE.search(value):
@@ -49,7 +85,15 @@ class PathResolver:
                 raise not_found(f"unknown artifact: {reference}")
             found = self._artifact_lookup(reference)
             if found is None:
-                raise not_found(f"unknown artifact: {reference}", hint="use artifact_list to list existing artifacts")
+                hint = "use artifact_list to list existing artifacts"
+                if self._artifact_suggest is not None:
+                    try:
+                        recent = list(self._artifact_suggest(5) or [])
+                    except Exception:  # noqa: BLE001
+                        recent = []
+                    if recent:
+                        hint = "recent artifacts: " + ", ".join(recent)
+                raise not_found(f"unknown artifact: {reference}", hint=hint)
             if isinstance(found, ResolvedInput):
                 return found
             # store.lookup_id returns a bare path; wrap it to satisfy the resolver contract
@@ -95,9 +139,10 @@ class PathResolver:
                 if resolved.exists():
                     matches.append((base, resolved))
         if not matches:
+            hint = self._suggest_files(reference, roots)
             if any((base / candidate).resolve().is_relative_to(base) for base in roots):
-                raise not_found(f"file not found: {reference}")
-            raise not_found(f"file not found or not under any data root: {reference}")
+                raise not_found(f"file not found: {reference}", hint=hint)
+            raise not_found(f"file not found or not under any data root: {reference}", hint=hint)
         if len(matches) > 1:
             raise invalid_input(
                 f"path matches multiple data roots: {reference}",

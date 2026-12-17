@@ -34,6 +34,10 @@ _GOAL_KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("弄干净", 3), ("干净点", 3), ("更干净", 3), ("干净一些", 3),
         ("洗干净", 2), ("净化", 2), ("数据清洗", 2), ("清洗数据", 2),
         ("清理数据", 2), ("清洗一下", 2), ("去噪", 2), ("denoise", 2),
+        ("滤除干扰", 4), ("剔除干扰", 4), ("除掉干扰", 4), ("清掉干扰", 4),
+        ("删除干扰", 3), ("去掉坏通道", 3), ("清除坏通道", 3), ("坏通道", 2),
+        ("cleanuptherfi", 4), ("cleanupinterference", 4),
+        ("zap", 2), ("zapthebad", 3), ("badchannels", 2), ("flagrfi", 2),
     ],
     "rfi_scan": [
         ("扫描rfi", 3), ("查看rfi", 3), ("检查rfi", 3), ("分析rfi", 2),
@@ -54,6 +58,8 @@ _GOAL_KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("偏振", 3), ("偏振校准", 4), ("极化", 2), ("法拉第", 3),
         ("rotationmeasure", 3), ("rm拟合", 3), ("rvm", 3), ("偏振角", 3),
         ("polarization", 3), ("polarimetry", 3), ("polarisation", 3),
+        ("旋转量度", 3), ("旋转测度", 3), ("法拉第旋转", 3), ("法拉第旋转量", 4),
+        ("rm合成", 2), ("rm值", 2),
     ],
     "single_pulse": [
         ("单脉冲", 3), ("单脉冲分析", 4), ("巨脉冲", 3), ("singlepulse", 3),
@@ -62,11 +68,12 @@ _GOAL_KEYWORDS: dict[str, list[tuple[str, float]]] = {
     "stability": [
         ("稳定性", 3), ("轮廓稳定性", 4), ("主成分", 3), ("profilepca", 3),
         ("pca", 2), ("eigen", 2), ("stability", 3),
+        ("稳不稳定", 3), ("稳定吗", 2), ("轮廓稳定", 3), ("profile稳定", 3),
     ],
     "fold": [
         ("折叠", 3), ("折叠成", 3), ("转轮廓", 3), ("生成轮廓", 3),
-        ("出轮廓", 3), ("轮廓", 1), ("消色散", 3), ("色散校正", 3),
-        ("dedisperse", 3), ("fold", 2), ("dspsr", 3),
+        ("出轮廓", 3), ("提取轮廓", 3), ("轮廓", 1), ("消色散", 3),
+        ("色散校正", 3), ("dedisperse", 3), ("fold", 2), ("dspsr", 3),
     ],
     "reduce": [
         ("处理一下", 1), ("处理", 1), ("合并", 2), ("合成", 2),
@@ -74,23 +81,42 @@ _GOAL_KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("时间累加", 2), ("多通道", 2), ("子带", 2), ("清理一下", 1),
         ("reduce", 2), ("process", 1), ("merge", 2), ("combine", 2),
         ("finalproduct", 3), ("finalarchive", 2), ("fullreduction", 2),
+        ("合起来", 2), ("合在一起", 2), ("拼起来", 2), ("拼一起", 2),
+        ("拼接", 2), ("整合", 2), ("信噪比", 2), ("snr", 2), ("s/n", 2),
+        ("数据质量", 2), ("质量检查", 2), ("检查质量", 2), ("checkquality", 2),
     ],
 }
 
 _RFI_TOKENS = ("rfi", "干扰", "射频干扰", "interference", "radiofrequency")
+_RFI_VERBS = (
+    "消除|去除|去掉|清除|清洗|清理|压制|抑制|减少|降低|净化|处理|干掉|弄掉|"
+    "滤除|剔除|删掉|减掉|除掉|排除|清掉|消除掉|消|去|除"
+)
 _RFI_CLEAN_PATTERNS = [
     re.compile(
-        r"(消除|去除|去掉|清除|清洗|清理|压制|抑制|减少|降低|净化|处理|干掉|弄掉|消除掉|去)"
-        r"[^，。,.!?;；]{0,8}(rfi|干扰|射频干扰|interference)"
+        r"(" + _RFI_VERBS + r")"
+        r"[^，。,.!?;；]{0,8}(rfi|干扰|射频干扰|interference|坏通道|badchannels)"
     ),
     re.compile(
-        r"(rfi|干扰|射频干扰|interference)"
-        r"[^，。,.!?;；]{0,8}(消除|去除|去掉|清除|清洗|清理|压制|抑制|减少|降低|净化|干掉|弄掉)"
+        r"(rfi|干扰|射频干扰|interference|坏通道)"
+        r"[^，。,.!?;；]{0,8}(" + _RFI_VERBS + r")"
     ),
-    re.compile(r"(clean|remove|eliminate|mitigate|suppress|reduce|getridof|denoise)"
-               r"(?:the|that|this|some|all|any|of)?(rfi|interference)"),
-    re.compile(r"(rfi|interference)(?:clean|removal|remove|mitigat|suppress|reduc)"),
+    re.compile(r"(clean|remove|eliminate|mitigate|suppress|reduce|getridof|denoise|zap|filter)"
+               r"(?:up|out|the|that|this|some|all|any|of|bad|noisy|these|those){0,4}"
+               r"(rfi|interference|channels?)"),
+    re.compile(r"(rfi|interference)(?:clean|removal|remove|mitigat|suppress|reduc|zap)"),
 ]
+_NEG_ZH_RE = re.compile(
+    r"(?:不要|不用|不需要|无需|不必|先不|暂时不|别|勿|不做|不进行|跳过|取消|不想要|不想)"
+    r"[^，。,.!?;；]{0,6}?"
+    r"(?:(?:" + _RFI_VERBS + r")[^，。,.!?;；]{0,4}?(?:rfi|干扰|射频干扰|interference|坏通道)"
+    r"|弄干净|干净点|清洗数据|数据清洗|清洗一下|净化|去噪|rficlean|removerfi|rfiremoval|cleanrfi)"
+)
+_NEG_EN_RE = re.compile(
+    r"(?:\bno\b|\bwithout\b|don'?t|do not|\bskip\b|\bnot\b|\bavoid\b|\bnever\b)"
+    r"(?:\s+\w+){0,3}?\s+(?:rfi|interference|clean|cleaning|remove|removal|denoise)"
+)
+
 _RFI_SCAN_WORDS = (
     "扫描", "查看", "检查", "检测", "统计", "分析", "看看", "有没有", "诊断",
     "排查", "干不干净", "scan", "check", "inspect", "diagnose", "stats",
@@ -111,6 +137,7 @@ _FEATURE_KEYWORDS: dict[str, list[str]] = {
         "压缩时间", "只保留频率", "只保留频率通道", "时间平均", "时间上平均",
         "时间积分", "tscrunch", "timeaccumulate", "accumulateintime",
         "averageintime", "sumintime", "integrateintime",
+        "只留频率", "只留频率通道", "时间上求和", "压缩一下时间",
     ],
     "per_channel": [
         "每个通道", "逐通道", "各个通道", "各通道", "单通道", "通道的合成",
@@ -125,7 +152,36 @@ _FEATURE_KEYWORDS: dict[str, list[str]] = {
     "plot": [
         "轮廓图", "画轮廓", "画图", "展示", "显示", "plot", "figure",
     ],
+    # single archive-level operations: the planner routes these to ONE tool
+    # instead of a generic reduce chain (which would silently skip them)
+    "merge_files": [
+        "合并", "合起来", "合在一起", "拼起来", "拼一起", "拼接", "整合",
+        "merge", "combine", "concatenate", "psradd",
+    ],
+    "convert": [
+        "转成", "转换成", "转为", "转换格式", "格式转换", "格式转为",
+        "convert", "conversion",
+    ],
+    "split": [
+        "拆开", "拆分", "分开", "分成", "切分", "split",
+    ],
 }
+
+# feature -> the single tool that performs the operation
+_DIRECT_TOOLS: tuple[tuple[str, str], ...] = (
+    ("merge_files", "archive_merge"),
+    ("convert", "archive_convert"),
+    ("split", "archive_split"),
+)
+
+
+def direct_tool_for(features: dict[str, bool] | None) -> str | None:
+    """Tool to call directly when the wording asks for one archive-level
+    operation (merge files / convert format / split); None otherwise."""
+    for feat, tool in _DIRECT_TOOLS:
+        if (features or {}).get(feat):
+            return tool
+    return None
 
 
 def _norm(text: str) -> str:
@@ -135,7 +191,14 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
-def _score_goals(n: str) -> tuple[dict[str, float], dict[str, list[str]]]:
+def _rfi_negated(text: str, n: str) -> bool:
+    """True when the wording explicitly negates RFI cleaning/scanning."""
+    if _NEG_ZH_RE.search(n or ""):
+        return True
+    return bool(_NEG_EN_RE.search((text or "").lower()))
+
+
+def _score_goals(n: str, text: str = "") -> tuple[dict[str, float], dict[str, list[str]]]:
     scores: dict[str, float] = {}
     matched: dict[str, list[str]] = {}
     for goal, items in _GOAL_KEYWORDS.items():
@@ -151,6 +214,14 @@ def _score_goals(n: str) -> tuple[dict[str, float], dict[str, list[str]]]:
         matched[goal] = hits
 
     rfi_present = any(tok in n for tok in _RFI_TOKENS)
+    if rfi_present and _rfi_negated(text, n):
+        # "don't clean RFI / 不要消干扰": the user explicitly excludes RFI
+        # cleaning — do not score RFI goals (avoids planning unwanted steps).
+        scores["rfi_clean"] = 0.0
+        scores["rfi_scan"] = 0.0
+        matched["rfi_clean"] = []
+        matched["rfi_scan"] = []
+        rfi_present = False
     if rfi_present:
         clean_hits: list[str] = []
         for rx in _RFI_CLEAN_PATTERNS:
@@ -326,6 +397,23 @@ def _workflow(goal: str, features: dict[str, bool]) -> dict[str, Any]:
                 ],
                 "notes": rfi_policy_notes,
             }
+        direct = direct_tool_for(features)
+        if direct:
+            # e.g. "把 a.ar 和 b.ar 合并" / "转成 fits" / "按通道拆开": a generic
+            # reduce chain would NOT perform the requested operation.
+            return {
+                "name": "single_tool",
+                "multi_subband": False,
+                "recommended_tools": [direct],
+                "sequence": [
+                    f"single-tool request: call {direct} directly (no multi-step plan needed); "
+                    "plan_processing returns the exact call as direct_tool/direct_args",
+                ],
+                "notes": [
+                    "The wording asks for one archive-level operation (merge files / convert "
+                    "format / split); do not replace it with a generic reduce chain.",
+                ],
+            }
         return {
             "name": "reduce_flow",
             "multi_subband": False,
@@ -352,13 +440,22 @@ def _workflow(goal: str, features: dict[str, bool]) -> dict[str, Any]:
             "notes": ["Simple fold request: do not run planning/exploration chains."],
         }
     if goal == "timing":
+        tools = ["ephemeris_export", "profile_standardize", "toa_extract",
+                 "timing_fit", "timing_diagnose"]
+        sequence = ["plan_processing(goal=timing) -> workflow_run in visible stages"]
+        notes = list(rfi_policy_notes)
+        if features.get("rfi_clean"):
+            tools = ["rfi_scan", "rfi_clean"] + tools
+            sequence = ["rfi_scan -> rfi_clean (time axis intact, quality-first) before timing",
+                        *sequence]
+            notes.append("RFI cleaning was also requested: clean the archive before "
+                         "profile_standardize/toa_extract, then continue the timing chain")
         return {
             "name": "timing_flow",
             "multi_subband": False,
-            "recommended_tools": ["ephemeris_export", "profile_standardize", "toa_extract",
-                                  "timing_fit", "timing_diagnose"],
-            "sequence": ["plan_processing(goal=timing) -> workflow_run in visible stages"],
-            "notes": rfi_policy_notes,
+            "recommended_tools": tools,
+            "sequence": sequence,
+            "notes": notes,
         }
     if goal == "polarization":
         return {
@@ -402,7 +499,7 @@ def match_request(request: str) -> dict[str, Any]:
     """Match a vague natural-language request to a canonical psrmcp goal and
     recommended workflow. Returns a JSON-serializable dict for tool results."""
     n = _norm(request)
-    scores, matched = _score_goals(n)
+    scores, matched = _score_goals(n, request or "")
     features, feat_hits = _features(n)
 
     specialized = ["rfi_clean", "rfi_scan", "timing", "polarization",
@@ -414,7 +511,16 @@ def match_request(request: str) -> dict[str, Any]:
     )
     best_other, best_other_score = (other_spec[0] if other_spec else ("", 0.0))
 
-    if scores.get("rfi_clean", 0.0) >= 2.0:
+    rfi_score = max(scores.get("rfi_clean", 0.0), scores.get("rfi_scan", 0.0))
+    downstream = [g for g in ("timing", "polarization", "single_pulse", "stability")
+                  if scores.get(g, 0.0) >= 2.0]
+    if scores.get("rfi_clean", 0.0) >= 2.0 and downstream:
+        # compound request (e.g. "消干扰后做计时"): the downstream analysis is
+        # the goal; RFI cleaning becomes a prepended stage (features.rfi_clean
+        # stays true and the planner prepends rfi_scan -> rfi_clean).
+        goal = best_other if best_other in downstream else sorted(
+            downstream, key=lambda g: (-scores.get(g, 0.0), g))[0]
+    elif scores.get("rfi_clean", 0.0) >= 2.0:
         goal = "rfi_clean"
     elif scores.get("rfi_scan", 0.0) >= 2.0:
         goal = "rfi_scan"
@@ -425,10 +531,18 @@ def match_request(request: str) -> dict[str, Any]:
     else:
         goal = "auto"
 
-    # competing specialized scores (ignore the generic reduce fallback)
+    # competing specialized scores (ignore the generic reduce fallback).
+    # For compound requests (RFI cleaning + a downstream analysis), the RFI
+    # goal is incorporated as a prepended stage, not a competing ambiguity.
+    incorporated = (
+        {"rfi_clean", "rfi_scan"}
+        if goal in ("timing", "polarization", "single_pulse", "stability")
+        and max(scores.get("rfi_clean", 0.0), scores.get("rfi_scan", 0.0)) >= 2.0
+        else set()
+    )
     rival_scores = [
         scores.get(g, 0.0) for g in specialized
-        if g != goal and scores.get(g, 0.0) > 0
+        if g != goal and g not in incorporated and scores.get(g, 0.0) > 0
     ]
     second_score = max(rival_scores) if rival_scores else 0.0
 
@@ -494,7 +608,13 @@ def match_request(request: str) -> dict[str, Any]:
         "notes": notes,
         "scores": {g: round(float(sc), 2) for g, sc in scores.items() if sc > 0},
         "alternatives": alternatives,
+        "secondary_goals": [
+            g for g in ("rfi_clean", "rfi_scan", "timing", "polarization",
+                        "single_pulse", "stability")
+            if g != goal and scores.get(g, 0.0) >= 2.0
+        ],
+        "negated_rfi": _rfi_negated(request or "", n),
     }
 
 
-__all__ = ["match_request"]
+__all__ = ["direct_tool_for", "match_request"]

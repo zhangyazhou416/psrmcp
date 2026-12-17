@@ -30,6 +30,7 @@ from ..errors import ErrorCode, PsrmcpError
 from ..execution.workspace import utcnow
 from ..models.common import ArtifactKind, ErrorBody, WarningInfo
 from ..models.inputs import (
+    RunPlanInput,
     WorkflowResumeInput,
     WorkflowRunInput,
     WorkflowStepInput,
@@ -50,22 +51,17 @@ _PLACEHOLDER = re.compile(r"\$\{([^}]+)\}")
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="workflow_run",
-        description="Run an ordered workflow of several tools in one call: each step is "
-                    "{id?, tool, args}; later steps reference earlier structured results "
-                    "with ${<step-id>.<path>} placeholders (e.g. "
-                    "\"${fold.artifact.artifact_id}\"; whole-string placeholders keep the "
-                    "JSON type) and wildcard lists ${id.path[*].field}. Optional step "
-                    "controls: `when` (condition; skip when false), `expect` (post-step "
-                    "assertion), `foreach` + `item_var` (run once per list element; "
-                    "`parallel=true` + `max_concurrency` runs elements concurrently; a "
-                    "foreach step may instead give `steps` as a per-item sub-workflow "
-                    "whose ${item} and earlier substep results chain inside each item), "
-                    "`on_error` = stop|skip|retry with `retries`. Long-running step tools "
-                    "run inline so the chain completes in order. The first non-tolerated "
-                    "failure stops the chain: completed steps keep their artifacts/results "
-                    "and remaining steps are reported as skipped. The run state is saved "
-                    "as a JSON artifact (run_artifact) and can be continued with "
-                    "workflow_resume. Long task; supports async and cancellation.",
+        description="Run an ordered workflow of several tools in one call. Each step is "
+                    "{id?, tool, args}; pass plan_id=<plan_processing result> instead of steps "
+                    "to expand the stored plan on the server (mutually exclusive with steps). "
+                    "Later steps reference earlier results with ${<step-id>.<path>} placeholders "
+                    "and wildcard lists ${id.path[*].field}. Step controls: when, expect, "
+                    "foreach + item_var (parallel=true + max_concurrency; or `steps` as a "
+                    "per-item sub-workflow), on_error=stop|skip|retry with retries. Long-running "
+                    "steps run inline; the first non-tolerated failure stops the chain (completed "
+                    "steps keep their artifacts; remaining are skipped). State is saved as a JSON "
+                    "artifact (run_artifact) for workflow_resume. Long task; supports async and "
+                    "cancellation.",
         input_model=WorkflowRunInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,
@@ -85,6 +81,27 @@ def register(reg: ToolRegistry) -> None:
         handler=_resume,
         long_task=True,
     ))
+
+
+def register_small_model(reg: ToolRegistry) -> None:
+    """Extra tool exposed only in the small-model profile: run a stored plan
+    by its plan_id with a one-field schema."""
+    reg.add(ToolSpec(
+        name="run_plan",
+        description="Execute a plan returned by plan_processing using its plan_id "
+                    "(call after the user confirms the plan). Expands the stored plan and "
+                    "runs its steps in order; returns per-step status, artifacts and the "
+                    "final result. Long task; supports async and cancellation.",
+        input_model=RunPlanInput,
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        handler=_run_plan,
+        long_task=True,
+    ))
+
+
+async def _run_plan(ctx: AppContext, inp: RunPlanInput, progress) -> WorkflowRunResult:
+    return await _run(ctx, WorkflowRunInput(plan_id=inp.plan_id, execution_mode="sync"),
+                      progress)
 
 
 # ---------------------------------------------------------------------------
@@ -846,13 +863,30 @@ async def _run(ctx: AppContext, inp: WorkflowRunInput, progress) -> WorkflowRunR
     started = utcnow()
     t0 = time.monotonic()
     steps = list(inp.steps)
+    if inp.plan_id:
+        stored = (getattr(ctx, "plans", {}) or {}).get(inp.plan_id)
+        if stored is None:
+            raise PsrmcpError(
+                ErrorCode.INVALID_INPUT,
+                f"unknown or expired plan_id: {inp.plan_id}",
+                hint="plans live for the current server session; call plan_processing "
+                     "again to get a fresh plan_id, or pass steps directly",
+            )
+        try:
+            steps = [WorkflowStepInput.model_validate(s) for s in stored.get("steps", [])]
+        except Exception as exc:  # noqa: BLE001
+            raise PsrmcpError(ErrorCode.INVALID_INPUT,
+                              f"stored plan {inp.plan_id} is invalid: {exc}") from exc
     results: dict[str, Any] = {}
     reports_by_id: dict[str, WorkflowStepReport] = {}
 
     reports, succeeded, warnings = await _execute(ctx, reg, steps, results, reports_by_id, progress)
     run_id = "wf_" + uuid.uuid4().hex[:12]
     payload = _state_payload(run_id, steps, reports, results, succeeded, resumed=False)
-    artifact_id = await _save_state(ctx, "workflow_run", inp.model_dump(mode="json"),
+    params = inp.model_dump(mode="json")
+    if inp.plan_id:
+        params["steps"] = [s.model_dump(mode="json") for s in steps]
+    artifact_id = await _save_state(ctx, "workflow_run", params,
                                     payload, started, time.monotonic() - t0)
     warnings = list(warnings)
     if artifact_id is None:

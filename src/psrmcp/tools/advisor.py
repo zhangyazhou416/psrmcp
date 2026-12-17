@@ -12,13 +12,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 from mcp.types import ToolAnnotations
 
+from .. import flow
 from ..errors import ErrorCode, PsrmcpError
-from ..intent import match_request
+from ..intent import direct_tool_for, match_request
 from ..models.common import WarningInfo
 from ..models.inputs import (
     ArchiveInspectInput,
@@ -42,25 +44,25 @@ _DM_LINE = re.compile(r"^DM\s+([0-9.eE+-]+)", re.MULTILINE | re.IGNORECASE)
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="plan_processing",
-        description="Expert planner + fuzzy intent matcher for workflows. Given a goal "
-                    "(auto | fold | reduce | timing | polarization | single_pulse | stability | "
-                    "rfi_scan | rfi_clean), the actual input data and optionally the user's original "
-                    "wording in `request`, it fuzzy-matches vague/colloquial Chinese & English "
-                    "requests (e.g. 消干扰, 弄干净点, 合并子带出成品, 前后对比) to the best matching "
-                    "goal/workflow (returns `intent` with confidence, features, workflow, sequence, "
-                    "notes, alternatives), inspects the data, and returns a ready-to-run "
-                    "`workflow_run` step list (${id.path} placeholders included; directory inputs "
-                    "produce a parallel per-subband plan) with rationale, validation and "
-                    "suggestions. RFI goals (reduce/rfi_clean/auto-matched RFI wording) use the "
-                    "quality-first order by default: preserve the time axis, rfi_scan -> rfi_clean "
-                    "(zero_channels from scan, inverse-variance weights), rfi_zap only as a "
-                    "supplement for bad subints/narrow masks. Read-only; runs no processing. "
-                    "PLAN-FIRST PROTOCOL: on complex/multi-step/batch requests, present this plan "
-                    "(steps, tool/command lines, inputs/outputs, assumptions) to the user and wait "
-                    "for explicit confirmation or modification before calling workflow_run or any "
-                    "state-changing/long processing tool; if intent.ambiguous, ask a short "
-                    "clarification first. Only after confirmation pass the returned `steps` to "
-                    "workflow_run.",
+        description="Expert planner + fuzzy intent matcher (read-only; runs no processing). "
+                    "ONE call is enough to answer 'what's the plan / 怎么处理 / 方案': it "
+                    "inspects the data itself and returns `plan_text` — a ready-to-present "
+                    "numbered plan (key arguments, inputs, assumptions, checks, confirm prompt) "
+                    "in the server language. Show `plan_text` directly and ask for confirmation; "
+                    "do not call data_find/archive_inspect first. Given goal (auto|fold|reduce|"
+                    "timing|polarization|single_pulse|stability|rfi_scan|rfi_clean), the input "
+                    "data and optionally the user's original wording in `request`, it "
+                    "fuzzy-matches vague Chinese/English requests (synonyms, negation, compound "
+                    "goals) and returns intent + a ready-to-run workflow_run plan (steps with "
+                    "${id.path} placeholders and a plan_id you can pass straight to "
+                    "workflow_run(plan_id=...)) with rationale, validation and suggestions. "
+                    "Directory inputs produce a parallel per-subband plan. RFI goals use the "
+                    "quality-first order (preserve the time axis; rfi_scan -> rfi_clean, "
+                    "zero_channels from scan, inverse-variance weights; rfi_zap only for bad "
+                    "subints/narrow masks). PLAN-FIRST: on complex/multi-step/batch requests "
+                    "present this plan to the user and wait for explicit confirmation before "
+                    "workflow_run or any state-changing tool; if intent.ambiguous, ask a short "
+                    "clarifying question first.",
         input_model=PlanProcessingInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_plan,
@@ -406,7 +408,81 @@ def _plan_multi_subband(_ctx: AppContext, inp: PlanProcessingInput, goal: str,
         validation=validation, suggestions=suggestions, intent=intent, warnings=warnings)
 
 
-async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProcessingResult:
+# file references in free text: names, globs and relative paths keep their
+# directory part (a bare "*.ar" could match a different set of files)
+_FILE_TOKEN_RE = re.compile(
+    r"/?(?:[A-Za-z0-9_.+*-]+/)*[A-Za-z0-9_.+*-]+\.(?:ar|fits|sf|dada|fil)(?![A-Za-z0-9_/])",
+    re.IGNORECASE)
+
+
+def _direct_call(tool: str, inp: PlanProcessingInput, root_kw: dict[str, Any]
+                 ) -> tuple[dict[str, Any], list[str]]:
+    """Exact arguments for a single-tool request, derived from the wording."""
+    args: dict[str, Any] = {}
+    notes: list[str] = []
+    text = inp.request or ""
+    low = text.lower()
+    low_nf = _FILE_TOKEN_RE.sub("", text).lower()  # wording without file names
+    if tool == "archive_merge":
+        archives = [inp.input]
+        base = re.sub(r"[^A-Za-z0-9_.+*-]+$", "", inp.input.rsplit("/", 1)[-1]).lower() or inp.input
+        for tok in _FILE_TOKEN_RE.findall(text):
+            same = tok.lower() == base or tok.lower() == inp.input.lower() or tok in archives
+            if not same:
+                archives.append(tok)
+        args = {"archives": archives, **root_kw}
+        notes.append(
+            "the other archive names were taken from the request wording" if len(archives) > 1
+            else "only the input file is known: add the other archives or a glob "
+                 "(e.g. '4532/*.ar') to `archives`")
+        notes.append("default merges in time keeping sub-integrations; append_frequency=true + "
+                     "const_phase=true merges subbands across frequency")
+    elif tool == "archive_convert":
+        if any(k in low_nf for k in ("ascii", "txt", "text")):
+            fmt = "ascii"
+        elif any(k in low_nf for k in ("timer", "psrarchive", ".ar")):
+            fmt = "psrarchive"
+        else:
+            fmt = "psrfits"
+        args = {"archive": inp.input, "output_format": fmt, **root_kw}
+        notes.append(f"output_format={fmt} inferred from the wording "
+                     "(psrfits is recommended for downstream processing)")
+    else:  # archive_split
+        if any(k in low for k in ("subint", "子积分", "时间上拆", "每段")):
+            args = {"archive": inp.input, "per_subint": 1, **root_kw}
+        else:
+            args = {"archive": inp.input, "per_channel": 1, **root_kw}
+            if not any(k in low for k in ("chan", "通道", "频点")):
+                notes.append("the wording does not say how to split: per_channel=1 assumed; "
+                             "use per_subint=1 to split by sub-integration instead")
+        notes.append("splitting into single channels/subints produces many files; use a larger "
+                     "per_channel/per_subint for fewer, chunkier outputs")
+    return args, notes
+
+
+def _validated_direct_args(ctx: AppContext, tool: str, args: dict[str, Any],
+                           inp: PlanProcessingInput) -> dict[str, Any]:
+    """Never suggest a call that violates the tool's input schema."""
+    reg = getattr(ctx, "registry", None)
+    spec = reg.spec(tool) if reg is not None else None
+    if spec is None:
+        return args
+    try:
+        spec.input_model.model_validate(args)
+        return args
+    except Exception:  # noqa: BLE001 - fall back to the minimal valid call
+        minimal: dict[str, dict[str, Any]] = {
+            "archive_merge": {"archives": [inp.input]},
+            "archive_convert": {"archive": inp.input, "output_format": "psrfits"},
+            "archive_split": {"archive": inp.input, "per_channel": 1},
+        }
+        out = dict(minimal.get(tool, {}))
+        if inp.root:
+            out["root"] = inp.root
+        return out
+
+
+async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProcessingResult:
     warnings: list[WarningInfo] = []
     intent = match_request(inp.request or "")
     if inp.goal == "auto":
@@ -538,6 +614,68 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
             "raw data must be folded with dspsr before archive-level processing")
         return "${fold.artifact.artifact_id}"
 
+    def rfi_prepare(ref: str) -> str:
+        """Compound requests (e.g. 消干扰后做计时): prepend the quality-first
+        RFI stages before the downstream analysis when the wording asks for
+        RFI cleaning/scanning."""
+        feats = intent.get("features") or {}
+        if not (feats.get("rfi_clean") or feats.get("rfi_scan")):
+            return ref
+        add("scan", "rfi_scan",
+            {"archive": ref, "method": "psrchive_median", "threshold_sigma": 3.0,
+             "scan_subints": True, **root_kw},
+            "RFI cleaning was also requested: quality-first step 1 (rfi_scan on the "
+            "time-resolved archive before any time accumulation)")
+        if not feats.get("rfi_clean"):
+            return ref
+        add("clean", "rfi_clean",
+            {"archive": ref, "zero_channels": "${scan.suggested_mask.channels}",
+             "threshold_sigma": 3.0, "weighting": "inverse_variance", **root_kw},
+            "quality-first step 2 (rfi_clean, zero_channels from the scan, inverse-variance "
+            "weights) before the downstream analysis")
+        return "${clean.artifact.artifact_id}"
+
+    feats = intent.get("features") or {}
+    wants_rfi = bool(feats.get("rfi_clean") or feats.get("rfi_scan"))
+    direct = direct_tool_for(feats)
+    if goal == "reduce" and direct and not wants_rfi:
+        # Single archive-level operation (merge files / convert format / split):
+        # a generic reduce chain would NOT perform it, so return the exact tool
+        # call instead of a wrong plan.
+        d_args, d_notes = _direct_call(direct, inp, root_kw)
+        d_args = _validated_direct_args(ctx, direct, d_args, inp)
+        if not folded:
+            warnings.append(WarningInfo(
+                code="W_PLAN_RAW_INPUT",
+                message="input is raw data: fold it with dedisperse before this "
+                        "archive-level operation",
+                severity="warning"))
+        return PlanProcessingResult(
+            goal=goal, input_summary=summary, steps=[], rationale=[], validation=[],
+            suggestions=d_notes, intent=intent, warnings=warnings,
+            direct_tool=direct, direct_args=d_args)
+    if (goal in ("reduce", "rfi_clean", "rfi_scan") and direct == "archive_merge"
+            and not feats.get("multi_subband")
+            and (wants_rfi or goal != "reduce")):
+        warnings.append(WarningInfo(
+            code="W_PLAN_OPERATION_NOT_IN_PLAN",
+            message=f"the request also asks for {direct}; this plan processes only the given "
+                    f"input — run {direct} separately (merge first, then re-plan on the merged "
+                    "artifact)",
+            severity="warning"))
+    if (goal == "reduce" and not direct and not feats.get("multi_subband")
+            and feats.get("time_accumulate") and intent.get("workflow") == "multi_subband_merge"):
+        # single-archive time accumulation (the matcher cannot see the input type)
+        intent["workflow"] = "time_accumulate"
+        intent["recommended_tools"] = ["archive_transform", "profile_standardize",
+                                       "profile_measure", "quality_check"]
+        intent["notes"] = [
+            "Single-archive time accumulation: archive_transform(tscrunch_to=1) on the folded "
+            "archive, then the standard profile and measurements.",
+            "No RFI removal was requested: no rfi_scan/rfi_clean steps are planned; cleaning "
+            "must run while the time axis is intact, i.e. before any time accumulation.",
+        ]
+
     if goal == "fold":
         if folded:
             warnings.append(WarningInfo(
@@ -586,6 +724,13 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
                           "mask.auto.method=tfzap; never tscrunch before cleaning")
         validation.append("clean.artifact exists with one sub-integration; clean.weights and "
                           "clean.median_keep_fraction recorded; input archive untouched")
+        if direct in ("archive_convert", "archive_split"):
+            # compound wording (e.g. 消干扰后转成 fits): apply the requested
+            # operation to the cleaned archive instead of dropping it
+            extra_args, _ = _direct_call(direct, inp, root_kw)
+            extra_args["archive"] = "${clean.artifact.artifact_id}"
+            add("after", direct, extra_args,
+                f"the request also asks for {direct}: applied to the cleaned archive")
         suggestions.append("Threshold guide: conservative 4-5 sigma, default 3, aggressive 2.5")
         suggestions.append("Compare before/after S/N and width (profile_measure generate_plot=true on "
                            "the uncleaned baseline and cleaned archive); inspect the rfi_scan mask plot")
@@ -629,6 +774,20 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
                                "were planned; to include quality-first cleaning say 消干扰 or "
                                "pass goal='rfi_clean' (cleaning must run while the time axis is "
                                "intact, before any time accumulation)")
+            if feats.get("time_accumulate"):
+                if nsub is None or nsub > 1:
+                    add("tacc", "archive_transform",
+                        {"archive": ref, "tscrunch_to": 1, **root_kw},
+                        "time accumulation was requested: archive_transform tscrunch_to=1 on "
+                        "the folded archive (nsub=1 product)")
+                    clean_ref = "${tacc.artifact.artifact_id}"
+                else:
+                    suggestions.append("time accumulation was requested, but the archive already "
+                                       "has a single sub-integration")
+        if feats.get("time_accumulate") and wants_rfi:
+            suggestions.append("Time accumulation was requested: rfi_clean already averages the "
+                               "kept samples into one sub-integration, so no separate tscrunch "
+                               "step is needed")
         add("standard", "profile_standardize", {"archive": clean_ref},
             "build the standard/tscrunched profile used for TOAs and measurements")
         add("measure", "profile_measure",
@@ -656,7 +815,7 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
                         "(par path/artifact) or pulsar_name before running the plan",
                 severity="warning",
             ))
-        ref = ensure_fold(par_ref)
+        ref = rfi_prepare(ensure_fold(par_ref))
         add("standard", "profile_standardize", {"archive": ref, **root_kw},
             "build the standard profile for TOA extraction")
         add("toa", "toa_extract",
@@ -679,7 +838,7 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         suggestions.append("Compare PINT with tempo2 when validating marginal fits")
 
     elif goal == "polarization":
-        ref = ensure_fold()
+        ref = rfi_prepare(ensure_fold())
         if inp.calibrators or inp.model:
             cal_args: dict[str, Any] = {"archive": ref}
             if inp.calibrators:
@@ -711,7 +870,7 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         suggestions.append("Use rvm_fit residuals='psi' or 'stokes' to inspect fit quality")
 
     elif goal == "single_pulse":
-        ref = ensure_fold()
+        ref = rfi_prepare(ensure_fold())
         add("spa", "single_pulse_analyze",
             {"archive": ref, "histograms": ["flux"], **root_kw},
             "produce phase-resolved single-pulse flux histograms with psrspa")
@@ -723,7 +882,7 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
                               "raw data with dedisperse single_pulse=true or archive_split chunks")
 
     elif goal == "stability":
-        ref = ensure_fold()
+        ref = rfi_prepare(ensure_fold())
         add("standard", "profile_standardize", {"archive": ref, **root_kw},
             "build a standard profile for the PCA comparison")
         add("pca", "profile_pca",
@@ -762,6 +921,172 @@ async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProc
         warnings=warnings,
     )
 
+
+_MAX_PLANS = 32
+
+_PLAN_LABELS = {
+    "zh": {
+        "title": "处理方案（{goal}，{n} 步）",
+        "plan_id": "计划编号：{pid}（确认后可直接执行，无需复制步骤）",
+        "input": "输入：{bits}",
+        "steps": "步骤：",
+        "foreach": "并行处理 {foreach}（{subs} 个子步骤：{tools}；并发 {conc}）",
+        "confirm": "请确认或修改方案：回复“确认/开始”即按此执行；需要调整请直接说明。",
+        "confirm_small": "请确认或修改方案：回复“确认/开始”后调用 run_plan(plan_id={pid}) 执行；需要调整请直接说明。",
+        "direct": "这是单工具操作，不需要多步方案，请直接调用：{call}",
+        "assumptions": "需确认/注意：",
+        "checks": "检查点：",
+        "no_plan": "暂时无法确定处理方案，请补充说明你想做什么。",
+        "choices": "可选方向：{items}",
+        "notes": "说明：",
+    },
+    "en": {
+        "title": "Processing plan ({goal}, {n} step(s))",
+        "plan_id": "plan_id: {pid} (run it directly after confirmation — no need to copy steps)",
+        "input": "Input: {bits}",
+        "steps": "Steps:",
+        "foreach": "Parallel over {foreach} ({subs} substeps: {tools}; concurrency {conc})",
+        "confirm": "Please confirm or modify the plan: reply 'confirm/go' to run it, "
+                   "or tell me what to change.",
+        "confirm_small": "Please confirm or modify the plan: after the user confirms, call "
+                         "run_plan(plan_id={pid}); or tell me what to change.",
+        "direct": "This is a single-tool request — no multi-step plan is needed. Call: {call}",
+        "assumptions": "Confirm / notes:",
+        "checks": "Checks:",
+        "no_plan": "Could not determine a processing plan yet; please clarify what you want.",
+        "choices": "Options: {items}",
+        "notes": "Notes:",
+    },
+}
+
+_INPUT_KEYS = ("input", "format", "source_name", "pulsar_name", "nsubint", "nchan",
+               "npol", "nbin", "freq_mhz", "n_subbands", "n_archives")
+_ARG_SKIP = {"root", "output_name", "execution_mode"}
+
+
+def _brief_args(args: dict[str, Any], limit: int = 4) -> str:
+    parts: list[str] = []
+    for key, value in (args or {}).items():
+        if key in _ARG_SKIP or value is None or value == {} or value == []:
+            continue
+        if isinstance(value, bool):
+            if value:
+                parts.append(key)
+        elif isinstance(value, (int, float, str)):
+            text = str(value)
+            if len(text) > 48:
+                text = text[:45] + "..."
+            parts.append(f"{key}={text}")
+        if len(parts) >= limit:
+            break
+    return ", ".join(parts)
+
+
+def _clip(text: str, limit: int = 160) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _render_plan_text(result: PlanProcessingResult, lang: str,
+                      small: bool = False) -> str:
+    """Compact, ready-to-present plan: the assistant can show this directly
+    instead of re-deriving and re-formatting the plan from structured fields."""
+    lab = _PLAN_LABELS.get(lang, _PLAN_LABELS["en"])
+    lines: list[str] = []
+    if not result.steps and result.direct_tool:
+        call_args = ", ".join(
+            f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in (result.direct_args or {}).items())
+        lines.append(lab["direct"].format(call=f"{result.direct_tool}({call_args})"))
+        for note in (result.suggestions or [])[:3]:
+            lines.append(f"- {_clip(note)}")
+        for w in result.warnings:
+            lines.append(f"- ⚠ {_clip(w.message)}")
+        return "\n".join(lines)
+    if not result.steps:
+        lines.append(lab["no_plan"])
+        notes = list((result.intent or {}).get("notes") or [])
+        if not notes:
+            notes = list(result.suggestions)
+        for note in notes[:4]:
+            lines.append(f"- {_clip(note)}")
+        choices = [
+            f"{a.get('goal')}({a.get('score')})"
+            for a in ((result.intent or {}).get("alternatives") or [])
+        ]
+        if choices:
+            lines.append(lab["choices"].format(items=", ".join(choices[:5])))
+        if result.plan_id:
+            lines.append(lab["plan_id"].format(pid=result.plan_id))
+        return "\n".join(lines)
+
+    lines.append(lab["title"].format(goal=result.goal, n=len(result.steps)))
+    if result.plan_id:
+        lines.append(lab["plan_id"].format(pid=result.plan_id))
+    bits = [f"{k}={v}" for k, v in (result.input_summary or {}).items()
+            if k in _INPUT_KEYS and v is not None]
+    if bits:
+        lines.append(lab["input"].format(bits=", ".join(bits)))
+    lines.append(lab["steps"])
+    for i, step in enumerate(result.steps, 1):
+        why = result.rationale[i - 1] if i - 1 < len(result.rationale) else ""
+        if step.tool:
+            brief = _brief_args(step.args or {})
+            head = f"{i}. {step.tool}" + (f" ({brief})" if brief else "")
+        else:
+            subs = step.steps or []
+            tools = " -> ".join(str(s.get("tool", "?")) for s in subs)
+            head = f"{i}. " + lab["foreach"].format(
+                foreach=step.foreach or "?", subs=len(subs), tools=tools,
+                conc=step.max_concurrency)
+        lines.append(head + (f" — {_clip(why)}" if why else ""))
+    assumptions: list[str] = []
+    for note in (result.intent or {}).get("notes") or []:
+        text = _clip(note)
+        if text not in assumptions:
+            assumptions.append(text)
+    for w in result.warnings:
+        text = _clip(w.message)
+        if text not in assumptions:
+            assumptions.append(text)
+    if assumptions:
+        lines.append(lab["assumptions"])
+        lines.extend(f"- {a}" for a in assumptions[:4])
+    if result.validation:
+        lines.append(lab["checks"])
+        lines.extend(f"- {_clip(v)}" for v in result.validation[:4])
+    if small and result.plan_id:
+        lines.append(lab["confirm_small"].format(pid=result.plan_id))
+    else:
+        lines.append(lab["confirm"])
+    return "\n".join(lines)
+
+
+def _remember_plan(ctx: AppContext, result: PlanProcessingResult) -> PlanProcessingResult:
+    """Store a non-empty plan under a short plan_id so workflow_run can run it
+    via plan_id instead of the client copying the full step list, and attach a
+    ready-to-present plan_text in the server language."""
+    lang = flow.resolve_language(getattr(ctx.cfg.server, "language", "auto"))
+    small = str(getattr(ctx.cfg.server, "model_profile", "standard")) == "small"
+    if result.steps:
+        pid = "plan_" + uuid.uuid4().hex[:10]
+        plans = getattr(ctx, "plans", None)
+        if plans is None:
+            plans = {}
+            ctx.plans = plans
+        plans[pid] = {
+            "steps": [s.model_dump(mode="json") for s in result.steps],
+            "goal": result.goal,
+            "input": (result.input_summary or {}).get("input"),
+        }
+        while len(plans) > _MAX_PLANS:
+            plans.pop(next(iter(plans)))
+        result.plan_id = pid
+    result.plan_text = _render_plan_text(result, lang, small=small)
+    return result
+
+
+async def _plan(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProcessingResult:
+    return _remember_plan(ctx, await _plan_impl(ctx, inp, progress))
 
 # ---------------------------------------------------------------------------
 # quality_check

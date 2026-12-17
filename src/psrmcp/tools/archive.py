@@ -63,15 +63,14 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="archive_merge",
-        description="Merge multiple archives via psradd (requires matching source names by default). "
-                    "`archives` accepts artifact IDs, relative paths, or glob patterns under the read "
-                    "roots (e.g. \"4532/*.ar\", expanded to sorted files; up to 10000 inputs). By "
-                    "default archives are combined in time while preserving their sub-integrations; "
-                    "set append_frequency=true (+ const_phase=true) to merge subbands across "
-                    "frequency. For RFI cleaning of multi-subband data, merge each subband's time "
-                    "files first WITHOUT tscrunching, run rfi_scan -> rfi_clean per subband, then "
-                    "merge cleaned subbands with append_frequency=true + const_phase=true. Long "
-                    "task; supports async and cancellation.",
+        description="Merge multiple archives via psradd (matching source names by default). "
+                    "`archives` accepts artifact IDs, relative paths, or globs under the read "
+                    "roots (e.g. \"4532/*.ar\", up to 10000 inputs). Default: combine in time while "
+                    "preserving sub-integrations; append_frequency=true (+ const_phase=true) "
+                    "merges subbands across frequency. For multi-subband RFI cleaning merge each "
+                    "subband's time files WITHOUT tscrunching, scan/clean per subband, then merge "
+                    "with append_frequency=true + const_phase=true. Long task; supports async and "
+                    "cancellation.",
         input_model=ArchiveMergeInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_merge,
@@ -79,7 +78,13 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="archive_transform",
-        description="Scrunch or clean a folded archive: reduce frequency channels / sub-integrations / phase bins, sum polarisations, remove the baseline, or centre the profile. Targets are final counts; an integral factor is derived automatically (infeasible targets are skipped with a warning). Do NOT tscrunch/time-compress a multi-subint archive before RFI cleaning: use rfi_scan -> rfi_clean on the time-resolved data first (rfi_clean already averages to one sub-integration), then scrunch if needed. The input is never modified — output is a new artifact. Long task; supports async and cancellation.",
+        description="Scrunch or clean a folded archive: reduce channels / sub-integrations / "
+                    "phase bins, sum polarisations, remove the baseline, or centre the profile. "
+                    "Targets are final counts; an integral factor is derived automatically. Do NOT "
+                    "tscrunch/time-compress a multi-subint archive before RFI cleaning: run "
+                    "rfi_scan -> rfi_clean on the time-resolved data first (rfi_clean already "
+                    "averages to one sub-integration). The input is never modified. Long task; "
+                    "supports async and cancellation.",
         input_model=ArchiveTransformInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_transform,
@@ -120,9 +125,18 @@ async def _inspect(ctx: AppContext, inp: ArchiveInspectInput, progress) -> Archi
     run = await ctx.runner.run(argv, timeout_s=120.0)
     meta = psa.parse_vap(run.stdout_text)
     if not meta:
+        # surface WHY vap produced no data row (diagnostics on stdout/stderr)
+        diags = psa.vap_diagnostics(run.stdout_text)
+        why = diags[-1:]  # PSRCHIVE prints 'Program: <code>' before the real error
+        err_lines = [ln.strip() for ln in run.stderr_text.splitlines() if ln.strip()]
+        if err_lines:
+            why.append(err_lines[-1])
+        detail = "; ".join(why)[:240]
         raise format_unsupported(
-            f"could not parse metadata from vap output: {resolved.resolved.name}",
-            hint="confirm the file is PSRFITS/PSRARCHIVE readable by psrchive",
+            f"could not parse metadata from vap output: {resolved.resolved.name}"
+            + (f" ({detail})" if detail else ""),
+            hint="confirm the file is PSRFITS/PSRARCHIVE readable by psrchive "
+                 "(a truncated or unrecognized file yields no metadata)",
         )
 
     ra_deg = _ang(meta.get("ra_str"), psc.hms_to_deg_or_num)

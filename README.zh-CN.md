@@ -101,6 +101,20 @@ claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
 
 > 若装在虚拟环境,把 `command` 换成 `<venv>/bin/psrmcp` 的绝对路径;psrmcp 只提供 stdio 传输,客户端会在本机拉起进程,因此要在数据所在的服务器上运行客户端(SSH 进去)。后端未安装时会优雅降级并逐项说明原因。
 
+### 小模型部署(可选,`model_profile = "small"`)
+
+标准模式(默认)面向顶级模型,暴露全部 45 个工具与完整指令。部署小模型时在配置里开启小模型模式即可,无需改客户端:
+
+```toml
+[server]
+model_profile = "small"
+```
+
+- **能力与标准模式完全一致**:全部 45 个工具和全部参数都保留(小模型同样可以直接调用 `archive_merge`、`archive_transform`、`rfi_clean` 等任何工具),另外新增一个极简的 `run_plan(plan_id)`,用于执行 `plan_processing` 给出并经用户确认的方案;
+- **把判断放在服务端**:`plan_processing` 一次调用即可完成意图匹配(同义词、否定、复合目标)、数据检查,并返回可直接展示的 `plan_text`;单工具请求(合并、格式转换、拆分)直接给出精确的工具调用(`direct_tool` / `direct_args`),不会给出错误的多步方案;
+- **指令更短**:服务端指令约 2k 字符,只保留"问方案 → `plan_processing` → 展示 `plan_text` → 确认 → `run_plan` → `quality_check`"主线;
+- **报错即可改**:工具名或参数写错时,错误信息列出最接近的名字、全部错误和可选值,一次即可改对。
+
 ## 开发
 
 ```bash

@@ -47,7 +47,13 @@ def build_context(cfg: Config) -> AppContext:
         max_concurrent=cfg.server.max_concurrent_jobs,
         job_timeout_s=cfg.server.job_timeout_s,
     )
-    resolver = PathResolver(cfg, artifact_lookup=store.lookup_id)
+    def _recent_artifacts(n: int) -> list[str]:
+        refs, _ = store.list(limit=n)
+        return [f"{r.artifact_id} ({(str(r.path) if r.path else '').rsplit('/', 1)[-1]})"
+                for r in refs]
+
+    resolver = PathResolver(cfg, artifact_lookup=store.lookup_id,
+                            artifact_suggest=_recent_artifacts)
     backends = BackendManager(cfg, runner, python_exe=sys.executable)
     raw_process_dir = cfg.server.process_dir
     process_log = None

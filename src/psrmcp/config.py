@@ -25,6 +25,7 @@ class ServerConfig:
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
     language: str = "auto"  # auto | zh | en (auto: PSRMCP_LANG env, else process locale)
+    model_profile: str = "standard"  # standard | small (small: fewer tools, run_plan, short instructions)
 
 
 @dataclass
@@ -126,9 +127,12 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("job_timeout_s", "job_timeout_s"),
             ("max_concurrent_jobs", "max_concurrent_jobs"),
             ("language", "language"),
+            ("model_profile", "model_profile"),
         ):
             if key in section:
                 _set(section, key, target, srv, bad)
+        if srv.model_profile not in ("standard", "small"):
+            bad("server.model_profile must be standard|small")
         # workspace accepts "~" strings from TOML; normalize to expanded Path.
         if isinstance(srv.workspace, str):
             srv.workspace = Path(srv.workspace).expanduser()

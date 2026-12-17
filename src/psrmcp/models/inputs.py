@@ -1190,14 +1190,24 @@ class WorkflowRunInput(BaseModel):
     `parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),
     and can choose an `on_error` policy (stop/skip/retry). The run state is
     persisted as a JSON artifact (`run_artifact`); use workflow_resume to
-    continue it."""
+    continue it. Provide either `steps` or, when executing a plan returned by
+    plan_processing, just its `plan_id` (the server expands the stored plan,
+    avoiding a copy of the full step list)."""
 
     model_config = FORBID
-    steps: list[WorkflowStepInput] = Field(min_length=1, max_length=20)
+    steps: list[WorkflowStepInput] = Field(default_factory=list, max_length=20)
+    plan_id: str | None = Field(
+        default=None, max_length=64, pattern=r"^plan_[A-Za-z0-9_-]+$",
+        description="Handle returned by plan_processing; expands the stored "
+                    "plan into steps (mutually exclusive with steps)")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
     def _check_steps(self) -> "WorkflowRunInput":
+        if self.plan_id and self.steps:
+            raise ValueError("pass either steps or plan_id, not both")
+        if not self.plan_id and not self.steps:
+            raise ValueError("provide steps or plan_id")
         ids: list[str] = []
         for i, step in enumerate(self.steps):
             if step.id is None:
@@ -1206,6 +1216,17 @@ class WorkflowRunInput(BaseModel):
                 raise ValueError(f"duplicate workflow step id: {step.id!r}")
             ids.append(step.id)
         return self
+
+
+class RunPlanInput(BaseModel):
+    """Execute a plan returned by plan_processing via its plan_id (small-model
+    friendly alias of workflow_run(plan_id=...))."""
+
+    model_config = FORBID
+    plan_id: str = Field(
+        max_length=64, pattern=r"^plan_[A-Za-z0-9_-]+$",
+        description="plan_id returned by plan_processing")
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
 class WorkflowResumeInput(BaseModel):

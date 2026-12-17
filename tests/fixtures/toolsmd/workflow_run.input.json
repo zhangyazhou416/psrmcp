@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
   "additionalProperties": false,
-  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it.",
+  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it. Provide either `steps` or, when executing a plan returned by\nplan_processing, just its `plan_id` (the server expands the stored plan,\navoiding a copy of the full step list).",
   "properties": {
     "steps": {
       "items": {
@@ -98,7 +98,7 @@
               }
             ],
             "default": null,
-            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element",
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element; a literal JSON list string like '[\"4532\",\"4660\"]' is also accepted",
             "title": "Foreach"
           },
           "item_var": {
@@ -210,7 +210,7 @@
           },
           "max_concurrency": {
             "default": 8,
-            "description": "Maximum concurrent foreach elements when parallel=true (default 4)",
+            "description": "Maximum concurrent foreach elements when parallel=true (default 8)",
             "maximum": 64,
             "minimum": 1,
             "title": "Max Concurrency",
@@ -221,9 +221,23 @@
         "type": "object"
       },
       "maxItems": 20,
-      "minItems": 1,
       "title": "Steps",
       "type": "array"
+    },
+    "plan_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^plan_[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Handle returned by plan_processing; expands the stored plan into steps (mutually exclusive with steps)",
+      "title": "Plan Id"
     },
     "execution_mode": {
       "enum": [
@@ -235,8 +249,5 @@
       "type": "string"
     }
   },
-  "required": [
-    "steps"
-  ],
   "type": "object"
 }

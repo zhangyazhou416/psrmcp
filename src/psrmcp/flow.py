@@ -30,6 +30,7 @@ _MAX_NODE = 70
 _SESSION_CAP = 50  # session diagram keeps the most recent N calls
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _STEPS_CAP = 30
+_VISIBLE_STEPS = 8  # per-response echo cap (full history stays in pulsar://calls)
 
 _STRINGS: dict[str, dict[str, str]] = {
     "zh": {
@@ -48,6 +49,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "session_empty": "本会话还没有工具调用",
         "session_header": "本会话调用流程（{n} 次调用，按时间顺序）：",
         "steps_header": "处理流程（{n} 步，按执行顺序）：",
+        "steps_omitted": "… 前面还有 {n} 步（完整见 pulsar://calls）",
         "steps_resource_heading": "处理流程（逐步）",
         "params_paren": "（{p}）",
         "process_files": "📁 过程文件：`{path}`（步骤见 `steps/`，产物软链接见 `artifacts/`，复现脚本见 `reproduction.sh`）",
@@ -68,6 +70,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "session_empty": "No tool calls in this session yet",
         "session_header": "Session call flow ({n} most recent calls, chronological):",
         "steps_header": "Processing flow ({n} steps, in order):",
+        "steps_omitted": "… {n} earlier step(s) omitted (full history in pulsar://calls)",
         "steps_resource_heading": "Processing flow (step by step)",
         "params_paren": " ({p})",
         "process_files": "📁 Process files: `{path}` (`steps/` for step details, `artifacts/` for symlinks, `reproduction.sh` for commands)",
@@ -399,20 +402,29 @@ def steps_diagram(records: list[dict[str, Any]], *, lang: str | None = None) -> 
     what it did (outcome summary) and its key parameters; failed steps carry ❌."""
     code = lang if lang in _STRINGS else resolve_language(lang)
     s = _STRINGS[code]
+    total = len(records)
     recent = records[-_STEPS_CAP:]
     if not recent:
         return ""
+    # Echo only the last few steps in every response: the full chronological
+    # history stays available in pulsar://calls, and capping avoids O(n^2)
+    # response growth over a long session.
+    shown = recent[-_VISIBLE_STEPS:]
+    start = total - len(shown)  # ordinal relative to the whole session
     blocks: list[list[str]] = []
-    for i, rec in enumerate(recent):
+    for i, rec in enumerate(shown):
         mark = "" if rec.get("ok", True) else "❌ "
         summary = rec.get("summary") or (rec.get("error") or "")
         first = summary.splitlines()[0] if summary else ""
-        parts = [f"{_step_no(i)} {mark}{rec['tool']}"]
+        parts = [f"{_step_no(start + i)} {mark}{rec['tool']}"]
         if first:
             parts.append(f"— {_label(first, 80)}")
         params = rec.get("params")
         if params and params not in first:
             parts.append(s["params_paren"].format(p=_label(params, 60)))
         blocks.append([" ".join(parts)])
-    header = s["steps_header"].format(n=len(recent)) + "\n\n"
-    return header + _fenced(_chain(blocks))
+    header = s["steps_header"].format(n=total) + "\n\n"
+    body = header + _fenced(_chain(blocks))
+    if len(shown) < total:
+        body += "\n\n" + s["steps_omitted"].format(n=total - len(shown))
+    return body

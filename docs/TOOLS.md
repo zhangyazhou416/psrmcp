@@ -4786,7 +4786,9 @@ Semantic validation:
 
 ### 5.37 `workflow_run`
 
-**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` and wildcard lists `${id.path[*].field}` resolve to lists over every element. Step controls: `when` (condition; false skips), `expect` (post-step assertion; failure marks the step failed), `foreach` + `item_var` (run once per list element; `parallel=true` + `max_concurrency` runs elements concurrently preserving order; a foreach step may instead give `steps` as a per-item sub-workflow whose inner steps reference `${<item_var>}` and earlier substep ids and whose outer result is each item's final substep result), `on_error` = `stop` | `skip` | `retry` with `retries`. Long-running step tools run inline (`execution_mode=sync`). State is persisted as a JSON artifact (`run_artifact`, `run_id` `wf_...`) for `workflow_resume`. `final_result` is the last completed step's structured result when the workflow succeeds. Parallel/substep runs preserve result and `items` order; with `on_error=stop` unstarted parallel elements are reported as skipped.
+**Purpose**: Run an ordered workflow of several tools in one call for complex multi-step tasks. Each step is `{id?, tool, args}`; a whole-string placeholder in any argument keeps its JSON type, and embedded placeholders are interpolated as text. Later steps reference earlier structured results with `${<step-id>.<dotted.path>}` and wildcard lists `${id.path[*].field}` resolve to lists over every element. Step controls: `when` (condition; false skips), `expect` (post-step assertion; failure marks the step failed), `foreach` + `item_var` (run once per list element; `parallel=true` + `max_concurrency` runs elements concurrently preserving order; a foreach step may instead give `steps` as a per-item sub-workflow whose inner steps reference `${<item_var>}` and earlier substep ids and whose outer result is each item's final substep result), `on_error` = `stop` | `skip` | `retry` with `retries`. Long-running step tools run inline (`execution_mode=sync`). State is persisted as a JSON artifact (`run_artifact`, `run_id` `wf_...`) for `workflow_resume`. Instead of `steps`, `plan_id` accepts the handle returned by `plan_processing` and expands the stored plan on the server (mutually exclusive with `steps`). `final_result` is the last completed step's structured result when the workflow succeeds. Parallel/substep runs preserve result and `items` order; with `on_error=stop` unstarted parallel elements are reported as skipped.
+
+**Small-model profile**: with `[server] model_profile = "small"` the tool list additionally contains `run_plan` (arguments `plan_id`, `execution_mode`; output `WorkflowRunResult`), a thin wrapper around `workflow_run(plan_id=...)`. All other tools and arguments are identical to the standard profile.
 
 **Backend**: composite (any registered tool)
 **Long-running**: yes
@@ -4799,7 +4801,7 @@ Semantic validation:
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/workflow_run.input.json",
   "additionalProperties": false,
-  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it.",
+  "description": "Run an ordered sequence of tool calls in a single request. Each step's\nstructured result is available to later steps through `${id.path}`\nplaceholders; long-running step tools are forced to run inline so the\nchain completes deterministically. Composite-tool rule: by default the\nfirst failure stops the chain (later steps are reported as skipped),\ncompleted artifacts stay available in `steps`, and `succeeded=false`\nreports exactly which step failed and why. Steps can be conditional\n(`when`), asserted (`expect`), batched over lists (`foreach`, optionally\n`parallel=true` with `max_concurrency`, or a per-item `steps` sub-workflow),\nand can choose an `on_error` policy (stop/skip/retry). The run state is\npersisted as a JSON artifact (`run_artifact`); use workflow_resume to\ncontinue it. Provide either `steps` or, when executing a plan returned by\nplan_processing, just its `plan_id` (the server expands the stored plan,\navoiding a copy of the full step list).",
   "properties": {
     "steps": {
       "items": {
@@ -4895,7 +4897,7 @@ Semantic validation:
               }
             ],
             "default": null,
-            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element",
+            "description": "Placeholder expression resolving to a list (e.g. \"${split.archives}\" or \"${split.archives[*].artifact_id}\"); the tool is invoked once per element with ${<item_var>...} bound to the current element. The step result is the list of per-element results (failed entries are null) and `items` reports each element; a literal JSON list string like '[\"4532\",\"4660\"]' is also accepted",
             "title": "Foreach"
           },
           "item_var": {
@@ -5018,9 +5020,23 @@ Semantic validation:
         "type": "object"
       },
       "maxItems": 20,
-      "minItems": 1,
       "title": "Steps",
       "type": "array"
+    },
+    "plan_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^plan_[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Handle returned by plan_processing; expands the stored plan into steps (mutually exclusive with steps)",
+      "title": "Plan Id"
     },
     "execution_mode": {
       "enum": [
@@ -5032,9 +5048,6 @@ Semantic validation:
       "type": "string"
     }
   },
-  "required": [
-    "steps"
-  ],
   "type": "object"
 }
 ```
@@ -5112,6 +5125,8 @@ Semantic validation:
 ### 5.38 `plan_processing`
 
 **Purpose**: Expert planner + fuzzy intent matcher for complex workflows. Given a `goal` (`auto`, `fold`, `reduce`, `timing`, `polarization`, `single_pulse`, `stability`, `rfi_scan`, `rfi_clean`), the actual input data (archive, raw data, artifact ID, or a subband directory) and optionally the user's original wording in `request`, it fuzzy-matches vague/colloquial Chinese and English phrasing (`消干扰`, `弄干净点`, `合并子带出成品`, `前后对比`, ...) against synonym keywords and workflow features (multi-subband, time accumulation, per-channel, comparison), returning `intent` (`matched_goal`, `confidence`, `ambiguous`, `matched_keywords`, `features`, `workflow`, `recommended_tools`, `sequence`, `notes`, `alternatives`). With `goal=auto` the matched goal drives the plan; ambiguous wording yields no steps and `W_PLAN_AMBIGUOUS` so the assistant asks a short clarification. It inspects folded archives (format/dimensions/source/frequency/DM), infers the pulsar name, and returns a ready-to-run `workflow_run` step list (`steps`, usable verbatim) with `rationale`, `validation` checkpoints and `suggestions`. Simple steps use `id`/`tool`/`args`; subband-directory inputs produce parallel `foreach` steps with per-item sub-workflows: per-subband `archive_merge` preserving sub-integrations -> parallel `rfi_scan -> rfi_clean` (quality-first RFI; never tscrunch before cleaning) -> cross-subband `archive_merge append_frequency=true + const_phase=true` -> uncleaned time-compressed baseline -> before/after `profile_measure` + RFI mask plot + `quality_check` -> optional `archive_split per_channel=1`. Raw single inputs get a dspsr `fold` step; RFI goals use the quality-first order (`rfi_scan -> rfi_clean`, `zero_channels` from scan, inverse-variance weights, `rfi_zap` only for bad subints/edges); `goal=rfi_scan` is a read-only diagnosis; timing/polarization/single_pulse/stability follow the handbook recipes. Warnings flag missing pulsar names/DM sources, already-folded inputs, missing calibrators, too few sub-integrations and per-channel split volume. With `goal='auto'`, RFI cleaning steps are included only when the request wording indicates RFI removal (消干扰/RFI/clean); plain merge/accumulate wording yields merge/scrunch-only plans. Read-only: it runs no processing and creates no artifacts.
+
+**Plan hand-off**: the result carries `plan_id` (pass it to `workflow_run(plan_id=...)`; in the small-model profile use `run_plan(plan_id=...)`), `plan_text` (ready-to-present plan in the server language: numbered steps, key arguments, inputs, assumptions, checks and a confirmation prompt) and, for single archive-level requests (merge files / convert format / split), `direct_tool` + `direct_args` with the exact tool call instead of a multi-step plan (`steps` is then empty).
 
 **Backend**: psrmcp (planner; metadata inspection via psrchive/psrcat)
 **Long-running**: no
@@ -5318,7 +5333,27 @@ Semantic validation:
     "validation": {"type": "array", "items": {"type": "string"}},
     "suggestions": {"type": "array", "items": {"type": "string"}},
     "intent": {"type": "object", "additionalProperties": true},
-    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}},
+    "plan_id": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Short handle for this plan; pass it to workflow_run(plan_id=...) to execute the returned steps without re-typing them"
+    },
+    "plan_text": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Ready-to-present plan (numbered steps, key arguments, inputs, assumptions, checks and a confirmation prompt) in the server language; show it to the user directly and ask for confirmation"
+    },
+    "direct_tool": {
+      "anyOf": [{"type": "string"}, {"type": "null"}],
+      "default": null,
+      "description": "Set when the request is a single archive-level operation (merge files / convert format / split): the tool to call directly instead of running a multi-step plan (steps is then empty)"
+    },
+    "direct_args": {
+      "anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}],
+      "default": null,
+      "description": "Schema-valid arguments for direct_tool, derived from the request wording"
+    }
   },
   "additionalProperties": false
 }

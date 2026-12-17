@@ -52,6 +52,10 @@ class AppContext:
     registry: Any = None
     # human-readable process directory journal (default ./processed/ in Claude launch dir)
     process_log: Any = None
+    # server-side plan cache: plan_id -> {"steps": [...], "goal": ..., "input": ...}
+    # (plan_processing returns a plan_id so workflow_run can consume the plan
+    # without the client re-typing the full step list)
+    plans: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def make_provenance(

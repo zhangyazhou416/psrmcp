@@ -1064,3 +1064,21 @@ def test_paz_rfi_cmd_options():
     assert argv[argv.index("-j") + 1] == "zap tfzap"
     assert argv[argv.index("-e") + 1] == "paz"
     assert argv[-1] == "/in/src.ar"
+
+
+def test_parse_vap_skips_diagnostic_lines():
+    """Real vap exits 0 on an unreadable archive and prints diagnostics on
+    stdout; they must not be mistaken for a data row (previously produced
+    fake dimensions such as nsubint=0, name='Getheader:')."""
+    junk = ("filename   nsub   nchan   npol   nbin   name\n"
+            "Program:  999\n"
+            " Getheader: header record read error           1\n")
+    assert psa.parse_vap(junk) == {}
+    assert psa.parse_vap_rows(junk) == []
+    assert psa.vap_diagnostics(junk) == ["Program:  999",
+                                         "Getheader: header record read error           1"]
+    # a real row is still parsed when diagnostics precede it (multi-file runs)
+    mixed = "File name ra dec dm period freq bw nchan npol nbin nsub duration telescope\n" \
+            "Error::InvalidState something\n" \
+            "x.ar J0437-4715 INVALID -47:15.09 2.645 0.0057575 1367.5 256 8 2 1024 512 600 Parkes\n"
+    assert psa.parse_vap(mixed)["name"] == "J0437-4715"

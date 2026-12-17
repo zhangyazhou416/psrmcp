@@ -1135,9 +1135,31 @@ class PlanProcessingResult(ToolResult):
     suggestions: list[str] = Field(default_factory=list)
     intent: dict[str, Any] = Field(default_factory=dict)
     warnings: list[WarningInfo] = Field(default_factory=list)
+    plan_id: str | None = Field(
+        default=None,
+        description="Short handle for this plan; pass it to workflow_run(plan_id=...) "
+                    "to execute the returned steps without re-typing them")
+    plan_text: str | None = Field(
+        default=None,
+        description="Ready-to-present plan (numbered steps, key arguments, inputs, "
+                    "assumptions, checks and a confirmation prompt) in the server "
+                    "language; show it to the user directly and ask for confirmation")
+    direct_tool: str | None = Field(
+        default=None,
+        description="Set when the request is a single archive-level operation (merge files / "
+                    "convert format / split): the tool to call directly instead of running a "
+                    "multi-step plan (steps is then empty)")
+    direct_args: dict[str, Any] | None = Field(
+        default=None,
+        description="Schema-valid arguments for direct_tool, derived from the request wording")
 
     def summarize(self) -> str:
+        if self.plan_text:
+            return self.plan_text
         lines = [f"Processing plan for goal '{self.goal}': {len(self.steps)} step(s)"]
+        if self.plan_id:
+            lines.append(f"- plan_id: {self.plan_id} (pass to workflow_run(plan_id=...) "
+                         "to execute this plan without copying steps)")
         if self.input_summary:
             bits = [f"{k}={v}" for k, v in self.input_summary.items()
                     if k in ("input", "format", "source_name", "pulsar_name", "nsubint",

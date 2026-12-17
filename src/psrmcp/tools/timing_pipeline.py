@@ -44,15 +44,12 @@ from .registry import ToolRegistry, ToolSpec
 def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="pipeline_timing",
-        description="Multi-archive timing pipeline: ephemeris (par path/artifact or pulsar name "
-                    "auto-exported) -> standard profile (given, or built from the first archive) "
-                    "-> pat TOA extraction for every archive -> merged .tim (toa_merge) -> "
-                    "timing_fit (PINT/tempo2) -> timing_diagnose. Per-archive TOA failures are "
-                    "reported in `archives` and tolerated while at least one archive yields "
-                    "TOAs; archives that give 0 TOAs are excluded with a warning. Returns the "
-                    "standard profile, exported par, merged tim, post-fit par, fit statistics, "
-                    "residual artifacts and diagnostics. Long task; supports async and "
-                    "cancellation.",
+        description="Multi-archive timing pipeline: ephemeris (par or pulsar name) -> standard "
+                    "profile -> pat TOA extraction per archive -> merged .tim (toa_merge) -> "
+                    "timing_fit (PINT/tempo2) -> timing_diagnose. Per-archive failures are "
+                    "tolerated while at least one archive yields TOAs. Returns the standard "
+                    "profile, par, merged tim, post-fit par, fit statistics, residuals and "
+                    "diagnostics. Long task; supports async and cancellation.",
         input_model=PipelineTimingInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,

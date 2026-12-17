@@ -103,6 +103,20 @@ claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
 
 > In a virtualenv, point `command` at `<venv>/bin/psrmcp`. psrmcp speaks stdio only — the client spawns the process locally, so run the client on the server that holds the data (SSH in). Missing backends degrade gracefully with per-item reasons.
 
+### Small-model deployment (optional, `model_profile = "small"`)
+
+Standard mode (the default) targets top models with all 45 tools and the full instructions. For small models, enable the small profile in the config — no client changes needed:
+
+```toml
+[server]
+model_profile = "small"
+```
+
+- **Same capability as the standard profile**: all 45 tools and all arguments are kept (a small model can call `archive_merge`, `archive_transform`, `rfi_clean`, ... directly), plus one minimal extra tool `run_plan(plan_id)` that executes a plan produced by `plan_processing` and confirmed by the user;
+- **Decisions live on the server**: one `plan_processing` call does the intent matching (synonyms, negation, compound goals) and data inspection, and returns a ready-to-present `plan_text`; single-tool requests (merge, convert, split) return the exact tool call (`direct_tool` / `direct_args`) instead of a wrong multi-step plan;
+- **Shorter instructions**: ~2k characters, keeping only the main line: ask for a plan -> `plan_processing` -> show `plan_text` -> confirm -> `run_plan` -> `quality_check`;
+- **Actionable errors**: a misspelled tool or argument returns the closest names, every error and the allowed values, so one retry fixes it.
+
 ## Development
 
 ```bash

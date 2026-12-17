@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import traceback
@@ -82,7 +83,7 @@ class ToolRegistry:
                                    journal_record=journal_record)
 
         if spec is None:
-            return emit(_error_result(invalid_input(f"unknown tool: {name}")))
+            return emit(_error_result(_unknown_tool_error(name, self.names())))
         if with_flow and journal is not None:
             journal_record = journal.start(name, arguments or {}, description=spec.description)
 
@@ -99,7 +100,7 @@ class ToolRegistry:
             try:
                 tool_input = spec.input_model.model_validate(arguments or {})
             except ValidationError as exc:
-                raise _validation_error(spec.name, exc) from exc
+                raise _validation_error(spec.name, exc, spec.input_model) from exc
 
             mode = getattr(tool_input, "execution_mode", None)
             # Long-capable tools: sync runs inline; async returns a job
@@ -299,11 +300,54 @@ def _is_backend_probe(argv: list[str]) -> bool:
     return False
 
 
-def _validation_error(tool: str, exc: ValidationError) -> PsrmcpError:
-    first = exc.errors()[0]
-    loc = ".".join(str(x) for x in first.get("loc", ()))
-    msg = first.get("msg", "invalid input")
-    return invalid_input(f"{tool}: invalid argument {loc}: {msg}", hint="check argument types and value ranges")
+def _unknown_tool_error(name: str, known: list[str]) -> PsrmcpError:
+    close = difflib.get_close_matches(str(name), known, n=3, cutoff=0.5)
+    hint = (f"did you mean: {', '.join(close)}?" if close
+            else "see tools/list; vague requests -> plan_processing(goal='auto', request=...)")
+    return invalid_input(f"unknown tool: {name}", hint=hint,
+                         details={"suggestions": close} if close else None)
+
+
+def _validation_error(tool: str, exc: ValidationError,
+                      model: type[BaseModel] | None = None) -> PsrmcpError:
+    """Report EVERY invalid argument at once (not just the first), with
+    did-you-mean suggestions for misspelled field names and the allowed
+    values for enum/literal fields, so the client can fix all of them in a
+    single retry instead of discovering errors one call at a time."""
+    errors = exc.errors()
+    fields = sorted(model.model_fields) if model is not None else []
+    problems: list[str] = []
+    details: list[dict[str, Any]] = []
+    for err in errors[:8]:
+        loc_parts = [str(x) for x in err.get("loc", ())]
+        loc = ".".join(loc_parts) or "(root)"
+        msg = err.get("msg", "invalid input")
+        etype = err.get("type", "")
+        entry: dict[str, Any] = {"field": loc, "error": msg}
+        text = f"{loc}: {msg}"
+        if etype == "extra_forbidden" and fields and len(loc_parts) == 1:
+            close = difflib.get_close_matches(loc_parts[0], fields, n=2, cutoff=0.5)
+            if close:
+                entry["did_you_mean"] = close
+                text += f" (did you mean {' / '.join(close)}?)"
+        ctx_info = err.get("ctx") or {}
+        expected = ctx_info.get("expected")
+        if expected:
+            entry["allowed"] = str(expected)
+            if "expected" not in msg.lower():
+                text += f" (allowed: {expected})"
+        problems.append(text)
+        details.append(entry)
+    if len(errors) > 8:
+        problems.append(f"... {len(errors) - 8} more")
+    hint = "fix all listed arguments in one retry"
+    if fields:
+        hint += f"; valid arguments: {', '.join(fields)}"
+    return invalid_input(
+        f"{tool}: {len(errors)} invalid argument(s): " + "; ".join(problems),
+        hint=hint,
+        details={"errors": details},
+    )
 
 
 def _result_envelope(result: Any) -> CallToolResult:
