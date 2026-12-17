@@ -8,6 +8,11 @@ The matcher is intentionally forgiving: users rarely name tools exactly, so it
 scores synonym keywords, Chinese/English phrasing and proximity patterns
 (verb near "RFI"/"干扰") and extracts workflow features (multi-subband,
 time accumulation, per-channel products, before/after comparison).
+
+It is a FALLBACK for ``plan_processing(goal='auto', request=...)``. Explicit
+``goal`` and ``features`` arguments from the caller are the primary input:
+keyword tables on open-ended wording can never be complete, so prefer a
+structured flag (``PlanFeatures``) over adding synonyms here.
 """
 
 from __future__ import annotations

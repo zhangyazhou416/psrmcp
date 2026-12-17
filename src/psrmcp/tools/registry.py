@@ -31,6 +31,9 @@ class ToolSpec:
     annotations: ToolAnnotations
     handler: Handler
     long_task: bool = False
+    # optional compact schema shown to clients; `input_model` still validates
+    # (used by tools with many options, e.g. dedisperse's `advanced`)
+    schema_model: type[BaseModel] | None = None
 
 
 class ToolRegistry:
@@ -58,7 +61,7 @@ class ToolRegistry:
                 Tool(
                     name=spec.name,
                     description=spec.description,
-                    inputSchema=_input_schema(spec.input_model),
+                    inputSchema=_input_schema(spec.schema_model or spec.input_model),
                     annotations=spec.annotations,
                 )
             )
@@ -182,43 +185,51 @@ class ToolRegistry:
                 name, arguments, structured, ok=not out.is_error, commands=cmds,
                 summary=summary_line,
             ))
-            if text:
-                call_heading = flow.get_text("call_heading", lang)
-                text = text + f"\n\n**{call_heading}**\n\n" + diagram
-                accepted = structured.get("result_type") == "accepted"
-                if name == "job_get":
-                    job = structured.get("job") or {}
-                    accepted = str(job.get("status")) in ("queued", "working",
-                                                          "JobStatus.QUEUED",
-                                                          "JobStatus.WORKING")
-                repro = flow.reproduction_block(cmds, self.ctx.ws.root,
-                                                tool=name, accepted=accepted, lang=lang)
-                if repro:
-                    text += "\n\n" + repro
-                # step-by-step view — what each step did, in order
+            accepted = structured.get("result_type") == "accepted"
+            if name == "job_get":
+                job = structured.get("job") or {}
+                accepted = str(job.get("status")) in ("queued", "working",
+                                                      "JobStatus.QUEUED",
+                                                      "JobStatus.WORKING")
+            detail = str(getattr(self.ctx.cfg.server, "response_detail", "compact") or "compact")
+
+            # the human-readable process directory is maintained in both modes
+            journal = getattr(self.ctx, "process_log", None)
+            summary_path = None
+            if journal is not None:
+                try:
+                    spec = self._specs.get(name)
+                    journal.finish(
+                        name, arguments or {}, structured,
+                        ok=not out.is_error, summary=summary_line,
+                        commands=cmds, error=structured.get("error"),
+                        description=spec.description if spec else "",
+                        record=journal_record,
+                    )
+                    summary_path = getattr(journal, "summary_path", None)
+                except Exception:  # noqa: BLE001
+                    log.debug("process journal finish failed", exc_info=True)
+
+            if text and detail == "full":
+                # full: per-call flow diagram, reproduction commands, the
+                # cumulative step list and the process-files note
+                text = (text + f"\n\n**{flow.get_text('call_heading', lang)}**\n\n" + diagram
+                        + "\n\n" + flow.reproduction_block(
+                            cmds, self.ctx.ws.root, tool=name, accepted=accepted, lang=lang))
                 steps = flow.steps_diagram(self.ctx.flow_log, lang=lang)
                 if steps:
-                    steps_heading = flow.get_text("steps_heading", lang)
-                    text += f"\n\n**{steps_heading}**\n\n" + steps
-                journal = getattr(self.ctx, "process_log", None)
-                if journal is not None:
-                    try:
-                        spec = self._specs.get(name)
-                        journal.finish(
-                            name, arguments or {}, structured,
-                            ok=not out.is_error, summary=summary_line,
-                            commands=cmds, error=structured.get("error"),
-                            description=spec.description if spec else "",
-                            record=journal_record,
-                        )
-                        summary_path = getattr(journal, "summary_path", None)
-                        if summary_path is not None:
-                            note = flow.get_text("process_files", lang,
-                                                 path=str(summary_path))
-                            text += "\n\n" + note
-                    except Exception:  # noqa: BLE001
-                        log.debug("process journal finish failed", exc_info=True)
+                    text += f"\n\n**{flow.get_text('steps_heading', lang)}**\n\n" + steps
+                if summary_path is not None:
+                    text += "\n\n" + flow.get_text("process_files", lang, path=str(summary_path))
                 out.content[0].text = text
+            elif text and (cmds or accepted):
+                # compact (default): payload + the exact commands that ran.
+                # The diagrams and the cumulative step list stay available in
+                # pulsar://calls and the process directory (path: session_summary).
+                repro = flow.reproduction_block(cmds, self.ctx.ws.root, tool=name,
+                                                 accepted=accepted, lang=lang)
+                if repro:
+                    out.content[0].text = text + "\n\n" + repro
         except Exception:  # noqa: BLE001
             log.debug("flow diagram failed for %s", name, exc_info=True)
         return out
@@ -350,9 +361,39 @@ def _validation_error(tool: str, exc: ValidationError,
     )
 
 
+def _unrendered_warnings(result: Any, summary: str) -> list[str]:
+    """Lines for result warnings (and their hints) that summarize() did not
+    already print.
+
+    Server-side policy checks (policies.py) and other warnings must reach the
+    model through the text, not only through structuredContent."""
+    lines: list[str] = []
+    for w in getattr(result, "warnings", None) or []:
+        message = str(getattr(w, "message", "") or "")
+        code = str(getattr(w, "code", "") or "")
+        hint = str((getattr(w, "details", None) or {}).get("hint") or "")
+        if not message:
+            continue
+        message_shown = message in summary
+        hint_shown = not hint or hint in summary
+        if message_shown and hint_shown:
+            continue
+        if message_shown:
+            lines.append(f"  Hint: {hint}")
+        else:
+            line = f"⚠ [{code}] {message}" if code else f"⚠ {message}"
+            if not hint_shown:
+                line += f"\n  Hint: {hint}"
+            lines.append(line)
+    return lines
+
+
 def _result_envelope(result: Any) -> CallToolResult:
     structured = result.model_dump(mode="json")
     summary = result.summarize() if hasattr(result, "summarize") else json.dumps(structured, ensure_ascii=False)
+    extra = _unrendered_warnings(result, summary)
+    if extra:
+        summary = (summary + "\n" if summary else "") + "\n".join(extra)
     if not summary:
         summary = f"result_type={structured.get('result_type', 'completed')}"
     return CallToolResult(

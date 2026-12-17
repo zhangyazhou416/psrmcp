@@ -1416,9 +1416,16 @@ class SessionSummaryResult(ToolResult):
     recent_calls: list[SessionRecentCall] = Field(default_factory=list)
     suggested_next: list[str] = Field(default_factory=list)
     warnings: list[WarningInfo] = Field(default_factory=list)
+    process_summary: str | None = Field(
+        default=None,
+        description="Path of the human-readable process summary (summary.md) when the "
+                    "process directory is enabled; it holds the step list, artifact links "
+                    "and reproduction.sh")
 
     def summarize(self) -> str:
         lines = [f"Session summary: {self.total_artifacts} artifact(s)"]
+        if self.process_summary:
+            lines.append(f"- process files: {self.process_summary}")
         if self.counts_by_kind:
             lines.append("- kinds: " + ", ".join(f"{k}={v}" for k, v in
                                                   sorted(self.counts_by_kind.items())))

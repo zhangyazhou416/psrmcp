@@ -15,6 +15,7 @@ from ..adapters import psrcat as psc
 from ..errors import ErrorCode, PsrmcpError, env_missing, format_unsupported
 from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
+from .. import policies
 from ..models.common import ArtifactKind, WarningInfo
 from ..models.inputs import (
     ArchiveCompareInput,
@@ -81,10 +82,9 @@ def register(reg: ToolRegistry) -> None:
         description="Scrunch or clean a folded archive: reduce channels / sub-integrations / "
                     "phase bins, sum polarisations, remove the baseline, or centre the profile. "
                     "Targets are final counts; an integral factor is derived automatically. Do NOT "
-                    "tscrunch/time-compress a multi-subint archive before RFI cleaning: run "
-                    "rfi_scan -> rfi_clean on the time-resolved data first (rfi_clean already "
-                    "averages to one sub-integration). The input is never modified. Long task; "
-                    "supports async and cancellation.",
+                    "tscrunch before RFI cleaning: the tool enforces it (W_TSCRUNCH_BEFORE_CLEAN "
+                    "when the archive was not cleaned, W_TSCRUNCH_TIME_AXIS for files). The "
+                    "input is never modified. Long task; supports async and cancellation.",
         input_model=ArchiveTransformInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_transform,
@@ -449,6 +449,12 @@ async def _transform(ctx: AppContext, inp: ArchiveTransformInput, progress) -> A
     freq_factor = _factor(inp.fscrunch_to, orig.get("nchan"), "fscrunch_to")
     time_factor = _factor(inp.tscrunch_to, orig.get("nsubint"), "tscrunch_to")
     bin_factor = _factor(inp.binscrunch_to, orig.get("nbin"), "binscrunch_to")
+    if time_factor:
+        # deterministic rule, enforced here instead of in prose: the time axis
+        # must survive until RFI cleaning (see policies.py)
+        warnings.extend(policies.tscrunch_warnings(
+            ctx, resolved, tscrunch_to=inp.tscrunch_to,
+            nsubint=orig.get("nsubint"), input_name=inp.archive))
 
     job_tmp = ctx.ws.new_job_tmp(f"tr_{time.time_ns()}")
     local_src = job_tmp / "transform_src.ar"

@@ -25,7 +25,8 @@ class ServerConfig:
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
     language: str = "auto"  # auto | zh | en (auto: PSRMCP_LANG env, else process locale)
-    model_profile: str = "standard"  # standard | small (small: fewer tools, run_plan, short instructions)
+    model_profile: str = "standard"  # standard | small (small: run_plan + short instructions)
+    response_detail: str = "compact"  # compact: payload + reproduction commands | full: flow diagrams
 
 
 @dataclass
@@ -128,11 +129,14 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("max_concurrent_jobs", "max_concurrent_jobs"),
             ("language", "language"),
             ("model_profile", "model_profile"),
+            ("response_detail", "response_detail"),
         ):
             if key in section:
                 _set(section, key, target, srv, bad)
         if srv.model_profile not in ("standard", "small"):
             bad("server.model_profile must be standard|small")
+        if srv.response_detail not in ("compact", "full"):
+            bad("server.response_detail must be compact|full")
         # workspace accepts "~" strings from TOML; normalize to expanded Path.
         if isinstance(srv.workspace, str):
             srv.workspace = Path(srv.workspace).expanduser()

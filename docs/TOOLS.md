@@ -1596,6 +1596,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 **Purpose**: Applies coherent or incoherent dedispersion and folds the data with dspsr. Coherent dedispersion requires a matching ephemeris. `nchan=N` emits `-F N:D` (coherent dedispersion during the output filterbank; `filterbank_when` selects after/during/before); `cuda` passes `-cuda <devices>` (e.g. `"0"`) for GPU folding; `threads` maps to `-t`; `nsubint` maps to `-nsub` (integrations per output archive). A plain fold request needs only one call: input, ephemeris (or dm_override), nchan, and cuda when GPU is desired. Beyond the core fields, the full dspsr option set is exposed by group: input handling (verbosity, fits_scale_offset, twobit_code, input_buffering, force_contiguity, repeat, seek_mjd, seek_seconds, total_seconds, set_attributes, disable_weights); memory/processing (minram_mb, ram_limit, cpu_cores, fft_library, report_time, dump_before, mask_before); dispersion removal (filterbank_when, filterbank_freq_res, inverse_filterbank, deripple, temporal_taper, spectral_taper, interchan_dedispersion, fft_length, dynamic_response, zap_rfi, calibrator_database, coherent_derotation, rotation_measure, fft_bench); source/clock overrides (bandwidth_mhz, frequency_mhz, telescope, source_name, clock_offset_s, start_mjd); spectral-kurtosis RFI (sk_zap, sk_omit_outliers, nosk_too, sk_m, sk_noverlap, sk_std_devs, sk_chan_start, sk_chan_end, sk_no_fscr, sk_no_tscr, sk_no_ft, sk_nthreads, sk_fold); cyclic spectroscopy (plfb_nbin, cyclic_nchan, cyclic_oversample); detection (npol, ndim, fourth_moment); folding (folding_period_s, reference_epoch, reference_phase, predictor, predictors_file, additional_pulsars, asynchronous_fold); time division (single_archive, single_pulse, integration_turns, integration_length_s, integration_reference_epoch, minimum_integration_length_s, fractional_pulses); output archive (archive_class, filename_convention, pdmp_output, dynamic_extensions, psrsh_jobs, psrsh_script). Time-division options may produce several archives: `artifacts` lists all of them, `artifact` is the primary one.
 
+**Option surface**: the tool advertises the common options (`input`, `ephemeris`/`dm_override`, `nchan`, `nbin`, `cuda`, `threads`, `output_format`) plus `advanced`, a map of any other dspsr option by its parameter name (e.g. `{"single_pulse": true, "nsubint": 4}`). Options given in `advanced` are validated exactly like top-level ones (types, did-you-mean on a misspelled name). The full option list with types and defaults (the 90 fields of previous versions) is published as `pulsar://docs/dspsr_options`; passing those fields at the top level is still accepted.
+
 **Backend**: dspsr  
 **Long-running**: yes  
 **Annotations**: `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=false`
@@ -1606,24 +1608,11 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/dedisperse.input.json",
-  "type": "object",
-  "required": [
-    "input"
-  ],
+  "additionalProperties": false,
   "properties": {
     "input": {
+      "title": "Input",
       "type": "string"
-    },
-    "root": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
     },
     "ephemeris": {
       "anyOf": [
@@ -1635,16 +1624,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ],
       "default": null,
-      "description": "An artifact ID, a .par path under a read root, or a pulsar name (auto-exported); required unless dm_override is given (-E)"
-    },
-    "mode": {
-      "default": "coherent",
-      "description": "Advisory: raw voltage data is coherently dedispersed by dspsr; filterbank input is incoherently dedispersed",
-      "enum": [
-        "coherent",
-        "incoherent"
-      ],
-      "type": "string"
+      "description": "An artifact ID, a .par path under a read root, or a pulsar name (auto-exported); required unless dm_override is given (-E)",
+      "title": "Ephemeris"
     },
     "dm_override": {
       "anyOf": [
@@ -1657,29 +1638,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ],
       "default": null,
-      "description": "Explicit dispersion measure for dspsr (-D)"
-    },
-    "output_format": {
-      "default": "psrfits",
-      "enum": [
-        "psrfits",
-        "psrarchive"
-      ],
-      "type": "string"
-    },
-    "nsubint": {
-      "anyOf": [
-        {
-          "maximum": 10000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Output archives with N integrations each (-nsub)"
+      "description": "Explicit dispersion measure for dspsr (-D)",
+      "title": "Dm Override"
     },
     "nchan": {
       "anyOf": [
@@ -1693,7 +1653,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ],
       "default": null,
-      "description": "Create an N-channel output filterbank (-F N[:D|:B|:M]; nchan=1024 -> -F 1024:D)"
+      "description": "Create an N-channel output filterbank (-F N[:D|:B|:M]; nchan=1024 -> -F 1024:D)",
+      "title": "Nchan"
     },
     "nbin": {
       "anyOf": [
@@ -1707,21 +1668,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ],
       "default": null,
-      "description": "Number of phase bins in the folded profile (-b)"
-    },
-    "threads": {
-      "anyOf": [
-        {
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Number of CPU processor threads (-t)"
+      "description": "Number of phase bins in the folded profile (-b)",
+      "title": "Nbin"
     },
     "cuda": {
       "anyOf": [
@@ -1735,7 +1683,44 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         }
       ],
       "default": null,
-      "description": "Comma-separated CUDA device list, e.g. \"0\" or \"0,1\" (-cuda)"
+      "description": "Comma-separated CUDA device list, e.g. \"0\" or \"0,1\" (-cuda)",
+      "title": "Cuda"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of CPU processor threads (-t)",
+      "title": "Threads"
+    },
+    "output_format": {
+      "default": "psrfits",
+      "enum": [
+        "psrfits",
+        "psrarchive"
+      ],
+      "title": "Output Format",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
     },
     "output_name": {
       "anyOf": [
@@ -1747,7 +1732,8 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Output Name"
     },
     "execution_mode": {
       "enum": [
@@ -1755,781 +1741,28 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "sync",
         "async"
       ],
+      "title": "ExecutionMode",
       "type": "string"
     },
-    "verbosity": {
-      "default": "normal",
-      "description": "dspsr verbosity: quiet (-q), normal, verbose (-v), very_verbose (-V)",
-      "enum": [
-        "quiet",
-        "normal",
-        "verbose",
-        "very_verbose"
-      ],
-      "type": "string"
-    },
-    "fits_scale_offset": {
-      "default": false,
-      "description": "Denormalize PSRFITS using DAT_SCL and DAT_OFFS (-scloffs)",
-      "type": "boolean"
-    },
-    "twobit_code": {
+    "advanced": {
       "anyOf": [
         {
-          "type": "string"
+          "additionalProperties": true,
+          "type": "object"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "description": "Unpacker options for 2-bit excision (-2 code)"
-    },
-    "input_buffering": {
-      "default": true,
-      "description": "Use input buffering to compensate operation edge effects; false emits -overlap (disable input buffering)",
-      "type": "boolean"
-    },
-    "force_contiguity": {
-      "default": false,
-      "description": "Assume that input files are contiguous (-cont)",
-      "type": "boolean"
-    },
-    "repeat": {
-      "default": false,
-      "description": "Repeatedly read from input until an empty is encountered (-repeat)",
-      "type": "boolean"
-    },
-    "seek_mjd": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Seek such that the first output time sample occurs at this MJD (-seek)"
-    },
-    "seek_seconds": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Start processing at t=seek seconds (-S)"
-    },
-    "total_seconds": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Process only t=total seconds (-T)"
-    },
-    "set_attributes": {
-      "default": [],
-      "description": "Set observation attributes; each element is 'key=value' (-set, repeatable)",
-      "items": {
-        "type": "string"
-      },
-      "maxItems": 16,
-      "type": "array"
-    },
-    "disable_weights": {
-      "default": false,
-      "description": "Disable weights (allow bad data) (-W)",
-      "type": "boolean"
-    },
-    "minram_mb": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Minimum RAM usage in MB (-minram)"
-    },
-    "ram_limit": {
-      "anyOf": [
-        {
-          "pattern": "^(\\d+(\\.\\d+)?|minX\\d+)$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Upper limit on RAM usage: megabytes or a multiple of the minimum block size, e.g. '256' or 'minX2' (-U)"
-    },
-    "cpu_cores": {
-      "anyOf": [
-        {
-          "pattern": "^\\d+(,\\d+)*$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Comma-separated list of CPU cores to which threads are pinned (-cpu)"
-    },
-    "fft_library": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Choose the FFT library; 'help' lists availability (-Z)"
-    },
-    "report_time": {
-      "default": false,
-      "description": "Report time spent performing each operation (-r)",
-      "type": "boolean"
-    },
-    "dump_before": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Dump the time series before the named operation (-dump)"
-    },
-    "mask_before": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Mask the time series before the named operation (-mask)"
-    },
-    "filterbank_when": {
-      "default": "during",
-      "description": "When coherent dedispersion happens relative to the output filterbank: after -> -F N, during -> -F N:D (default), before -> -F N:B",
-      "enum": [
-        "after",
-        "during",
-        "before"
-      ],
-      "type": "string"
-    },
-    "filterbank_freq_res": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Filterbank frequency-resolution reduction factor M: emitted as -F N:M"
-    },
-    "inverse_filterbank": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Create an inverse filterbank with N output channels; spec as for -F, e.g. '256:D' (-IF)"
-    },
-    "deripple": {
-      "default": false,
-      "description": "Apply deripple correction to the inverse filterbank (-dr)",
-      "type": "boolean"
-    },
-    "temporal_taper": {
-      "anyOf": [
-        {
-          "enum": [
-            "hanning",
-            "welch",
-            "bartlett",
-            "tukey",
-            "top_hat"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Temporal apodization/tapering window (-t-taper)"
-    },
-    "spectral_taper": {
-      "anyOf": [
-        {
-          "enum": [
-            "hanning",
-            "welch",
-            "bartlett",
-            "tukey",
-            "top_hat"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Spectral apodization/tapering window (-f-taper)"
-    },
-    "interchan_dedispersion": {
-      "default": false,
-      "description": "Remove inter-channel dispersion delays (-K)",
-      "type": "boolean"
-    },
-    "fft_length": {
-      "anyOf": [
-        {
-          "pattern": "^(\\d+|min|minX\\d+|\\d+:\\d+)$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Override optimal transform length: nfft, 'min', 'minX<k>', or nfft:nsmear (-x)"
-    },
-    "dynamic_response": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Load dynamic response from a PSRFITS file (-dyn_resp)"
-    },
-    "zap_rfi": {
-      "default": false,
-      "description": "Apply time-variable narrow-band RFI filter during convolution (-R)",
-      "type": "boolean"
-    },
-    "calibrator_database": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Calibrator database created by pac for phase-coherent matrix convolution (-pac)"
-    },
-    "coherent_derotation": {
-      "default": false,
-      "description": "Enable phase-coherent Faraday rotation correction (-derotate)",
-      "type": "boolean"
-    },
-    "rotation_measure": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Faraday rotation measure used for coherent correction (-rm)"
-    },
-    "fft_bench": {
-      "default": false,
-      "description": "Use benchmark data to choose the optimal FFT length (-fft-bench)",
-      "type": "boolean"
-    },
-    "bandwidth_mhz": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Override the bandwidth in MHz (-B)"
-    },
-    "frequency_mhz": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Override the centre frequency in MHz (-f)"
-    },
-    "telescope": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Override the telescope name (-k)"
-    },
-    "source_name": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Override the source name (-N)"
-    },
-    "clock_offset_s": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Adjust clock by offset seconds (-C)"
-    },
-    "start_mjd": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Set the start MJD of the observation (-m)"
-    },
-    "sk_zap": {
-      "default": false,
-      "description": "Apply spectral kurtosis (SK) based RFI mitigation (-skz)",
-      "type": "boolean"
-    },
-    "sk_omit_outliers": {
-      "default": false,
-      "description": "Omit SK outlier samples from later SK calculations (-skz_omit)",
-      "type": "boolean"
-    },
-    "nosk_too": {
-      "default": false,
-      "description": "Also produce the un-zapped version of the output (-noskz_too)",
-      "type": "boolean"
-    },
-    "sk_m": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Samples to integrate for SK statistics, comma-separated list (-skzm)"
-    },
-    "sk_noverlap": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "SK oversampling factor; must evenly divide skzm (-skzover)"
-    },
-    "sk_std_devs": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Number of std deviations for SK excisions, comma-separated (-skzs)"
-    },
-    "sk_chan_start": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "First channel where signal is expected for SK (-skz_start)"
-    },
-    "sk_chan_end": {
-      "anyOf": [
-        {
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Last channel where signal is expected for SK (-skz_end)"
-    },
-    "sk_no_fscr": {
-      "default": false,
-      "description": "Do not use the SKDetector Fscrunch feature (-skz_no_fscr)",
-      "type": "boolean"
-    },
-    "sk_no_tscr": {
-      "default": false,
-      "description": "Do not use the SKDetector Tscrunch feature (-skz_no_tscr)",
-      "type": "boolean"
-    },
-    "sk_no_ft": {
-      "default": false,
-      "description": "Do not use the SKDetector despeckeler (-skz_no_ft)",
-      "type": "boolean"
-    },
-    "sk_nthreads": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "CPU threads for the spectral kurtosis filterbank (-skzn)"
-    },
-    "sk_fold": {
-      "default": false,
-      "description": "Fold the SKFilterbank output (-sk_fold)",
-      "type": "boolean"
-    },
-    "plfb_nbin": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Create a phase-locked filterbank with nbin phase bins (-G)"
-    },
-    "cyclic_nchan": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Form cyclic spectra with N channels per input channel (-cyclic)"
-    },
-    "cyclic_oversample": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Use M times as many lags to improve cyclic channel isolation; 4 is recommended (-cyclicoversample)"
-    },
-    "npol": {
-      "anyOf": [
-        {
-          "maximum": 4,
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Output polarisation type: 0=P,Q; 1=PP+QQ; 2=PP,QQ; 3=(PP+QQ)^2; 4=PP,QQ,PQ,QP (-d)"
-    },
-    "ndim": {
-      "anyOf": [
-        {
-          "maximum": 8,
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "[experimental] ndim of output when npol=4 (-n)"
-    },
-    "fourth_moment": {
-      "default": false,
-      "description": "Compute fourth-order moments of the electric field (-4)",
-      "type": "boolean"
-    },
-    "folding_period_s": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Fold at a constant period in seconds (-c)"
-    },
-    "reference_epoch": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Reference epoch (MJD) for phase=0 when -c is used (-cepoch)"
-    },
-    "reference_phase": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Reference phase of the rising edge of bin zero (-p)"
-    },
-    "predictor": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Phase predictor file used for folding (-P)"
-    },
-    "predictors_file": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "File of phase predictors used for folding (-w)"
-    },
-    "additional_pulsars": {
-      "default": [],
-      "description": "Additional pulsar names to fold simultaneously (-X, repeatable)",
-      "items": {
-        "type": "string"
-      },
-      "maxItems": 16,
-      "type": "array"
-    },
-    "asynchronous_fold": {
-      "default": false,
-      "description": "Fold on CPU while processing on GPU (-asynch-fold)",
-      "type": "boolean"
-    },
-    "single_archive": {
-      "default": false,
-      "description": "Output a single archive with multiple integrations (-A)",
-      "type": "boolean"
-    },
-    "single_pulse": {
-      "default": false,
-      "description": "Create single-pulse sub-integrations (-s)",
-      "type": "boolean"
-    },
-    "integration_turns": {
-      "anyOf": [
-        {
-          "minimum": 1,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Create integrations of N spin periods (-turns)"
-    },
-    "integration_length_s": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Create integrations of the given duration in seconds (-L)"
-    },
-    "integration_reference_epoch": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Start time (MJD) of the first sub-integration when -L is used (-Lepoch)"
-    },
-    "minimum_integration_length_s": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Minimum integration length written to disk, seconds (-Lmin)"
-    },
-    "fractional_pulses": {
-      "default": false,
-      "description": "Output partially completed integrations (-y)",
-      "type": "boolean"
-    },
-    "archive_class": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Output archive class name (-a)"
-    },
-    "filename_convention": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Multiple-output filename convention (-fname)"
-    },
-    "pdmp_output": {
-      "default": false,
-      "description": "Output pdmp extras (mean/variance) (-Y)",
-      "type": "boolean"
-    },
-    "dynamic_extensions": {
-      "default": true,
-      "description": "Output dynamic extensions; false emits -no_dyn",
-      "type": "boolean"
-    },
-    "psrsh_jobs": {
-      "default": [],
-      "description": "psrsh commands run before output (-j, repeatable)",
-      "items": {
-        "type": "string"
-      },
-      "maxItems": 16,
-      "type": "array"
-    },
-    "psrsh_script": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "psrsh script run before output (-J a.psh)"
+      "description": "Any other dspsr option by its parameter name, e.g. {\"single_pulse\": true, \"sk_zap\": true, \"nsubint\": 4}. Every name with its type and default is listed in pulsar://docs/dspsr_options; a rejected name is answered with the closest valid names",
+      "title": "Advanced"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "input"
+  ],
+  "type": "object"
 }
 ```
 
@@ -5126,7 +4359,7 @@ Semantic validation:
 
 **Purpose**: Expert planner + fuzzy intent matcher for complex workflows. Given a `goal` (`auto`, `fold`, `reduce`, `timing`, `polarization`, `single_pulse`, `stability`, `rfi_scan`, `rfi_clean`), the actual input data (archive, raw data, artifact ID, or a subband directory) and optionally the user's original wording in `request`, it fuzzy-matches vague/colloquial Chinese and English phrasing (`消干扰`, `弄干净点`, `合并子带出成品`, `前后对比`, ...) against synonym keywords and workflow features (multi-subband, time accumulation, per-channel, comparison), returning `intent` (`matched_goal`, `confidence`, `ambiguous`, `matched_keywords`, `features`, `workflow`, `recommended_tools`, `sequence`, `notes`, `alternatives`). With `goal=auto` the matched goal drives the plan; ambiguous wording yields no steps and `W_PLAN_AMBIGUOUS` so the assistant asks a short clarification. It inspects folded archives (format/dimensions/source/frequency/DM), infers the pulsar name, and returns a ready-to-run `workflow_run` step list (`steps`, usable verbatim) with `rationale`, `validation` checkpoints and `suggestions`. Simple steps use `id`/`tool`/`args`; subband-directory inputs produce parallel `foreach` steps with per-item sub-workflows: per-subband `archive_merge` preserving sub-integrations -> parallel `rfi_scan -> rfi_clean` (quality-first RFI; never tscrunch before cleaning) -> cross-subband `archive_merge append_frequency=true + const_phase=true` -> uncleaned time-compressed baseline -> before/after `profile_measure` + RFI mask plot + `quality_check` -> optional `archive_split per_channel=1`. Raw single inputs get a dspsr `fold` step; RFI goals use the quality-first order (`rfi_scan -> rfi_clean`, `zero_channels` from scan, inverse-variance weights, `rfi_zap` only for bad subints/edges); `goal=rfi_scan` is a read-only diagnosis; timing/polarization/single_pulse/stability follow the handbook recipes. Warnings flag missing pulsar names/DM sources, already-folded inputs, missing calibrators, too few sub-integrations and per-channel split volume. With `goal='auto'`, RFI cleaning steps are included only when the request wording indicates RFI removal (消干扰/RFI/clean); plain merge/accumulate wording yields merge/scrunch-only plans. Read-only: it runs no processing and creates no artifacts.
 
-**Plan hand-off**: the result carries `plan_id` (pass it to `workflow_run(plan_id=...)`; in the small-model profile use `run_plan(plan_id=...)`), `plan_text` (ready-to-present plan in the server language: numbered steps, key arguments, inputs, assumptions, checks and a confirmation prompt) and, for single archive-level requests (merge files / convert format / split), `direct_tool` + `direct_args` with the exact tool call instead of a multi-step plan (`steps` is then empty).
+**Plan hand-off**: the result carries `plan_id` (pass it to `workflow_run(plan_id=...)`; in the small-model profile use `run_plan(plan_id=...)`), `plan_text` (ready-to-present plan in the server language: numbered steps, key arguments, inputs, assumptions, checks and a confirmation prompt) and, for single archive-level requests (merge files / convert format / split), `direct_tool` + `direct_args` with the exact tool call instead of a multi-step plan (`steps` is then empty). Explicit `goal` and `features` are the primary input (most reliable); `request` keyword matching is only a fallback for `goal='auto'`, and each `features` flag overrides the wording (unset = infer).
 
 **Backend**: psrmcp (planner; metadata inspection via psrchive/psrcat)
 **Long-running**: no
@@ -5138,12 +4371,12 @@ Semantic validation:
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
-  "type": "object",
-  "required": [
-    "input"
-  ],
+  "additionalProperties": false,
+  "description": "Produce an executable workflow_run plan (step list with ${id.path}\nplaceholders) for a pulsar-processing goal, tailored to the actual input\ndata. The planner inspects the input (metadata/dimensions when it is a\nfolded archive), infers the pulsar name from the header or filename,\nand returns steps + rationale + validation checkpoints. With goal=\"auto\"\nand request=<the user's original wording>, it fuzzy-matches vague Chinese/\nEnglish phrasing (e.g. 消干扰 / 弄干净 / 合并子带出成品) to a canonical goal\nand recommended workflow (quality-first RFI by default). Read-only: it\ndoes not run any processing.",
   "properties": {
     "goal": {
+      "default": "auto",
+      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)",
       "enum": [
         "auto",
         "fold",
@@ -5155,13 +4388,161 @@ Semantic validation:
         "rfi_scan",
         "rfi_clean"
       ],
-      "default": "auto",
-      "type": "string",
-      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)"
+      "title": "Goal",
+      "type": "string"
     },
     "input": {
       "description": "Data file (raw .dada/.fil or folded archive), subband directory (for multi-subband plans), or artifact ID",
+      "title": "Input",
       "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals",
+      "title": "Request"
+    },
+    "features": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "Explicit request features for plan_processing. Every flag is tri-state:\nunset (null) means \"infer from `request`\"; true/false override the wording.\nPassing the flags explicitly is more reliable than keyword matching.",
+          "properties": {
+            "rfi_clean": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Remove RFI: rfi_scan -> rfi_clean; false = no cleaning steps",
+              "title": "Rfi Clean"
+            },
+            "rfi_scan": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Include a read-only rfi_scan diagnosis step",
+              "title": "Rfi Scan"
+            },
+            "multi_subband": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Data is split over subbands (per-subband parallel plan)",
+              "title": "Multi Subband"
+            },
+            "time_accumulate": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time-accumulate to one sub-integration",
+              "title": "Time Accumulate"
+            },
+            "per_channel": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Also produce per-channel archives",
+              "title": "Per Channel"
+            },
+            "comparison": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Also produce before/after comparison products",
+              "title": "Comparison"
+            },
+            "merge_files": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Merge several archives (single-tool request)",
+              "title": "Merge Files"
+            },
+            "convert": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Convert the archive format (single-tool request)",
+              "title": "Convert"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Split the archive (single-tool request)",
+              "title": "Split"
+            }
+          },
+          "title": "PlanFeatures",
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Explicit request features (recommended when the request is clear); unset flags are inferred from `request`"
     },
     "root": {
       "anyOf": [
@@ -5172,7 +4553,8 @@ Semantic validation:
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Root"
     },
     "pulsar_name": {
       "anyOf": [
@@ -5184,7 +4566,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Pulsar name; inferred from the archive header or filename when omitted"
+      "description": "Pulsar name; inferred from the archive header or filename when omitted",
+      "title": "Pulsar Name"
     },
     "ephemeris": {
       "anyOf": [
@@ -5196,7 +4579,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": ".par path/artifact or pulsar name to fold/timing with"
+      "description": ".par path/artifact or pulsar name to fold/timing with",
+      "title": "Ephemeris"
     },
     "dm": {
       "anyOf": [
@@ -5209,7 +4593,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Explicit DM override for folding"
+      "description": "Explicit DM override for folding",
+      "title": "Dm"
     },
     "nchan": {
       "anyOf": [
@@ -5223,7 +4608,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Output channels for folding (default 1024)"
+      "description": "Output channels for folding (default 1024)",
+      "title": "Nchan"
     },
     "nbin": {
       "anyOf": [
@@ -5237,7 +4623,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Phase bins for folding (default 1024)"
+      "description": "Phase bins for folding (default 1024)",
+      "title": "Nbin"
     },
     "cuda": {
       "anyOf": [
@@ -5251,7 +4638,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "CUDA device list for GPU folding (-cuda)"
+      "description": "CUDA device list for GPU folding (-cuda)",
+      "title": "Cuda"
     },
     "calibrators": {
       "anyOf": [
@@ -5267,7 +4655,8 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)"
+      "description": "Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)",
+      "title": "Calibrators"
     },
     "model": {
       "anyOf": [
@@ -5279,23 +4668,14 @@ Semantic validation:
         }
       ],
       "default": null,
-      "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
-    },
-    "request": {
-      "anyOf": [
-        {
-          "maxLength": 4000,
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals"
+      "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)",
+      "title": "Model"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "input"
+  ],
+  "type": "object"
 }
 ```
 
@@ -6189,26 +5569,76 @@ Semantic validation:
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/session_summary.output.json",
   "type": "object",
-  "required": ["result_type", "total_artifacts", "counts_by_kind", "artifacts",
-               "reusable", "recent_calls", "suggested_next", "warnings"],
+  "required": [
+    "result_type",
+    "total_artifacts",
+    "counts_by_kind",
+    "artifacts",
+    "reusable",
+    "recent_calls",
+    "suggested_next",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "total_artifacts": {"type": "integer", "minimum": 0},
-    "counts_by_kind": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "result_type": {
+      "const": "completed"
+    },
+    "total_artifacts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "counts_by_kind": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
     "artifacts": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["artifact_id", "filename", "kind", "format", "size_bytes"],
+        "required": [
+          "artifact_id",
+          "filename",
+          "kind",
+          "format",
+          "size_bytes"
+        ],
         "properties": {
-          "artifact_id": {"type": "string"},
-          "filename": {"type": "string"},
-          "kind": {"type": "string"},
-          "format": {"type": "string"},
-          "size_bytes": {"type": "integer", "minimum": 0},
-          "tool": {"type": ["string", "null"]},
-          "parents": {"type": "array", "items": {"type": "string"}},
-          "created_at": {"type": ["string", "null"]}
+          "artifact_id": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tool": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "additionalProperties": false
       }
@@ -6216,13 +5646,48 @@ Semantic validation:
     "reusable": {
       "type": "object",
       "properties": {
-        "latest_archive": {"type": ["string", "null"]},
-        "latest_standard_profile": {"type": ["string", "null"]},
-        "latest_ephemeris": {"type": ["string", "null"]},
-        "latest_tim": {"type": ["string", "null"]},
-        "latest_mask": {"type": ["string", "null"]},
-        "latest_plot": {"type": ["string", "null"]},
-        "latest_workflow_state": {"type": ["string", "null"]}
+        "latest_archive": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_standard_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_ephemeris": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_tim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_mask": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_plot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_workflow_state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       },
       "additionalProperties": false
     },
@@ -6230,19 +5695,63 @@ Semantic validation:
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["tool", "ok"],
+        "required": [
+          "tool",
+          "ok"
+        ],
         "properties": {
-          "tool": {"type": "string"},
-          "ok": {"type": "boolean"},
-          "summary": {"type": ["string", "null"]},
-          "outputs": {"type": "array", "items": {"type": "string"}},
-          "at": {"type": ["string", "null"]}
+          "tool": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "additionalProperties": false
       }
     },
-    "suggested_next": {"type": "array", "items": {"type": "string"}},
-    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+    "suggested_next": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "process_summary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Path of the human-readable process summary (summary.md) when the process directory is enabled; it holds the step list, artifact links and reproduction.sh"
+    }
   },
   "additionalProperties": false
 }

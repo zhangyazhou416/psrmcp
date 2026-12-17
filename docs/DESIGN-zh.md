@@ -314,13 +314,14 @@ psrmcp/
 
 | Prompt | 参数 | 作用 |
 |---|---|---|
-| `reduce_observation` | `archive`, `pulsar_name?`, `dm?`, `rfi_policy?` | 引导完成“检查 → 消色散 → RFI → 标准轮廓 → 测量” |
-| `timing_analysis` | `par`, `tim`, `backend?` | 引导完成拟合、残差检查和参数解读 |
-| `diagnose_rfi` | `archive` | 引导分析坏通道并选择 zap 策略 |
+| `reduce_observation` | `archive`, `pulsar_name?`, `dm?`, `rfi_policy?` | 简短入口：用这些输入调用 `plan_processing(goal=reduce)`，确认后执行并做质量检查 |
+| `timing_analysis` | `par`, `tim`, `backend?` | 简短入口：`timing_fit` -> `timing_diagnose`，解读拟合结果 |
+| `diagnose_rfi` | `archive` | 简短入口：`plan_processing(goal=rfi_clean)` -> 确认 -> 执行；报告掩膜和前后 S/N |
 | `catalog_to_ephemeris` | `name`, `format?` | 从星表获取参数并导出 `.par` |
-| `compare_timing_models` | `par`, `tim` | 对比 PINT 与 tempo2 结果（后期） |
+| `expert_workflow` | `goal`, `input`, `pulsar_name?` | 简短入口：`plan_processing(goal, input)` -> 展示 `plan_text` -> 确认 -> 执行 -> `quality_check` |
+| `compare_timing_models` | `par`, `tim` | 对比 PINT 与 tempo2 结果 |
 
-Prompt 只负责给出工作流和安全约束，具体执行仍由模型选择 Tools，避免把 CLI 命令硬编码进 Prompt。
+Prompt 只是简短的任务起点，把目标和输入交给工具/规划器；不再重复处理规则（规则在工具、参数描述和 `pulsar://docs/*` 中），也不把 CLI 命令硬编码进 Prompt。
 
 ---
 
@@ -430,7 +431,9 @@ process_dir = "processed"   # Claude 启动目录下的 processed(PWD/CLAUDE_PRO
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2
-language = "auto"            # auto | zh | en (auto: PSRMCP_LANG, else process locale)
+language = "auto"            # auto | zh | en(auto: PSRMCP_LANG,否则取进程 locale)
+model_profile = "standard"  # standard | small(small: run_plan + 更短指令;工具和参数完全相同)
+response_detail = "compact"  # compact: 结果摘要 + 复现命令 | full: 调用流程/处理流程/步骤图
 
 [data]
 read_roots = ["/data/pulsar"]

@@ -14,6 +14,7 @@ from ..adapters import psrchive as psa
 from ..errors import ErrorCode, PsrmcpError, env_missing, format_unsupported
 from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
+from .. import policies
 from ..models.common import ArtifactKind, WarningInfo
 from ..models.inputs import RfiCleanInput, RfiScanInput, RfiZapInput
 from ..models.results import (
@@ -412,6 +413,12 @@ async def _zap(ctx: AppContext, inp: RfiZapInput, progress) -> RfiZapResult:  # 
     )
     if not has_ops:
         raise PsrmcpError(ErrorCode.INVALID_INPUT, "empty mask: no channels or RFI operations to apply")
+    # deterministic rule, enforced here instead of in prose: a channel-only mask
+    # cannot treat time-domain RFI (see policies.py)
+    warnings.extend(policies.zap_warnings(
+        nsubint=nsub_total,
+        channel_only=psrsh_script is None and not inp.subints
+        and inp.negative_dropouts is None))
 
     job_tmp = ctx.ws.new_job_tmp(f"paz_{time.time_ns()}")
     # paz writes <input name>.<ext> NEXT TO the input file (not the process

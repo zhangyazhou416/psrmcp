@@ -49,9 +49,11 @@ def register(reg: ToolRegistry) -> None:
                     "inspects the data itself and returns `plan_text` — a ready-to-present "
                     "numbered plan (key arguments, inputs, assumptions, checks, confirm prompt) "
                     "in the server language. Show `plan_text` directly and ask for confirmation; "
-                    "do not call data_find/archive_inspect first. Given goal (auto|fold|reduce|"
-                    "timing|polarization|single_pulse|stability|rfi_scan|rfi_clean), the input "
-                    "data and optionally the user's original wording in `request`, it "
+                    "do not call data_find/archive_inspect first. Pass goal (auto|fold|reduce|timing|"
+                    "polarization|single_pulse|stability|rfi_scan|rfi_clean) and `features` "
+                    "explicitly when the request is clear (most reliable); use goal='auto' with "
+                    "request=<verbatim wording> only when unsure (keyword fallback). Given the "
+                    "input data and optionally `request`, it "
                     "fuzzy-matches vague Chinese/English requests (synonyms, negation, compound "
                     "goals) and returns intent + a ready-to-run workflow_run plan (steps with "
                     "${id.path} placeholders and a plan_id you can pass straight to "
@@ -131,7 +133,8 @@ def _resolve_directory(ctx: AppContext, reference: str,
 
 
 def _plan_multi_subband(_ctx: AppContext, inp: PlanProcessingInput, goal: str,
-                        intent: dict[str, Any], dir_info: tuple[Path, str]) -> PlanProcessingResult:
+                        intent: dict[str, Any], dir_info: tuple[Path, str],
+                        rfi_refused: bool = False) -> PlanProcessingResult:
     """Concrete parallel workflow for a directory of subband subdirectories:
     per-subband time merge (keeping subints) -> quality-first rfi_scan/rfi_clean
     -> frequency merge of cleaned subbands (rfi_clean already gives nsub=1) and
@@ -223,7 +226,8 @@ def _plan_multi_subband(_ctx: AppContext, inp: PlanProcessingInput, goal: str,
     wants_rfi = (goal == "rfi_clean"
                  or bool(intent.get("features", {}).get("rfi_clean"))
                  or bool(intent.get("features", {}).get("rfi_scan"))
-                 or (goal == "reduce" and intent.get("auto_matched") is not True))
+                 or (goal == "reduce" and intent.get("auto_matched") is not True)) \
+        and not (rfi_refused and goal != "rfi_clean")
     if not wants_rfi:
         # Plain merge + time accumulation; NO RFI steps unless the user asks.
         # Extend the per-subband foreach with a tscrunch substep so the subband
@@ -484,7 +488,13 @@ def _validated_direct_args(ctx: AppContext, tool: str, args: dict[str, Any],
 
 async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> PlanProcessingResult:
     warnings: list[WarningInfo] = []
-    intent = match_request(inp.request or "")
+    intent = dict(match_request(inp.request or ""))
+    # Explicit features win over the keyword fallback: an unset flag is
+    # inferred from the wording, true/false overrides it.
+    explicit = inp.features.model_dump(exclude_none=True) if inp.features is not None else {}
+    if explicit:
+        intent["features"] = {**(intent.get("features") or {}), **explicit}
+        intent["explicit_features"] = sorted(explicit)
     if inp.goal == "auto":
         if not (inp.request or "").strip():
             return PlanProcessingResult(
@@ -517,17 +527,18 @@ async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> Pla
                 )],
             )
         goal = inferred
-        intent = dict(intent)
         intent["auto_matched"] = True
     else:
         goal = inp.goal
-        intent = dict(intent)
         intent["explicit_goal"] = goal
+    feats0 = intent.get("features") or {}
+    rfi_refused = "rfi_clean" in explicit and feats0.get("rfi_clean") is False \
+        and feats0.get("rfi_scan") is not True
 
     dir_info = _resolve_directory(ctx, inp.input, inp.root)
     if dir_info is not None:
         if goal in ("reduce", "rfi_clean", "rfi_scan"):
-            return _plan_multi_subband(ctx, inp, goal, intent, dir_info)
+            return _plan_multi_subband(ctx, inp, goal, intent, dir_info, rfi_refused)
         raise PsrmcpError(
             ErrorCode.INVALID_INPUT,
             f"input is a directory; multi-subband planning supports goal=auto/reduce/"
@@ -745,9 +756,9 @@ async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> Pla
 
     elif goal == "reduce":
         ref = ensure_fold()
-        wants_rfi = (intent.get("auto_matched") is not True) or \
+        wants_rfi = ((intent.get("auto_matched") is not True) or \
             bool(intent.get("features", {}).get("rfi_clean")
-                 or intent.get("features", {}).get("rfi_scan"))
+                 or intent.get("features", {}).get("rfi_scan"))) and not rfi_refused
         if wants_rfi:
             add("scan", "rfi_scan",
                 {"archive": ref, "method": "psrchive_median", "threshold_sigma": 3.0,

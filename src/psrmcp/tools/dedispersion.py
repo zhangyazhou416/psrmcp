@@ -14,7 +14,7 @@ from ..errors import ErrorCode, PsrmcpError
 from ..execution.runner import CancelHook
 from ..execution.workspace import utcnow
 from ..models.common import ArtifactKind, WarningInfo
-from ..models.inputs import DedisperseInput
+from ..models.inputs import DedisperseInput, DedisperseToolInput
 from ..models.results import DedisperseResult, Dimensions
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
 from .registry import ToolRegistry, ToolSpec
@@ -54,9 +54,12 @@ def register(reg: ToolRegistry) -> None:
                     "with 1024 channels: input='X.dada', ephemeris='<pulsar name or .par path>' "
                     "(a pulsar name is auto-exported; or pass dm_override), nchan=1024 (emits "
                     "-F 1024:D), optional nbin, optional cuda='0' for GPU. No planning or source "
-                    "inspection is needed. Every dspsr option is available as an optional field "
-                    "(see field descriptions). Long task; supports async and cancellation.",
+                    "inspection is needed. Every other dspsr option goes in `advanced` by its "
+                    "parameter name, e.g. advanced={\"single_pulse\": true, \"nsubint\": 4} "
+                    "(full list: pulsar://docs/dspsr_options). Long task; supports async and "
+                    "cancellation.",
         input_model=DedisperseInput,
+        schema_model=DedisperseToolInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_run,
         long_task=True,

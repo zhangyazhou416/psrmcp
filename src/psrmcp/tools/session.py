@@ -146,4 +146,6 @@ async def _summary(ctx: AppContext, inp: SessionSummaryInput, progress) -> Sessi
         recent_calls=calls,
         suggested_next=suggested,
         warnings=warnings,
+        process_summary=(str(path) if (path := getattr(
+            getattr(ctx, "process_log", None), "summary_path", None)) else None),
     )

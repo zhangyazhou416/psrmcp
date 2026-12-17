@@ -488,3 +488,52 @@ async def read_resource(ctx: AppContext, uri: str) -> list[TextResourceContents 
 
 def docs_topics() -> list[str]:
     return sorted(_DOCS)
+
+
+# ---------------------------------------------------------------------------
+# generated doc: every dedisperse option that is reachable through `advanced`
+# ---------------------------------------------------------------------------
+
+def _option_type(annotation: Any) -> str:
+    """Short human-readable type for one dspsr option."""
+    import types
+    import typing
+
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin in (typing.Union, types.UnionType) and args:  # Optional / X | None
+        inner = [a for a in args if a is not type(None)]
+        return _option_type(inner[0]) if len(inner) == 1 else str(annotation)
+    if origin is typing.Literal:
+        return "one of " + "|".join(str(a) for a in args)
+    if origin is not None:
+        name = getattr(origin, "__name__", str(origin)).lower()
+        return f"{name}[{', '.join(_option_type(a) for a in args)}]".replace("[]", "")
+    return getattr(annotation, "__name__", str(annotation))
+
+
+def dspsr_options_doc() -> str:
+    """Markdown reference of all non-core dspsr options (generated from the
+    validation model, so it cannot drift from the code)."""
+    from .models.inputs import DEDISPERSE_TOP_LEVEL, DedisperseInput
+
+    lines = [
+        "# dspsr options for `dedisperse` → `advanced`",
+        "",
+        "Pass any option below by its parameter name inside `advanced`, e.g.",
+        '`dedisperse(input="x.dada", ephemeris="J0437-4715", nchan=1024, '
+        'advanced={"single_pulse": true, "nsubint": 4})`. Values are validated: a '
+        "misspelled name is answered with the closest valid names. The core options "
+        "(`input`, `ephemeris`, `dm_override`, `nchan`, `nbin`, `cuda`, `threads`, "
+        "`output_format`) go at the top level, not in `advanced`.",
+        "",
+    ]
+    for name, info in DedisperseInput.model_fields.items():
+        if name in DEDISPERSE_TOP_LEVEL or name == "advanced":
+            continue
+        default = "" if info.is_required() else f"; default `{info.default!r}`"
+        lines.append(f"- `{name}` ({_option_type(info.annotation)}{default}): {info.description}")
+    return "\n".join(lines) + "\n"
+
+
+_DOCS["dspsr_options"] = dspsr_options_doc()

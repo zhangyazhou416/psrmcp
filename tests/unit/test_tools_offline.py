@@ -1369,6 +1369,7 @@ async def test_dynamic_spectra_commits_table(ctx, registry, tmp_path, monkeypatc
 # ------------------------------------------------------------ call flow
 
 async def test_flow_diagram_appended_to_success(ctx, registry):
+    ctx.cfg.server.response_detail = "full"
     out = await registry.dispatch("pulsar_environment", {})
     text = out.content[0].text
     assert "**调用流程**" in text and "```text" in text
@@ -1384,6 +1385,7 @@ async def test_flow_diagram_appended_to_success(ctx, registry):
 
 
 async def test_flow_diagram_on_error(ctx, registry):
+    ctx.cfg.server.response_detail = "full"
     out = await registry.dispatch("artifact_list", {"kind": "bogus_kind"})  # enum reject
     assert out.is_error is True
     text = out.content[0].text
@@ -1394,6 +1396,7 @@ async def test_flow_diagram_on_error(ctx, registry):
 async def test_flow_diagram_chains_artifacts(ctx, registry):
     """Committed artifacts become output nodes; their artifact ids feed the
     session diagram as reusable input nodes."""
+    ctx.cfg.server.response_detail = "full"
     from datetime import datetime, timezone
 
     from psrmcp.models.common import ArtifactKind, Provenance
@@ -1415,6 +1418,7 @@ async def test_flow_diagram_chains_artifacts(ctx, registry):
 async def test_response_carries_reproduction_commands(ctx, registry, tmp_path, monkeypatch):
     """The exact executed argv reaches the user: profile_measure's response
     includes the psrstat command line with cd + exit code."""
+    ctx.cfg.server.response_detail = "full"
     data = _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
     runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")})
@@ -1438,6 +1442,7 @@ async def test_response_carries_reproduction_commands(ctx, registry, tmp_path, m
 async def test_error_response_carries_reproduction_commands(ctx, registry, tmp_path, monkeypatch):
     """A failed step still reports the commands that ran before the failure —
     that is what makes the failure reproducible."""
+    ctx.cfg.server.response_detail = "full"
     data = _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.rmfit._psrchive_tool", lambda c, n: f"/fake/{n}")
     ctx.runner = _ScriptedRunner({"psrmodel": (0, "", "Error::InvalidState\nincomplete polarization information\n")})
@@ -1510,6 +1515,7 @@ async def test_job_get_wait_s_blocks_until_done(ctx, registry, tmp_path, monkeyp
 async def test_steps_diagram_describes_each_step(ctx, registry, tmp_path, monkeypatch):
     """处理流程 is a step-by-step chart: ordinal, tool, what it did (summary)
     and the key parameters — cumulative across the session."""
+    ctx.cfg.server.response_detail = "full"
     data = _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
     ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 w50=5.5", "")})
@@ -1531,6 +1537,7 @@ async def test_steps_diagram_describes_each_step(ctx, registry, tmp_path, monkey
 async def test_steps_diagram_marks_failed_step(ctx, registry):
     """A failed step appears in the sequence with ❌, so the chart shows
     exactly where processing stopped."""
+    ctx.cfg.server.response_detail = "full"
     await registry.dispatch("pulsar_environment", {})
     out = await registry.dispatch("artifact_list", {"kind": "bogus_kind"})
     text = out.content[0].text
@@ -2468,6 +2475,7 @@ async def test_profile_measure_width_and_polarization(ctx, registry, tmp_path, m
 async def test_flow_language_follows_env_and_config(ctx, registry, tmp_path, monkeypatch):
     """Response flow headings/labels follow PSRMCP_LANG / server.language;
     English is used outside Chinese settings."""
+    ctx.cfg.server.response_detail = "full"
     data = _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
     ctx.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5", "")})
@@ -2972,6 +2980,7 @@ async def test_process_journal_writes_summary_structure_and_artifacts(ctx, regis
     """Every top-level tool call mirrors a human-readable ./processed/ run
     directory: summary.md, structure.md, process.jsonl, reproduction.sh,
     steps/NN_tool.md and artifact symlinks."""
+    ctx.cfg.server.response_detail = "full"
     from datetime import datetime, timezone
 
     from psrmcp.models.common import ArtifactKind, Provenance
@@ -3261,6 +3270,7 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     toml = tmp_path / "rel.toml"
     toml.write_text(
         f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
+        f'response_detail = "full"\n'
         f'job_timeout_s = 60\n[data]\nread_roots = ["{data}"]\nallow_absolute_paths = false\n',
         encoding="utf-8",
     )

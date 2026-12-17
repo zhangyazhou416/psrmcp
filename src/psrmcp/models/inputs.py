@@ -9,7 +9,7 @@ import math
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 FORBID = ConfigDict(extra="forbid")
 
@@ -258,6 +258,34 @@ class DedisperseInput(BaseModel):
                              description="Comma-separated CUDA device list, e.g. \"0\" or \"0,1\" (-cuda)")
     output_name: str | None = Field(default=None, max_length=128)
     execution_mode: ExecutionMode = ExecutionMode.AUTO
+    advanced: dict[str, Any] | None = Field(
+        default=None,
+        description="Any other dspsr option by its parameter name, e.g. "
+                    '{"single_pulse": true, "sk_zap": true, "nsubint": 4}. Every name with '
+                    "its type and default is listed in pulsar://docs/dspsr_options; a "
+                    "rejected name is answered with the closest valid names")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_advanced(cls, data: Any) -> Any:
+        """Options given in `advanced` are validated exactly like top-level
+        ones (same types, same did-you-mean on a misspelled name)."""
+        if not isinstance(data, dict) or data.get("advanced") is None:
+            return data
+        advanced = data["advanced"]
+        if not isinstance(advanced, dict):
+            raise ValueError("advanced must be an object of {dspsr option name: value}")
+        merged = {k: v for k, v in data.items() if k != "advanced"}
+        for key, value in advanced.items():
+            if key == "advanced":
+                raise ValueError("advanced: the 'advanced' key cannot be nested")
+            if key in DEDISPERSE_TOP_LEVEL and key != "advanced":
+                raise ValueError(f"advanced.{key}: pass this option at the top level")
+            if key in merged:
+                raise ValueError(f"advanced.{key}: pass it either at the top level or in "
+                                 "advanced, not both")
+            merged[key] = value
+        return merged
 
     # -- input handling -----------------------------------------------------
     verbosity: Literal["quiet", "normal", "verbose", "very_verbose"] = Field(
@@ -463,6 +491,33 @@ class DedisperseInput(BaseModel):
             if "=" not in attr:
                 raise ValueError(f"set_attributes entries must be 'key=value' (got {attr!r})")
         return self
+
+
+# Options advertised at the top level of the dedisperse tool. Everything else
+# goes through `advanced`: the tool schema shrinks from ~90 documented fields
+# to these 12 (about 1/6 of the context) while the full option set stays
+# available and typed (the complete list is published as
+# pulsar://docs/dspsr_options, generated from DedisperseInput).
+DEDISPERSE_TOP_LEVEL: tuple[str, ...] = (
+    "input", "ephemeris", "dm_override", "nchan", "nbin", "cuda", "threads",
+    "output_format", "root", "output_name", "execution_mode",
+)
+
+
+def _dedisperse_tool_input() -> type[BaseModel]:
+    """Compact schema shown to clients; validation still uses DedisperseInput."""
+    fields: dict[str, Any] = {}
+    for key in DEDISPERSE_TOP_LEVEL:
+        info = DedisperseInput.model_fields[key]
+        fields[key] = (info.annotation, info)
+    fields["advanced"] = (
+        dict[str, Any] | None,
+        Field(default=None, description=DedisperseInput.model_fields["advanced"].description),
+    )
+    return create_model("DedisperseToolInput", __config__=FORBID, **fields)
+
+
+DedisperseToolInput: type[BaseModel] = _dedisperse_tool_input()
 
 
 RfiScanMethod = Literal["psrchive_median", "spectral_kurtosis", "bandpass"]
@@ -1247,6 +1302,32 @@ class WorkflowResumeInput(BaseModel):
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
+class PlanFeatures(BaseModel):
+    """Explicit request features for plan_processing. Every flag is tri-state:
+    unset (null) means "infer from `request`"; true/false override the wording.
+    Passing the flags explicitly is more reliable than keyword matching."""
+
+    model_config = FORBID
+    rfi_clean: bool | None = Field(
+        default=None, description="Remove RFI: rfi_scan -> rfi_clean; false = no cleaning steps")
+    rfi_scan: bool | None = Field(
+        default=None, description="Include a read-only rfi_scan diagnosis step")
+    multi_subband: bool | None = Field(
+        default=None, description="Data is split over subbands (per-subband parallel plan)")
+    time_accumulate: bool | None = Field(
+        default=None, description="Time-accumulate to one sub-integration")
+    per_channel: bool | None = Field(
+        default=None, description="Also produce per-channel archives")
+    comparison: bool | None = Field(
+        default=None, description="Also produce before/after comparison products")
+    merge_files: bool | None = Field(
+        default=None, description="Merge several archives (single-tool request)")
+    convert: bool | None = Field(
+        default=None, description="Convert the archive format (single-tool request)")
+    split: bool | None = Field(
+        default=None, description="Split the archive (single-tool request)")
+
+
 class PlanProcessingInput(BaseModel):
     """Produce an executable workflow_run plan (step list with ${id.path}
     placeholders) for a pulsar-processing goal, tailored to the actual input
@@ -1272,6 +1353,10 @@ class PlanProcessingInput(BaseModel):
         description="Original user request in natural language (may be vague/colloquial, "
                     "Chinese or English). Used for fuzzy intent matching when goal='auto' "
                     "and to attach recommended-workflow guidance for explicit goals")
+    features: PlanFeatures | None = Field(
+        default=None,
+        description="Explicit request features (recommended when the request is clear); "
+                    "unset flags are inferred from `request`")
     root: str | None = None
     pulsar_name: str | None = Field(
         default=None, description="Pulsar name; inferred from the archive header or filename when omitted")

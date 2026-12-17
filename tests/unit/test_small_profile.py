@@ -78,9 +78,11 @@ async def test_run_plan_executes_stored_plan(tmp_path):
 
 
 def test_small_profile_instructions_are_short_and_actionable(tmp_path):
+    from psrmcp.server import INSTRUCTIONS_MAX_CHARS
+
     cfg = _cfg(tmp_path, "small")
     instr = create_server(cfg).instructions or ""
-    assert len(instr) < 3000
+    assert len(instr) <= INSTRUCTIONS_MAX_CHARS
     for needle in ("plan_processing", "plan_text", "run_plan", "quality_check", "job_get"):
         assert needle in instr, needle
     assert "workflow_run" not in instr

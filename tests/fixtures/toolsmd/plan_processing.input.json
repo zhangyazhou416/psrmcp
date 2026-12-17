@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
-  "type": "object",
-  "required": [
-    "input"
-  ],
+  "additionalProperties": false,
+  "description": "Produce an executable workflow_run plan (step list with ${id.path}\nplaceholders) for a pulsar-processing goal, tailored to the actual input\ndata. The planner inspects the input (metadata/dimensions when it is a\nfolded archive), infers the pulsar name from the header or filename,\nand returns steps + rationale + validation checkpoints. With goal=\"auto\"\nand request=<the user's original wording>, it fuzzy-matches vague Chinese/\nEnglish phrasing (e.g. 消干扰 / 弄干净 / 合并子带出成品) to a canonical goal\nand recommended workflow (quality-first RFI by default). Read-only: it\ndoes not run any processing.",
   "properties": {
     "goal": {
+      "default": "auto",
+      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)",
       "enum": [
         "auto",
         "fold",
@@ -18,13 +18,161 @@
         "rfi_scan",
         "rfi_clean"
       ],
-      "default": "auto",
-      "type": "string",
-      "description": "Processing goal; 'auto' infers it from request via fuzzy natural-language matching (Chinese/English synonyms, vague wording)"
+      "title": "Goal",
+      "type": "string"
     },
     "input": {
       "description": "Data file (raw .dada/.fil or folded archive), subband directory (for multi-subband plans), or artifact ID",
+      "title": "Input",
       "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals",
+      "title": "Request"
+    },
+    "features": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "Explicit request features for plan_processing. Every flag is tri-state:\nunset (null) means \"infer from `request`\"; true/false override the wording.\nPassing the flags explicitly is more reliable than keyword matching.",
+          "properties": {
+            "rfi_clean": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Remove RFI: rfi_scan -> rfi_clean; false = no cleaning steps",
+              "title": "Rfi Clean"
+            },
+            "rfi_scan": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Include a read-only rfi_scan diagnosis step",
+              "title": "Rfi Scan"
+            },
+            "multi_subband": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Data is split over subbands (per-subband parallel plan)",
+              "title": "Multi Subband"
+            },
+            "time_accumulate": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Time-accumulate to one sub-integration",
+              "title": "Time Accumulate"
+            },
+            "per_channel": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Also produce per-channel archives",
+              "title": "Per Channel"
+            },
+            "comparison": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Also produce before/after comparison products",
+              "title": "Comparison"
+            },
+            "merge_files": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Merge several archives (single-tool request)",
+              "title": "Merge Files"
+            },
+            "convert": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Convert the archive format (single-tool request)",
+              "title": "Convert"
+            },
+            "split": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Split the archive (single-tool request)",
+              "title": "Split"
+            }
+          },
+          "title": "PlanFeatures",
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Explicit request features (recommended when the request is clear); unset flags are inferred from `request`"
     },
     "root": {
       "anyOf": [
@@ -35,7 +183,8 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Root"
     },
     "pulsar_name": {
       "anyOf": [
@@ -47,7 +196,8 @@
         }
       ],
       "default": null,
-      "description": "Pulsar name; inferred from the archive header or filename when omitted"
+      "description": "Pulsar name; inferred from the archive header or filename when omitted",
+      "title": "Pulsar Name"
     },
     "ephemeris": {
       "anyOf": [
@@ -59,7 +209,8 @@
         }
       ],
       "default": null,
-      "description": ".par path/artifact or pulsar name to fold/timing with"
+      "description": ".par path/artifact or pulsar name to fold/timing with",
+      "title": "Ephemeris"
     },
     "dm": {
       "anyOf": [
@@ -72,7 +223,8 @@
         }
       ],
       "default": null,
-      "description": "Explicit DM override for folding"
+      "description": "Explicit DM override for folding",
+      "title": "Dm"
     },
     "nchan": {
       "anyOf": [
@@ -86,7 +238,8 @@
         }
       ],
       "default": null,
-      "description": "Output channels for folding (default 1024)"
+      "description": "Output channels for folding (default 1024)",
+      "title": "Nchan"
     },
     "nbin": {
       "anyOf": [
@@ -100,7 +253,8 @@
         }
       ],
       "default": null,
-      "description": "Phase bins for folding (default 1024)"
+      "description": "Phase bins for folding (default 1024)",
+      "title": "Nbin"
     },
     "cuda": {
       "anyOf": [
@@ -114,7 +268,8 @@
         }
       ],
       "default": null,
-      "description": "CUDA device list for GPU folding (-cuda)"
+      "description": "CUDA device list for GPU folding (-cuda)",
+      "title": "Cuda"
     },
     "calibrators": {
       "anyOf": [
@@ -130,7 +285,8 @@
         }
       ],
       "default": null,
-      "description": "Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)"
+      "description": "Polarization goal: PolnCal/FluxCal calibrator files (alternative to model)",
+      "title": "Calibrators"
     },
     "model": {
       "anyOf": [
@@ -142,21 +298,12 @@
         }
       ],
       "default": null,
-      "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)"
-    },
-    "request": {
-      "anyOf": [
-        {
-          "maxLength": 4000,
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Original user request in natural language (may be vague/colloquial, Chinese or English). Used for fuzzy intent matching when goal='auto' and to attach recommended-workflow guidance for explicit goals"
+      "description": "Polarization goal: pcm/pacv solution archive (alternative to calibrators)",
+      "title": "Model"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "input"
+  ],
+  "type": "object"
 }

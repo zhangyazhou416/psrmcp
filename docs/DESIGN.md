@@ -345,13 +345,14 @@ Note: **do not return large archives as base64 through a resource**. For large f
 
 | Prompt | Parameters | Purpose |
 |---|---|---|
-| `reduce_observation` | `archive`, `pulsar_name?`, `dm?`, `rfi_policy?` | Guides through "inspect → dedisperse → RFI → standard profile → measure" |
-| `timing_analysis` | `par`, `tim`, `backend?` | Guides through fitting, residual checks, and parameter interpretation |
-| `diagnose_rfi` | `archive` | Guides bad-channel analysis and zap strategy selection |
+| `reduce_observation` | `archive`, `pulsar_name?`, `dm?`, `rfi_policy?` | Short starter: calls `plan_processing(goal=reduce)` with the inputs, confirms, runs, checks quality |
+| `timing_analysis` | `par`, `tim`, `backend?` | Short starter: `timing_fit` -> `timing_diagnose`, interpret the fit |
+| `diagnose_rfi` | `archive` | Short starter: `plan_processing(goal=rfi_clean)` -> confirm -> run; report the mask and before/after S/N |
 | `catalog_to_ephemeris` | `name`, `format?` | Fetch parameters from the catalog and export a `.par` |
-| `compare_timing_models` | `par`, `tim` | Compare PINT and tempo2 results (later phase) |
+| `expert_workflow` | `goal`, `input`, `pulsar_name?` | Short starter: `plan_processing(goal, input)` -> show `plan_text` -> confirm -> execute -> `quality_check` |
+| `compare_timing_models` | `par`, `tim` | Compare PINT and tempo2 results |
 
-Prompts only provide workflow and safety constraints; the model still selects Tools for actual execution, so CLI commands are never hardcoded into prompts.
+Prompts are short task starters that pass the goal and input to the tools/planner; they do NOT repeat processing rules (those live in the tools, the parameter descriptions and `pulsar://docs/*`), and CLI commands are never hardcoded into prompts.
 
 ---
 
@@ -462,6 +463,8 @@ long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2
 language = "auto"            # auto | zh | en (auto: PSRMCP_LANG, else process locale)
+model_profile = "standard"  # standard | small (small: run_plan + shorter instructions; same tools/args)
+response_detail = "compact"  # compact: payload + reproduction commands | full: flow diagrams + step list
 
 [data]
 read_roots = ["/data/pulsar"]

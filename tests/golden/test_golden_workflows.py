@@ -101,6 +101,7 @@ async def test_golden_offline_reduce_plan_and_loop(ctx, registry, tmp_path, monk
         "psrstat": (0, "obs.ar snr=42.5 width=0.25", ""),
     }, produce=_pam_produce)
     ctx.runner = runner
+    ctx.cfg.server.response_detail = "full"
     out = await registry.dispatch("workflow_run", {
         "steps": [
             {"id": "std", "tool": "profile_standardize", "args": {"archive": "obs.ar"}},
@@ -116,9 +117,12 @@ async def test_golden_offline_reduce_plan_and_loop(ctx, registry, tmp_path, monk
     assert body["steps"][0]["artifacts"]
     assert body["steps"][1]["result"]["metrics"]["snr"] == 42.5
     assert body["run_id"].startswith("wf_")
+    # the flow blocks are a response_detail=full feature; the default compact
+    # response keeps payload + reproduction commands only
     text = out.content[0].text
     for marker in ("调用流程", "复现命令", "处理流程"):
         assert marker in text
+    ctx.cfg.server.response_detail = "compact"
 
     # 3. session summary reflects the new products
     from datetime import datetime, timezone
