@@ -22,6 +22,7 @@ from ..models.results import (
     SinglePulseRow,
 )
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
+from ._plot_common import commit_plot, load_products_for_plot, plot_warning
 from .archive import _tool as _psrchive_tool
 from .registry import ToolRegistry, ToolSpec
 
@@ -177,6 +178,42 @@ async def _analyze(ctx: AppContext, inp: SinglePulseAnalyzeInput, progress) -> S
             message="the pulses output file was produced but no rows could be parsed from it",
             severity="warning",
         ))
+    plot_artifacts: list[str] = []
+    if inp.generate_plot:
+        ptmp = job_tmp / "plot"
+        ptmp.mkdir(exist_ok=True)
+        try:
+            from ..plotting.singlepulse_plots import plot_pulse_stack
+
+            products = await load_products_for_plot(
+                ctx, resolved.resolved, ptmp, "spa_plot", tool_fn=_psrchive_tool)
+            out_path = ptmp / "single_pulse_stack.png"
+            plot_pulse_stack(products, out_path, pulses=pulses,
+                             max_amplitudes=max_amplitudes)
+            plot_artifacts.append(commit_plot(
+                ctx, out_path, out_path.name, tool="single_pulse_analyze",
+                params={"plot": "pulse_stack", "n_pulses": len(pulses)},
+                parents=[resolved.artifact_id] if resolved.artifact_id else None,
+            ))
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"single-pulse stack plot unavailable: {exc}")
+        if histogram_paths:
+            try:
+                from ..plotting.singlepulse_plots import plot_spa_histograms
+
+                files = [(p.name, p.read_text(errors="replace"))
+                         for p in histogram_paths]
+                out_path = ptmp / "single_pulse_histograms.png"
+                if plot_spa_histograms(files, out_path):
+                    plot_artifacts.append(commit_plot(
+                        ctx, out_path, out_path.name, tool="single_pulse_analyze",
+                        params={"plot": "spa_histograms",
+                                "n_files": len(histogram_paths)},
+                        parents=[resolved.artifact_id] if resolved.artifact_id else None,
+                    ))
+            except Exception as exc:  # noqa: BLE001
+                plot_warning(warnings, f"single-pulse histogram plot unavailable: {exc}")
+    plot_artifact = plot_artifacts[0] if plot_artifacts else None
     progress("complete", 1.0)
     return SinglePulseAnalyzeResult(
         histograms_artifact=histograms_artifact,
@@ -184,6 +221,8 @@ async def _analyze(ctx: AppContext, inp: SinglePulseAnalyzeInput, progress) -> S
         pulses_artifact=pulses_artifact,
         pulses=pulses,
         max_amplitudes=max_amplitudes,
+        plot_artifact=plot_artifact,
+        plot_artifacts=plot_artifacts,
         warnings=warnings,
     )
 
@@ -237,6 +276,25 @@ async def _dynamic_spectra(ctx: AppContext, inp: DynamicSpectraInput, progress) 
         provenance=prov,
         parents=[p for p in (resolved.artifact_id, std.artifact_id) if p],
     )
+    warnings: list[WarningInfo] = []
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.singlepulse_plots import plot_dynamic_spectrum
+
+            ptmp = job_tmp / "plot"
+            ptmp.mkdir(exist_ok=True)
+            out_path = ptmp / ((inp.output_name or "dynamic_spectrum") + "_dynamic_spectrum.png")
+            plot_dynamic_spectrum(text, out_path,
+                                  title=f"Dynamic spectrum: {resolved.resolved.stem}")
+            plot_artifact = commit_plot(
+                ctx, out_path, out_path.name, tool="dynamic_spectra",
+                params={"plot": "dynamic_spectrum", "n_subints": parsed["n_subints"],
+                        "n_channels": parsed["n_channels"]},
+                parents=[p for p in (resolved.artifact_id, std.artifact_id) if p] or None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"dynamic spectrum plot unavailable: {exc}")
     progress("complete", 1.0)
     return DynamicSpectraResult(
         ds_artifact=ds,
@@ -245,4 +303,6 @@ async def _dynamic_spectra(ctx: AppContext, inp: DynamicSpectraInput, progress) 
         n_channels=parsed["n_channels"],
         mjd0=parsed["mjd0"],
         flux_method=parsed["flux_method"],
+        plot_artifact=plot_artifact,
+        warnings=warnings,
     )

@@ -1,49 +1,229 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_measure.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Measure profile metrics; optionally render a plot.\n\n`plot_type=\"profile\"` / `\"phase_frequency\"` use psrplot's headless PNG\ndevice. `plot_type=\"subbands\"` renders matplotlib subband panels\n(summed profile strip over an afmhot phase-frequency image) either as\none combined figure grid (`plot_layout=\"combined\"`) or as one figure per\nsubband (`plot_layout=\"separate\"`), in PNG or PDF.",
   "properties": {
     "archive": {
+      "title": "Archive",
       "type": "string"
     },
     "root": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
     },
     "standard_profile": {
-      "type": "string",
-      "description": "Optional; artifact ID of a standard profile"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Standard Profile"
     },
     "metrics": {
-      "type": "array",
-      "items": {
-        "enum": [
-          "snr",
-          "width",
-          "flux",
-          "polarization",
-          "dm"
-        ]
-      },
       "default": [
         "snr",
         "width"
       ],
-      "maxItems": 5
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Metrics",
+      "type": "array"
     },
     "generate_plot": {
-      "type": "boolean",
-      "default": true
+      "default": true,
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "plot_type": {
+      "default": "profile",
       "enum": [
         "profile",
-        "phase_frequency"
+        "phase_frequency",
+        "subbands",
+        "polarization"
       ],
-      "default": "profile"
+      "title": "Plot Type",
+      "type": "string"
+    },
+    "compare_archive": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional second archive to compare against `archive` (normalized profile overlay + difference profile + phase-frequency difference map plots).",
+      "title": "Compare Archive"
+    },
+    "plot_archives": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Archives for multi-subband plots: artifact IDs, relative paths, glob patterns under the read roots (e.g. 'subbands/*.ar'), or a directory under a read root. Defaults to [archive].",
+      "title": "Plot Archives"
+    },
+    "plot_layout": {
+      "default": "combined",
+      "description": "'combined' draws all subbands as panels in one figure grid; 'separate' writes one figure file per subband.",
+      "enum": [
+        "combined",
+        "separate"
+      ],
+      "title": "Plot Layout",
+      "type": "string"
+    },
+    "plot_format": {
+      "default": "png",
+      "description": "Output format for subband/polarization/compare plots.",
+      "enum": [
+        "png",
+        "pdf",
+        "svg"
+      ],
+      "title": "Plot Format",
+      "type": "string"
+    },
+    "plot_norm": {
+      "default": "raw",
+      "description": "phase-frequency image scaling: raw autoscale, 1/99.9 percentile limits, per-channel phase z-scores (robust-z), or narrowband spectral z-scores (freq-z).",
+      "enum": [
+        "raw",
+        "percentile",
+        "robust-z",
+        "freq-z"
+      ],
+      "title": "Plot Norm",
+      "type": "string"
+    },
+    "plot_n_subbands": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Split each archive's frequency channels into this many equal subband panels (default: one panel per archive).",
+      "title": "Plot N Subbands"
+    },
+    "plot_shared_scale": {
+      "default": false,
+      "description": "Use one common colour scale across all subband panels.",
+      "title": "Plot Shared Scale",
+      "type": "boolean"
+    },
+    "plot_colorbar": {
+      "default": false,
+      "description": "Draw colour bars on subband phase-frequency images.",
+      "title": "Plot Colorbar",
+      "type": "boolean"
+    },
+    "plot_overlay_weights": {
+      "default": false,
+      "description": "Overlay each subband's normalized channel weights on its profile.",
+      "title": "Plot Overlay Weights",
+      "type": "boolean"
+    },
+    "plot_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Zoom phase range [start, end] in turns (0..1) for profile plots.",
+      "title": "Plot Phase Range"
+    },
+    "plot_off_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Off-pulse phase range [start, end] in turns (0..1): shaded on profile panels and used for the S/N noise estimate.",
+      "title": "Plot Off Phase Range"
+    },
+    "plot_output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Basename for subband/polarization/compare plot files.",
+      "title": "Plot Output Name"
+    },
+    "plot_dpi": {
+      "default": 150,
+      "description": "Raster DPI for matplotlib plot output.",
+      "maximum": 600,
+      "minimum": 50,
+      "title": "Plot Dpi",
+      "type": "integer"
+    },
+    "plot_annotate": {
+      "default": true,
+      "description": "Annotate subband profile panels with S/N and FWHM.",
+      "title": "Plot Annotate",
+      "type": "boolean"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

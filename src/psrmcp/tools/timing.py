@@ -432,6 +432,21 @@ async def _fit(ctx: AppContext, inp: TimingFitInput, progress) -> TimingFitResul
                 ).artifact_id)
             except Exception as exc:  # plotting is best-effort, never fatal
                 warnings.append(_winfo("W_PLOT_FAILED", f"residual plot generation failed: {exc}"))
+            diag = job_tmp / (base + "_residuals_diag.png")
+            try:
+                from ..plotting.analysis_plots import plot_residual_diagnostics
+
+                plot_residual_diagnostics(series, diag)
+                plot_ids.append(ctx.store.commit(
+                    src_path=diag,
+                    filename=diag.name,
+                    kind=ArtifactKind.PLOT,
+                    format_name="png",
+                    provenance=prov,
+                    parents=[par_ref.artifact_id],
+                ).artifact_id)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(_winfo("W_PLOT_FAILED", f"residual diagnostics plot failed: {exc}"))
     elif inp.backend == "tempo2":
         resid_file = job_tmp / "residuals.dat"
         if resid_file.is_file():
@@ -496,20 +511,20 @@ async def _diagnose(ctx: AppContext, inp: TimingDiagnoseInput, progress) -> Timi
     plots: list[str] = []
     series = resp.get("series")
     if inp.generate_plot and series and series.get("mjd"):
+        prov = make_provenance(
+            tool="timing_diagnose",
+            backend="pint",
+            backend_version=pint_info.version,
+            params=inp.model_dump(mode="json"),
+            started=started,
+            duration_s=time.monotonic() - t0,
+            command=None,
+        )
         png = job_tmp / "diagnose_residuals.png"
         try:
             from ..plotting.profile_plots import plot_residuals
 
             plot_residuals(series, png)
-            prov = make_provenance(
-                tool="timing_diagnose",
-                backend="pint",
-                backend_version=pint_info.version,
-                params=inp.model_dump(mode="json"),
-                started=started,
-                duration_s=time.monotonic() - t0,
-                command=None,
-            )
             plots.append(ctx.store.commit(
                 src_path=png,
                 filename=png.name,
@@ -520,6 +535,22 @@ async def _diagnose(ctx: AppContext, inp: TimingDiagnoseInput, progress) -> Timi
             ).artifact_id)
         except Exception as exc:  # plotting is best-effort, never fatal
             warnings.append(_winfo("W_PLOT_FAILED", f"diagnostic plot generation failed: {exc}"))
+        diag = job_tmp / "diagnose_residuals_diag.png"
+        try:
+            from ..plotting.analysis_plots import plot_residual_diagnostics
+
+            plot_residual_diagnostics(series, diag,
+                                      title="Timing residual diagnostics (diagnose)")
+            plots.append(ctx.store.commit(
+                src_path=diag,
+                filename=diag.name,
+                kind=ArtifactKind.PLOT,
+                format_name="png",
+                provenance=prov,
+                parents=_parent_ids,
+            ).artifact_id)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(_winfo("W_PLOT_FAILED", f"residual diagnostics plot failed: {exc}"))
 
     progress("complete", 1.0)
     return TimingDiagnoseResult(

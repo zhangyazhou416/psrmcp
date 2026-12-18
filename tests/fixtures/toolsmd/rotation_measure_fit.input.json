@@ -1,72 +1,160 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rotation_measure_fit.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Fit the rotation measure (rmfit). Prerequisite: calibrated data\n(pac), tscrunched and dedispersed. At least one method is required;\nbrute_force and rm_range are mutually exclusive (rm_range gives explicit\nsearch bounds min,max,steps, brute_force uses rmfit's auto bounds).\nquadratic_window / quadratic_per_bin are the Noutsos+2008 pulse phase\nwindows in turns (0..1).",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Artifact ID or relative path under a read root"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "brute_force": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Brute Force",
+      "type": "boolean"
     },
     "rm_range": {
-      "type": "array",
-      "items": {
-        "type": "number"
-      },
-      "minItems": 3,
-      "maxItems": 3
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rm Range"
     },
     "refine": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Refine",
+      "type": "boolean"
     },
     "quadratic_window": {
-      "type": "array",
-      "items": {
-        "type": "number"
-      },
-      "minItems": 2,
-      "maxItems": 2
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Quadratic Window"
     },
     "quadratic_per_bin": {
-      "type": "array",
-      "items": {
-        "type": "number"
-      },
-      "minItems": 2,
-      "maxItems": 2
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Quadratic Per Bin"
     },
     "threshold_sigma": {
-      "type": "number",
-      "exclusiveMinimum": 0
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Threshold Sigma"
     },
     "rm_max_upper": {
-      "type": "number",
-      "minimum": 0
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rm Max Upper"
     },
     "rm_per_dm": {
-      "type": "number",
-      "exclusiveMinimum": 0
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rm Per Dm"
     },
     "rm_initial": {
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rm Initial"
     },
     "save_rm_archive": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Save Rm Archive",
+      "type": "boolean"
     },
     "output_name": {
-      "type": "string",
-      "maxLength": 128
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a PA vs lambda^2 RM fit plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -74,8 +162,12 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

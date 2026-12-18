@@ -47,6 +47,10 @@
       "type": "string",
       "maxLength": 128
     },
+    "generate_plot": {
+      "type": "boolean",
+      "default": true
+    },
     "execution_mode": {
       "enum": [
         "auto",

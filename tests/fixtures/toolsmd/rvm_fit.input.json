@@ -1,75 +1,108 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rvm_fit.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Fit the rotating vector model (RVM) to the position-angle swing of a\npolarimetric archive with psrmodel (requires full-Stokes data: npol>=4,\nor a calibrated archive with recoverable Q/U). The archive is\ntscrunched/fscrunched internally and its PA curve is corrected to\ninfinite frequency using the header RM. Phase ranges (\"deg0:deg1\") are\nin pulse-longitude degrees; include/exclude select the constrained\nbins, opm marks orthogonally-polarized-mode ranges. `use_beta` varies\nthe impact angle beta instead of the line-of-sight colatitude zeta.",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Polarimetric archive with recoverable Stokes Q/U (npol>=4 or calibrated)"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "threshold_sigma": {
-      "type": "number",
-      "exclusiveMinimum": 0,
-      "description": "Cutoff threshold when selecting PA bins (-t)"
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Threshold Sigma"
     },
     "guess_smooth_bins": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Smoothing window (phase bins) used to stabilize the first guess (-smooth)"
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Guess Smooth Bins"
     },
     "include": {
-      "type": "array",
+      "default": [],
       "items": {
         "type": "string"
       },
       "maxItems": 8,
-      "description": "Pulse-longitude degree ranges to include in the fit, 'deg0:deg1' each (--include)"
+      "title": "Include",
+      "type": "array"
     },
     "exclude": {
-      "type": "array",
+      "default": [],
       "items": {
         "type": "string"
       },
       "maxItems": 8,
-      "description": "Pulse-longitude degree ranges to exclude from the fit, 'deg0:deg1' each (--exclude)"
+      "title": "Exclude",
+      "type": "array"
     },
     "opm": {
-      "type": "array",
+      "default": [],
       "items": {
         "type": "string"
       },
       "maxItems": 8,
-      "description": "Pulse-longitude degree ranges dominated by an orthogonal polarization mode, 'deg0:deg1' each (-o)"
+      "title": "Opm",
+      "type": "array"
     },
     "ortho": {
-      "type": "boolean",
       "default": false,
-      "description": "Use the orthometric RVM parameterization (--ortho)"
+      "title": "Ortho",
+      "type": "boolean"
     },
     "ml_gain": {
-      "type": "boolean",
       "default": false,
-      "description": "Use maximum-likelihood gains (--mlgain)"
+      "title": "Ml Gain",
+      "type": "boolean"
     },
     "use_beta": {
-      "type": "boolean",
       "default": false,
-      "description": "Vary the impact angle beta instead of the line-of-sight colatitude zeta (--use_beta)"
+      "title": "Use Beta",
+      "type": "boolean"
     },
     "residuals": {
+      "default": "none",
       "enum": [
         "none",
         "psi",
         "stokes"
       ],
-      "default": "none",
-      "description": "Save post-fit residuals as a text artifact: psi (position angle) or stokes (Q/U)"
+      "title": "Residuals",
+      "type": "string"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a polarization profile with the fitted RVM PA curve and PA residuals.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -77,8 +110,12 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

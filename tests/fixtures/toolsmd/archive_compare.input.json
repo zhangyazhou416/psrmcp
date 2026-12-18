@@ -1,47 +1,59 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/archive_compare.input.json",
-  "type": "object",
-  "required": [
-    "archive",
-    "reference"
-  ],
+  "additionalProperties": false,
+  "description": "Compare two archives with psrdiff: reduced chi^2 of `archive`\nmeasured against `reference` (bin-by-bin profile difference). Optional\npre-scrunching brings mismatched dimensions down to a common shape\n(-p polarizations, -f channels, -t sub-integrations).",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Archive under test (its profiles are measured against the reference)"
-    },
-    "reference": {
-      "type": "string",
-      "description": "Reference archive the chi^2 is measured against (psrdiff file A)"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "reference": {
+      "title": "Reference",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "weighted": {
-      "type": "boolean",
       "default": true,
-      "description": "Weight by profile variances (-W); false uses the unweighted chi^2 (-X)"
+      "title": "Weighted",
+      "type": "boolean"
     },
     "per_polarization": {
-      "type": "boolean",
       "default": false,
-      "description": "Report the weighted reduced chi^2 for each polarization (-w pol)"
+      "title": "Per Polarization",
+      "type": "boolean"
     },
     "pscrunch": {
-      "type": "boolean",
       "default": false,
-      "description": "Sum polarizations before comparing (-p)"
+      "title": "Pscrunch",
+      "type": "boolean"
     },
     "fscrunch": {
-      "type": "boolean",
       "default": false,
-      "description": "Reduce to a common channel count before comparing (-f)"
+      "title": "Fscrunch",
+      "type": "boolean"
     },
     "tscrunch": {
-      "type": "boolean",
       "default": false,
-      "description": "Sum sub-integrations before comparing (-t)"
+      "title": "Tscrunch",
+      "type": "boolean"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a normalized profile overlay + difference plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -49,8 +61,13 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive",
+    "reference"
+  ],
+  "type": "object"
 }

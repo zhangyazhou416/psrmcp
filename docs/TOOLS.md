@@ -1558,6 +1558,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a normalized profile overlay + difference plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -1571,15 +1577,41 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/archive_compare.output.json",
   "type": "object",
-  "required": ["result_type", "weighted", "warnings"],
+  "required": [
+    "result_type",
+    "weighted",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "reduced_chisq": {"type": ["number", "null"]},
-    "weighted": {"type": "boolean"},
-    "per_polarization": {"type": "object", "additionalProperties": {"type": "number"}},
+    "result_type": {
+      "const": "completed"
+    },
+    "reduced_chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "weighted": {
+      "type": "boolean"
+    },
+    "per_polarization": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2100,7 +2132,7 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
 
 ### 5.18 `profile_measure`
 
-**Purpose**: Measures profile metrics of an archive. Read-only. `snr` comes from psrstat `snr`; `width` queries psrstat `width` (pulse width in turns, FWHM at 50% of the peak) and converts to `fwhm_bins`/`fwhm_deg`/`fwhm_ms` using the archive nbin and period (`W_WIDTH_UNAVAILABLE` when psrstat returns no valid width — there is no `w50` attribute in this PSRCHIVE build); `dm` reads the archive header DM; `polarization` needs 4 Stokes parameters (npol=4) and reports the raw on-pulse Stokes sums from psrstat `sumI/sumP/sumL/sumV` plus `degree_of_polarization`/`linear_fraction`/`circular_fraction` (fractions are instrumental unless the archive is polarization-calibrated; npol<4 gives `W_POLARIZATION_UNAVAILABLE`); `flux` returns `flux_mjy=null` with `W_FLUX_UNCALIBRATED` because flux density requires a flux-calibrated archive (system scale/SEFD from pac) — use `polarization_calibrate` with calibrators, or `dynamic_spectra` for relative flux. With `generate_plot=true` the archive is rendered via psrplot's headless PNG device (`profile` -> flux-vs-phase, `phase_frequency` -> frequency-phase map); rendering failures degrade to a `W_PLOT_UNAVAILABLE` warning.
+**Purpose**: Measures profile metrics of an archive. Read-only. `snr` comes from psrstat `snr`; `width` queries psrstat `width` (pulse width in turns, FWHM at 50% of the peak) and converts to `fwhm_bins`/`fwhm_deg`/`fwhm_ms` using the archive nbin and period (`W_WIDTH_UNAVAILABLE` when psrstat returns no valid width — there is no `w50` attribute in this PSRCHIVE build); `dm` reads the archive header DM; `polarization` needs 4 Stokes parameters (npol=4) and reports the raw on-pulse Stokes sums from psrstat `sumI/sumP/sumL/sumV` plus `degree_of_polarization`/`linear_fraction`/`circular_fraction` (fractions are instrumental unless the archive is polarization-calibrated; npol<4 gives `W_POLARIZATION_UNAVAILABLE`); `flux` returns `flux_mjy=null` with `W_FLUX_UNCALIBRATED` because flux density requires a flux-calibrated archive (system scale/SEFD from pac) — use `polarization_calibrate` with calibrators, or `dynamic_spectra` for relative flux. With `generate_plot=true` the archive is rendered via psrplot's headless PNG device (`profile` -> flux-vs-phase, `phase_frequency` -> frequency-phase map); rendering failures degrade to a `W_PLOT_UNAVAILABLE` warning. With `plot_type="subbands"` the plot is built in matplotlib instead: each subband panel shows the channel-summed profile above an afmhot phase-frequency image (pf3 plotting style). `plot_archives` (artifact IDs, relative paths, glob patterns under the read roots, or a directory under a read root; defaults to `[archive]`), `plot_n_subbands` (split each archive's channels into equal subband panels), `plot_layout` (`combined` = all panels in one figure grid, `separate` = one figure per subband), `plot_format` (`png` or `pdf`) and `plot_norm` (`raw`, `percentile`, `robust-z`, `freq-z`) control the output. `plot_artifacts` lists all generated plot artifacts (`plot_artifact` is the first).
 
 **Backend**: psrstat / vap / psrchive Python bindings  
 **Long-running**: no  
@@ -2113,10 +2145,16 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_measure.input.json",
   "type": "object",
-  "required": ["archive"],
+  "required": [
+    "archive"
+  ],
   "properties": {
-    "archive": {"type": "string"},
-    "root": {"type": "string"},
+    "archive": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
     "standard_profile": {
       "type": "string",
       "description": "Optional; artifact ID of a standard profile"
@@ -2124,15 +2162,174 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
     "metrics": {
       "type": "array",
       "items": {
-        "enum": ["snr", "width", "flux", "polarization", "dm"]
+        "enum": [
+          "snr",
+          "width",
+          "flux",
+          "polarization",
+          "dm"
+        ]
       },
-      "default": ["snr", "width"],
+      "default": [
+        "snr",
+        "width"
+      ],
       "maxItems": 5
     },
-    "generate_plot": {"type": "boolean", "default": true},
+    "generate_plot": {
+      "type": "boolean",
+      "default": true
+    },
     "plot_type": {
-      "enum": ["profile", "phase_frequency"],
+      "enum": [
+        "profile",
+        "phase_frequency",
+        "subbands",
+        "polarization"
+      ],
       "default": "profile"
+    },
+    "plot_archives": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "description": "Archives for multi-subband plots: artifact IDs, relative paths, glob patterns under the read roots, or a directory under a read root; defaults to [archive]"
+    },
+    "plot_layout": {
+      "enum": [
+        "combined",
+        "separate"
+      ],
+      "default": "combined",
+      "description": "combined = one figure grid; separate = one figure file per subband"
+    },
+    "plot_format": {
+      "enum": [
+        "png",
+        "pdf",
+        "svg"
+      ],
+      "default": "png"
+    },
+    "plot_norm": {
+      "enum": [
+        "raw",
+        "percentile",
+        "robust-z",
+        "freq-z"
+      ],
+      "default": "raw",
+      "description": "phase-frequency image scaling"
+    },
+    "plot_n_subbands": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 64,
+      "description": "split each archive's channels into this many equal subband panels"
+    },
+    "compare_archive": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional second archive to compare against `archive` (normalized profile overlay + difference profile + phase-frequency difference map plots).",
+      "title": "Compare Archive"
+    },
+    "plot_shared_scale": {
+      "default": false,
+      "description": "Use one common colour scale across all subband panels.",
+      "title": "Plot Shared Scale",
+      "type": "boolean"
+    },
+    "plot_colorbar": {
+      "default": false,
+      "description": "Draw colour bars on subband phase-frequency images.",
+      "title": "Plot Colorbar",
+      "type": "boolean"
+    },
+    "plot_overlay_weights": {
+      "default": false,
+      "description": "Overlay each subband's normalized channel weights on its profile.",
+      "title": "Plot Overlay Weights",
+      "type": "boolean"
+    },
+    "plot_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Zoom phase range [start, end] in turns (0..1) for profile plots.",
+      "title": "Plot Phase Range"
+    },
+    "plot_output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Basename for subband/polarization/compare plot files.",
+      "title": "Plot Output Name"
+    },
+    "plot_dpi": {
+      "default": 150,
+      "description": "Raster DPI for matplotlib plot output.",
+      "maximum": 600,
+      "minimum": 50,
+      "title": "Plot Dpi",
+      "type": "integer"
+    },
+    "plot_annotate": {
+      "default": true,
+      "description": "Annotate subband profile panels with S/N and FWHM.",
+      "title": "Plot Annotate",
+      "type": "boolean"
+    },
+    "plot_off_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Off-pulse phase range [start, end] in turns (0..1): shaded on profile panels and used for the S/N noise estimate.",
+      "title": "Plot Off Phase Range"
     }
   },
   "additionalProperties": false
@@ -2408,6 +2605,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a running-profile heatmap and noise-vs-index plot.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2421,15 +2624,42 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_stability.output.json",
   "type": "object",
-  "required": ["result_type", "profiles", "n_profiles", "turns", "warnings"],
+  "required": [
+    "result_type",
+    "profiles",
+    "n_profiles",
+    "turns",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "profiles": {"type": "array", "items": {"$ref": "#/$defs/ArtifactRef"}},
-    "n_profiles": {"type": "integer", "minimum": 0},
-    "turns": {"type": "integer", "minimum": 1},
+    "result_type": {
+      "const": "completed"
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      }
+    },
+    "n_profiles": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "turns": {
+      "type": "integer",
+      "minimum": 1
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2481,6 +2711,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render eigenvalue and decomposition plots when tables parse.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2494,19 +2730,79 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_pca.output.json",
   "type": "object",
-  "required": ["result_type", "warnings"],
+  "required": [
+    "result_type",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "diffs_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "evecs_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "rotated_scaled_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "eigenvalues_artifact": {"type": ["string", "null"]},
-    "decomposition_artifact": {"type": ["string", "null"]},
-    "covariance_artifact": {"type": ["string", "null"]},
-    "profiles_artifact": {"type": ["string", "null"]},
+    "result_type": {
+      "const": "completed"
+    },
+    "diffs_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evecs_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rotated_scaled_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "eigenvalues_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decomposition_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "covariance_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profiles_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2619,6 +2915,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a single-pulse stack plot (detected pulses overlaid) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2737,6 +3039,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a dynamic-spectrum heatmap (time vs frequency) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2750,18 +3058,56 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/dynamic_spectra.output.json",
   "type": "object",
-  "required": ["result_type", "ds_artifact", "n_rows", "n_subints", "n_channels", "warnings"],
+  "required": [
+    "result_type",
+    "ds_artifact",
+    "n_rows",
+    "n_subints",
+    "n_channels",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "ds_artifact": {"$ref": "#/$defs/ArtifactRef"},
-    "n_rows": {"type": "integer", "minimum": 0},
-    "n_subints": {"type": "integer", "minimum": 0},
-    "n_channels": {"type": "integer", "minimum": 0},
-    "mjd0": {"type": ["number", "null"]},
-    "flux_method": {"type": ["string", "null"]},
+    "result_type": {
+      "const": "completed"
+    },
+    "ds_artifact": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "n_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_subints": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_channels": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mjd0": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "flux_method": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2862,6 +3208,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a PA vs lambda^2 RM fit plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2875,21 +3227,112 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rotation_measure_fit.output.json",
   "type": "object",
-  "required": ["result_type", "data_artifacts", "warnings"],
+  "required": [
+    "result_type",
+    "data_artifacts",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "best_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "best_rm_error": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "search_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "search_rm_error": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "refined_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "converged_iterations": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
-    "chi2_reduced": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "rm_archive": {"anyOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "data_artifacts": {"type": "array", "items": {"$ref": "#/$defs/ArtifactRef"}},
+    "result_type": {
+      "const": "completed"
+    },
+    "best_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "best_rm_error": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "search_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "search_rm_error": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "refined_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "converged_iterations": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "chi2_reduced": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rm_archive": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data_artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      }
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2993,6 +3436,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a polarization profile with the fitted RVM PA curve and PA residuals.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -3006,21 +3455,83 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rvm_fit.output.json",
   "type": "object",
-  "required": ["result_type", "warnings"],
+  "required": [
+    "result_type",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "psi0_deg": {"type": ["number", "null"]},
-    "phi0_deg": {"type": ["number", "null"]},
-    "alpha_deg": {"type": ["number", "null"]},
-    "beta_deg": {"type": ["number", "null"]},
-    "zeta_deg": {"type": ["number", "null"]},
-    "chisq": {"type": ["number", "null"]},
-    "nfree": {"type": ["integer", "null"]},
-    "reduced_chisq": {"type": ["number", "null"]},
-    "residuals_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "result_type": {
+      "const": "completed"
+    },
+    "psi0_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "phi0_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "alpha_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "beta_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "zeta_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "nfree": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reduced_chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "residuals_artifact": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -3074,9 +3585,9 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
     },
     "model_type": {
       "enum": [
+        "singleaxis",
         "polar",
-        "reception",
-        "singleaxis"
+        "reception"
       ],
       "default": "singleaxis"
     },
@@ -3115,9 +3626,9 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
     },
     "match_sequence": {
       "enum": [
-        "after",
         "any",
-        "before"
+        "before",
+        "after"
       ],
       "default": "any"
     },
@@ -3144,6 +3655,12 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a polarization profile plot of the calibrated archive.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -3157,18 +3674,67 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/polarization_calibrate.output.json",
   "type": "object",
-  "required": ["result_type", "calibrated_archive", "poln_calibrated", "flux_calibrated", "warnings"],
+  "required": [
+    "result_type",
+    "calibrated_archive",
+    "poln_calibrated",
+    "flux_calibrated",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "calibrated_archive": {"$ref": "#/$defs/ArtifactRef"},
-    "poln_calibrated": {"type": "boolean"},
-    "flux_calibrated": {"type": "boolean"},
-    "poln_calibrator_source": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-    "flux_calibrator_source": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-    "mean_sefd_jy": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "result_type": {
+      "const": "completed"
+    },
+    "calibrated_archive": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "poln_calibrated": {
+      "type": "boolean"
+    },
+    "flux_calibrated": {
+      "type": "boolean"
+    },
+    "poln_calibrator_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "flux_calibrator_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mean_sefd_jy": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -4814,6 +5380,12 @@ Semantic validation:
       ],
       "default": null,
       "description": "Optional .tim file/artifact: checks TOA count and format"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a compact quality-summary plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -4827,27 +5399,76 @@ Semantic validation:
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/quality_check.output.json",
   "type": "object",
-  "required": ["result_type", "ok", "metrics", "issues", "recommendations", "warnings"],
+  "required": [
+    "result_type",
+    "ok",
+    "metrics",
+    "issues",
+    "recommendations",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "ok": {"type": "boolean"},
-    "metrics": {"type": "object", "additionalProperties": true},
+    "result_type": {
+      "const": "completed"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    },
     "issues": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["severity", "code", "message"],
+        "required": [
+          "severity",
+          "code",
+          "message"
+        ],
         "properties": {
-          "severity": {"enum": ["info", "warning", "error"]},
-          "code": {"type": "string"},
-          "message": {"type": "string"},
-          "suggestion": {"type": ["string", "null"]}
+          "severity": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "additionalProperties": false
       }
     },
-    "recommendations": {"type": "array", "items": {"type": "string"}},
-    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
   },
   "additionalProperties": false
 }
@@ -5766,7 +6387,7 @@ Semantic validation:
 
 ### 5.45 `rfi_clean`
 
-**Purpose**: Robust RFI cleaning of a folded archive (PSRFITS or PSRARCHIVE, normalized to PSRFITS via psrconv): for every (polarization, channel, phase bin) it computes the median and MAD across sub-integrations, clips samples beyond `threshold_sigma` * 1.4826 * MAD (default 3), forms the TSUBINT-weighted mean of kept samples (existing zero-weight channels/subints are excluded), averages to ONE sub-integration, and writes per-channel weights into a new PSRFITS archive artifact. `weighting=inverse_variance` (default) weights each channel by 1 / off-pulse noise^2 of the cleaned total intensity (normalized so the median good channel weight = 1); `weighting=uniform` uses weight 1 for good channels. `zero_channels` forces channels to weight 0 (pass e.g. `rfi_scan` `suggested_mask.channels`); `off_phase_ranges` are `[start, end]` turns (0-1, e.g. `[[0.0, 0.38], [0.47, 1.0]]`); empty auto-detects the off-pulse region from the template profile. Worker internals: psrconv -> pam -T template -> isolated astropy/numpy worker (rfi_worker); output has one sub-int with per-(pol, chan) DAT_SCL, zero DAT_OFFS and DAT_WTS. The input archive is never modified. Long task; supports async and cancellation.
+**Purpose**: Robust RFI cleaning of a folded archive (PSRFITS or PSRARCHIVE, normalized to PSRFITS via psrconv): for every (polarization, channel, phase bin) it computes the median and MAD across sub-integrations, clips samples beyond `threshold_sigma` * 1.4826 * MAD (default 3), forms the TSUBINT-weighted mean of kept samples (existing zero-weight channels/subints are excluded), averages to ONE sub-integration, and writes per-channel weights into a new PSRFITS archive artifact. `weighting=inverse_variance` (default) weights each channel by 1 / off-pulse noise^2 of the cleaned total intensity (normalized so the median good channel weight = 1); `weighting=uniform` uses weight 1 for good channels. `zero_channels` forces channels to weight 0 (pass e.g. `rfi_scan` `suggested_mask.channels`); `off_phase_ranges` are `[start, end]` turns (0-1, e.g. `[[0.0, 0.38], [0.47, 1.0]]`); empty auto-detects the off-pulse region from the template profile. Worker internals: psrconv -> pam -T template -> isolated astropy/numpy worker (rfi_worker); output has one sub-int with per-(pol, chan) DAT_SCL, zero DAT_OFFS and DAT_WTS. The input archive is never modified. With `generate_plot=true` (default) it also renders a before/after pulse-profile comparison PNG artifact (`plot_artifact`): both profiles are channel-summed and peak-normalised, before in dashed blue and after in solid red. Long task; supports async and cancellation.
 
 **Backend**: psrchive + astropy/numpy worker
 **Long-running**: yes
@@ -5779,10 +6400,16 @@ Semantic validation:
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rfi_clean.input.json",
   "type": "object",
-  "required": ["archive"],
+  "required": [
+    "archive"
+  ],
   "properties": {
-    "archive": {"type": "string"},
-    "root": {"type": "string"},
+    "archive": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
     "threshold_sigma": {
       "type": "number",
       "minimum": 0.5,
@@ -5792,20 +6419,42 @@ Semantic validation:
     "off_phase_ranges": {
       "type": "array",
       "maxItems": 8,
-      "items": {"type": "array", "items": {"type": "number"}}
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        }
+      }
     },
     "weighting": {
-      "enum": ["inverse_variance", "uniform"],
+      "enum": [
+        "inverse_variance",
+        "uniform"
+      ],
       "default": "inverse_variance"
     },
     "zero_channels": {
       "type": "array",
       "maxItems": 8192,
-      "items": {"type": "integer", "minimum": 0}
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
     },
-    "output_name": {"type": "string", "maxLength": 128},
+    "output_name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "generate_plot": {
+      "type": "boolean",
+      "default": true
+    },
     "execution_mode": {
-      "enum": ["auto", "sync", "async"],
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
       "default": "auto"
     }
   },
@@ -5848,6 +6497,7 @@ Semantic validation:
     "median_keep_fraction": {"type": ["number", "null"]},
     "min_keep_fraction": {"type": ["number", "null"]},
     "noise_median": {"type": ["number", "null"]},
+    "plot_artifact": {"type": ["string", "null"]},
     "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
   },
   "additionalProperties": false

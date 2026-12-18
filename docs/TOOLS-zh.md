@@ -1558,6 +1558,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a normalized profile overlay + difference plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -1571,15 +1577,41 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/archive_compare.output.json",
   "type": "object",
-  "required": ["result_type", "weighted", "warnings"],
+  "required": [
+    "result_type",
+    "weighted",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "reduced_chisq": {"type": ["number", "null"]},
-    "weighted": {"type": "boolean"},
-    "per_polarization": {"type": "object", "additionalProperties": {"type": "number"}},
+    "result_type": {
+      "const": "completed"
+    },
+    "reduced_chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "weighted": {
+      "type": "boolean"
+    },
+    "per_polarization": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2100,7 +2132,7 @@ MCP `tools/call` 返回：
 
 ### 5.18 `profile_measure`
 
-**用途**：测量 archive 的轮廓指标。只读。`snr` 来自 psrstat `snr`；`width` 查询 psrstat `width`（以 turn 为单位的脉宽，峰值 50% 处的 FWHM），并用档案 nbin 与周期换算为 `fwhm_bins`/`fwhm_deg`/`fwhm_ms`（psrstat 无有效宽度时给 `W_WIDTH_UNAVAILABLE`——此 PSRCHIVE 构建没有 `w50` 属性）；`dm` 读档案头部 DM；`polarization` 需要 4 个 Stokes 参数（npol=4），报告 psrstat `sumI/sumP/sumL/sumV` 的 on-pulse 原始 Stokes 和以及 `degree_of_polarization`/`linear_fraction`/`circular_fraction`（未偏振定标时分数为仪器值；npol<4 给 `W_POLARIZATION_UNAVAILABLE`）；`flux` 返回 `flux_mjy=null` 并给 `W_FLUX_UNCALIBRATED`，因为流量密度需要已流量定标的档案（来自 pac 的系统 scale/SEFD）——可用带 calibrator 的 `polarization_calibrate`，或用 `dynamic_spectra` 获取相对流量。`generate_plot=true` 时用 psrplot 的免显示 PNG 设备渲染（`profile` -> 流量-相位图，`phase_frequency` -> 频率-相位图）；渲染失败降级为 `W_PLOT_UNAVAILABLE` 警告。
+**用途**：测量 archive 的轮廓指标。只读。`snr` 来自 psrstat `snr`；`width` 查询 psrstat `width`（以 turn 为单位的脉宽，峰值 50% 处的 FWHM），并用档案 nbin 与周期换算为 `fwhm_bins`/`fwhm_deg`/`fwhm_ms`（psrstat 无有效宽度时给 `W_WIDTH_UNAVAILABLE`——此 PSRCHIVE 构建没有 `w50` 属性）；`dm` 读档案头部 DM；`polarization` 需要 4 个 Stokes 参数（npol=4），报告 psrstat `sumI/sumP/sumL/sumV` 的 on-pulse 原始 Stokes 和以及 `degree_of_polarization`/`linear_fraction`/`circular_fraction`（未偏振定标时分数为仪器值；npol<4 给 `W_POLARIZATION_UNAVAILABLE`）；`flux` 返回 `flux_mjy=null` 并给 `W_FLUX_UNCALIBRATED`，因为流量密度需要已流量定标的档案（来自 pac 的系统 scale/SEFD）——可用带 calibrator 的 `polarization_calibrate`，或用 `dynamic_spectra` 获取相对流量。`generate_plot=true` 时用 psrplot 的免显示 PNG 设备渲染（`profile` -> 流量-相位图，`phase_frequency` -> 频率-相位图）；渲染失败降级为 `W_PLOT_UNAVAILABLE` 警告。`plot_type="subbands"` 时改用 matplotlib 绘制子带面板：每个面板上方为通道求和轮廓、下方为 afmhot 相位-频率图（pf3 绘图风格）。`plot_archives`（artifact ID、相对路径、read root 下的 glob 模式或目录；默认 `[archive]`）、`plot_n_subbands`（把单个 archive 的通道等分为多个子带面板）、`plot_layout`（`combined` = 所有面板画在一张网格图里，`separate` = 每个子带一张图）、`plot_format`（`png` 或 `pdf`）与 `plot_norm`（`raw`、`percentile`、`robust-z`、`freq-z`）控制输出。`plot_artifacts` 列出全部生成的图像 artifact（`plot_artifact` 为首个）。
 
 **后端**：psrstat / vap / psrchive Python 绑定  
 **长任务**：否  
@@ -2113,10 +2145,16 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_measure.input.json",
   "type": "object",
-  "required": ["archive"],
+  "required": [
+    "archive"
+  ],
   "properties": {
-    "archive": {"type": "string"},
-    "root": {"type": "string"},
+    "archive": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
     "standard_profile": {
       "type": "string",
       "description": "可选，标准轮廓 artifact ID"
@@ -2124,15 +2162,174 @@ MCP `tools/call` 返回：
     "metrics": {
       "type": "array",
       "items": {
-        "enum": ["snr", "width", "flux", "polarization", "dm"]
+        "enum": [
+          "snr",
+          "width",
+          "flux",
+          "polarization",
+          "dm"
+        ]
       },
-      "default": ["snr", "width"],
+      "default": [
+        "snr",
+        "width"
+      ],
       "maxItems": 5
     },
-    "generate_plot": {"type": "boolean", "default": true},
+    "generate_plot": {
+      "type": "boolean",
+      "default": true
+    },
     "plot_type": {
-      "enum": ["profile", "phase_frequency"],
+      "enum": [
+        "profile",
+        "phase_frequency",
+        "subbands",
+        "polarization"
+      ],
       "default": "profile"
+    },
+    "plot_archives": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "description": "多子带绘图输入：artifact ID、相对路径、read root 下的 glob 模式或目录；默认 [archive]"
+    },
+    "plot_layout": {
+      "enum": [
+        "combined",
+        "separate"
+      ],
+      "default": "combined",
+      "description": "combined = 一张网格图；separate = 每个子带一张图"
+    },
+    "plot_format": {
+      "enum": [
+        "png",
+        "pdf",
+        "svg"
+      ],
+      "default": "png"
+    },
+    "plot_norm": {
+      "enum": [
+        "raw",
+        "percentile",
+        "robust-z",
+        "freq-z"
+      ],
+      "default": "raw",
+      "description": "相位-频率图缩放方式"
+    },
+    "plot_n_subbands": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 64,
+      "description": "把每个 archive 的通道等分为该数量的子带面板"
+    },
+    "compare_archive": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional second archive to compare against `archive` (normalized profile overlay + difference profile + phase-frequency difference map plots).",
+      "title": "Compare Archive"
+    },
+    "plot_shared_scale": {
+      "default": false,
+      "description": "Use one common colour scale across all subband panels.",
+      "title": "Plot Shared Scale",
+      "type": "boolean"
+    },
+    "plot_colorbar": {
+      "default": false,
+      "description": "Draw colour bars on subband phase-frequency images.",
+      "title": "Plot Colorbar",
+      "type": "boolean"
+    },
+    "plot_overlay_weights": {
+      "default": false,
+      "description": "Overlay each subband's normalized channel weights on its profile.",
+      "title": "Plot Overlay Weights",
+      "type": "boolean"
+    },
+    "plot_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Zoom phase range [start, end] in turns (0..1) for profile plots.",
+      "title": "Plot Phase Range"
+    },
+    "plot_output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Basename for subband/polarization/compare plot files.",
+      "title": "Plot Output Name"
+    },
+    "plot_dpi": {
+      "default": 150,
+      "description": "Raster DPI for matplotlib plot output.",
+      "maximum": 600,
+      "minimum": 50,
+      "title": "Plot Dpi",
+      "type": "integer"
+    },
+    "plot_annotate": {
+      "default": true,
+      "description": "Annotate subband profile panels with S/N and FWHM.",
+      "title": "Plot Annotate",
+      "type": "boolean"
+    },
+    "plot_off_phase_range": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Off-pulse phase range [start, end] in turns (0..1): shaded on profile panels and used for the S/N noise estimate.",
+      "title": "Plot Off Phase Range"
     }
   },
   "additionalProperties": false
@@ -2408,6 +2605,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a running-profile heatmap and noise-vs-index plot.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2421,15 +2624,42 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_stability.output.json",
   "type": "object",
-  "required": ["result_type", "profiles", "n_profiles", "turns", "warnings"],
+  "required": [
+    "result_type",
+    "profiles",
+    "n_profiles",
+    "turns",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "profiles": {"type": "array", "items": {"$ref": "#/$defs/ArtifactRef"}},
-    "n_profiles": {"type": "integer", "minimum": 0},
-    "turns": {"type": "integer", "minimum": 1},
+    "result_type": {
+      "const": "completed"
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      }
+    },
+    "n_profiles": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "turns": {
+      "type": "integer",
+      "minimum": 1
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2481,6 +2711,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render eigenvalue and decomposition plots when tables parse.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2494,19 +2730,79 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_pca.output.json",
   "type": "object",
-  "required": ["result_type", "warnings"],
+  "required": [
+    "result_type",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "diffs_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "evecs_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "rotated_scaled_archive": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "eigenvalues_artifact": {"type": ["string", "null"]},
-    "decomposition_artifact": {"type": ["string", "null"]},
-    "covariance_artifact": {"type": ["string", "null"]},
-    "profiles_artifact": {"type": ["string", "null"]},
+    "result_type": {
+      "const": "completed"
+    },
+    "diffs_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evecs_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rotated_scaled_archive": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "eigenvalues_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decomposition_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "covariance_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profiles_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2619,6 +2915,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a single-pulse stack plot (detected pulses overlaid) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2737,6 +3039,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a dynamic-spectrum heatmap (time vs frequency) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2750,18 +3058,56 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/dynamic_spectra.output.json",
   "type": "object",
-  "required": ["result_type", "ds_artifact", "n_rows", "n_subints", "n_channels", "warnings"],
+  "required": [
+    "result_type",
+    "ds_artifact",
+    "n_rows",
+    "n_subints",
+    "n_channels",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "ds_artifact": {"$ref": "#/$defs/ArtifactRef"},
-    "n_rows": {"type": "integer", "minimum": 0},
-    "n_subints": {"type": "integer", "minimum": 0},
-    "n_channels": {"type": "integer", "minimum": 0},
-    "mjd0": {"type": ["number", "null"]},
-    "flux_method": {"type": ["string", "null"]},
+    "result_type": {
+      "const": "completed"
+    },
+    "ds_artifact": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "n_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_subints": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_channels": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mjd0": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "flux_method": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2862,6 +3208,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a PA vs lambda^2 RM fit plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -2875,21 +3227,112 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rotation_measure_fit.output.json",
   "type": "object",
-  "required": ["result_type", "data_artifacts", "warnings"],
+  "required": [
+    "result_type",
+    "data_artifacts",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "best_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "best_rm_error": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "search_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "search_rm_error": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "refined_rm": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "converged_iterations": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
-    "chi2_reduced": {"anyOf": [{"type": "number"}, {"type": "null"}]},
-    "rm_archive": {"anyOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
-    "data_artifacts": {"type": "array", "items": {"$ref": "#/$defs/ArtifactRef"}},
+    "result_type": {
+      "const": "completed"
+    },
+    "best_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "best_rm_error": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "search_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "search_rm_error": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "refined_rm": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "converged_iterations": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "chi2_reduced": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rm_archive": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data_artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      }
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -2993,6 +3436,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a polarization profile with the fitted RVM PA curve and PA residuals.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -3006,21 +3455,83 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rvm_fit.output.json",
   "type": "object",
-  "required": ["result_type", "warnings"],
+  "required": [
+    "result_type",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "psi0_deg": {"type": ["number", "null"]},
-    "phi0_deg": {"type": ["number", "null"]},
-    "alpha_deg": {"type": ["number", "null"]},
-    "beta_deg": {"type": ["number", "null"]},
-    "zeta_deg": {"type": ["number", "null"]},
-    "chisq": {"type": ["number", "null"]},
-    "nfree": {"type": ["integer", "null"]},
-    "reduced_chisq": {"type": ["number", "null"]},
-    "residuals_artifact": {"oneOf": [{"$ref": "#/$defs/ArtifactRef"}, {"type": "null"}]},
+    "result_type": {
+      "const": "completed"
+    },
+    "psi0_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "phi0_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "alpha_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "beta_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "zeta_deg": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "nfree": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reduced_chisq": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "residuals_artifact": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -3074,9 +3585,9 @@ MCP `tools/call` 返回：
     },
     "model_type": {
       "enum": [
+        "singleaxis",
         "polar",
-        "reception",
-        "singleaxis"
+        "reception"
       ],
       "default": "singleaxis"
     },
@@ -3115,9 +3626,9 @@ MCP `tools/call` 返回：
     },
     "match_sequence": {
       "enum": [
-        "after",
         "any",
-        "before"
+        "before",
+        "after"
       ],
       "default": "any"
     },
@@ -3144,6 +3655,12 @@ MCP `tools/call` 返回：
         "async"
       ],
       "default": "auto"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a polarization profile plot of the calibrated archive.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -3157,18 +3674,67 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/polarization_calibrate.output.json",
   "type": "object",
-  "required": ["result_type", "calibrated_archive", "poln_calibrated", "flux_calibrated", "warnings"],
+  "required": [
+    "result_type",
+    "calibrated_archive",
+    "poln_calibrated",
+    "flux_calibrated",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "calibrated_archive": {"$ref": "#/$defs/ArtifactRef"},
-    "poln_calibrated": {"type": "boolean"},
-    "flux_calibrated": {"type": "boolean"},
-    "poln_calibrator_source": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-    "flux_calibrator_source": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-    "mean_sefd_jy": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "result_type": {
+      "const": "completed"
+    },
+    "calibrated_archive": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "poln_calibrated": {
+      "type": "boolean"
+    },
+    "flux_calibrated": {
+      "type": "boolean"
+    },
+    "poln_calibrator_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "flux_calibrator_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mean_sefd_jy": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "warnings": {
       "type": "array",
-      "items": {"$ref": "#/$defs/Warning"}
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": false
@@ -4816,6 +5382,12 @@ MCP `tools/call` 返回：
       ],
       "default": null,
       "description": "Optional .tim file/artifact: checks TOA count and format"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a compact quality-summary plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -4829,27 +5401,76 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/quality_check.output.json",
   "type": "object",
-  "required": ["result_type", "ok", "metrics", "issues", "recommendations", "warnings"],
+  "required": [
+    "result_type",
+    "ok",
+    "metrics",
+    "issues",
+    "recommendations",
+    "warnings"
+  ],
   "properties": {
-    "result_type": {"const": "completed"},
-    "ok": {"type": "boolean"},
-    "metrics": {"type": "object", "additionalProperties": true},
+    "result_type": {
+      "const": "completed"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    },
     "issues": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["severity", "code", "message"],
+        "required": [
+          "severity",
+          "code",
+          "message"
+        ],
         "properties": {
-          "severity": {"enum": ["info", "warning", "error"]},
-          "code": {"type": "string"},
-          "message": {"type": "string"},
-          "suggestion": {"type": ["string", "null"]}
+          "severity": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "additionalProperties": false
       }
     },
-    "recommendations": {"type": "array", "items": {"type": "string"}},
-    "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "plot_artifact": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
   },
   "additionalProperties": false
 }
@@ -5768,7 +6389,7 @@ MCP `tools/call` 返回：
 
 ### 5.45 `rfi_clean`
 
-**用途**：对已折叠 archive（PSRFITS 或 PSRARCHIVE，经 psrconv 规范化为 PSRFITS）做鲁棒 RFI 清洗：对每个（偏振、通道、相位 bin）跨 sub-integration 计算中位数与 MAD，截断偏离超过 `threshold_sigma` * 1.4826 * MAD 的样本（默认 3），对保留样本按 TSUBINT 加权平均（尊重已有零权重通道/sub-int），压缩为单个 sub-integration，并写入逐通道权重，输出新的 PSRFITS archive artifact。`weighting=inverse_variance`（默认）按清洗后总强度离脉冲噪声的 `1/noise^2` 加权（归一化到好通道权重中位数=1）；`weighting=uniform` 好通道权重为 1。`zero_channels` 强制通道权重为 0（可传入 `rfi_scan` 的 `suggested_mask.channels`）；`off_phase_ranges` 为 `[start, end]` 相位（0-1，如 `[[0.0, 0.38], [0.47, 1.0]]`），留空则从模板轮廓自动检测离脉冲区。内部流程：psrconv -> pam -T 模板 -> 隔离的 astropy/numpy worker（rfi_worker）；输出单 sub-int，含逐（偏振, 通道）DAT_SCL、零 DAT_OFFS 与 DAT_WTS。绝不修改输入。长任务；支持异步与取消。
+**用途**：对已折叠 archive（PSRFITS 或 PSRARCHIVE，经 psrconv 规范化为 PSRFITS）做鲁棒 RFI 清洗：对每个（偏振、通道、相位 bin）跨 sub-integration 计算中位数与 MAD，截断偏离超过 `threshold_sigma` * 1.4826 * MAD 的样本（默认 3），对保留样本按 TSUBINT 加权平均（尊重已有零权重通道/sub-int），压缩为单个 sub-integration，并写入逐通道权重，输出新的 PSRFITS archive artifact。`weighting=inverse_variance`（默认）按清洗后总强度离脉冲噪声的 `1/noise^2` 加权（归一化到好通道权重中位数=1）；`weighting=uniform` 好通道权重为 1。`zero_channels` 强制通道权重为 0（可传入 `rfi_scan` 的 `suggested_mask.channels`）；`off_phase_ranges` 为 `[start, end]` 相位（0-1，如 `[[0.0, 0.38], [0.47, 1.0]]`），留空则从模板轮廓自动检测离脉冲区。内部流程：psrconv -> pam -T 模板 -> 隔离的 astropy/numpy worker（rfi_worker）；输出单 sub-int，含逐（偏振, 通道）DAT_SCL、零 DAT_OFFS 与 DAT_WTS。绝不修改输入。`generate_plot=true`（默认）时还会生成消除 RFI 前后轮廓对比 PNG artifact（`plot_artifact`）：两条轮廓均为通道求和并按峰值归一化，清洗前为蓝色虚线，清洗后为红色实线。长任务；支持异步与取消。
 
 **后端**：psrchive + astropy/numpy worker
 **长任务**：是
@@ -5781,10 +6402,16 @@ MCP `tools/call` 返回：
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/rfi_clean.input.json",
   "type": "object",
-  "required": ["archive"],
+  "required": [
+    "archive"
+  ],
   "properties": {
-    "archive": {"type": "string"},
-    "root": {"type": "string"},
+    "archive": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
     "threshold_sigma": {
       "type": "number",
       "minimum": 0.5,
@@ -5794,20 +6421,42 @@ MCP `tools/call` 返回：
     "off_phase_ranges": {
       "type": "array",
       "maxItems": 8,
-      "items": {"type": "array", "items": {"type": "number"}}
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        }
+      }
     },
     "weighting": {
-      "enum": ["inverse_variance", "uniform"],
+      "enum": [
+        "inverse_variance",
+        "uniform"
+      ],
       "default": "inverse_variance"
     },
     "zero_channels": {
       "type": "array",
       "maxItems": 8192,
-      "items": {"type": "integer", "minimum": 0}
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
     },
-    "output_name": {"type": "string", "maxLength": 128},
+    "output_name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "generate_plot": {
+      "type": "boolean",
+      "default": true
+    },
     "execution_mode": {
-      "enum": ["auto", "sync", "async"],
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
       "default": "auto"
     }
   },
@@ -5850,6 +6499,7 @@ MCP `tools/call` 返回：
     "median_keep_fraction": {"type": ["number", "null"]},
     "min_keep_fraction": {"type": ["number", "null"]},
     "noise_median": {"type": ["number", "null"]},
+    "plot_artifact": {"type": ["string", "null"]},
     "warnings": {"type": "array", "items": {"$ref": "#/$defs/Warning"}}
   },
   "additionalProperties": false

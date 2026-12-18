@@ -616,6 +616,9 @@ class RfiCleanInput(BaseModel):
         default_factory=list, max_length=8192,
         description="Channels to force to zero weight (e.g. rfi_scan suggested_mask.channels)")
     output_name: str | None = Field(default=None, max_length=128)
+    generate_plot: bool = Field(
+        default=True,
+        description="Also render a before/after pulse-profile comparison plot artifact")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -642,13 +645,104 @@ class ProfileStandardizeInput(BaseModel):
 
 
 class ProfileMeasureInput(BaseModel):
+    """Measure profile metrics; optionally render a plot.
+
+    `plot_type="profile"` / `"phase_frequency"` use psrplot's headless PNG
+    device. `plot_type="subbands"` renders matplotlib subband panels
+    (summed profile strip over an afmhot phase-frequency image) either as
+    one combined figure grid (`plot_layout="combined"`) or as one figure per
+    subband (`plot_layout="separate"`), in PNG or PDF.
+    """
+
     model_config = FORBID
     archive: str
     root: str | None = None
     standard_profile: str | None = None
     metrics: list[str] = Field(default=["snr", "width"], max_length=5)
     generate_plot: bool = True
-    plot_type: Literal["profile", "phase_frequency"] = "profile"
+    plot_type: Literal["profile", "phase_frequency", "subbands", "polarization"] = "profile"
+    compare_archive: str | None = Field(
+        default=None,
+        description="Optional second archive to compare against `archive` "
+                    "(normalized profile overlay + difference profile + phase-frequency "
+                    "difference map plots).")
+    plot_archives: list[str] | None = Field(
+        default=None, min_length=1, max_length=256,
+        description="Archives for multi-subband plots: artifact IDs, relative paths, "
+                    "glob patterns under the read roots (e.g. 'subbands/*.ar'), or a "
+                    "directory under a read root. Defaults to [archive].")
+    plot_layout: Literal["combined", "separate"] = Field(
+        default="combined",
+        description="'combined' draws all subbands as panels in one figure grid; "
+                    "'separate' writes one figure file per subband.")
+    plot_format: Literal["png", "pdf", "svg"] = Field(
+        default="png", description="Output format for subband/polarization/compare plots.")
+    plot_norm: Literal["raw", "percentile", "robust-z", "freq-z"] = Field(
+        default="raw",
+        description="phase-frequency image scaling: raw autoscale, 1/99.9 percentile "
+                    "limits, per-channel phase z-scores (robust-z), or narrowband "
+                    "spectral z-scores (freq-z).")
+    plot_n_subbands: int | None = Field(
+        default=None, ge=1, le=64,
+        description="Split each archive's frequency channels into this many equal "
+                    "subband panels (default: one panel per archive).")
+    plot_shared_scale: bool = Field(
+        default=False,
+        description="Use one common colour scale across all subband panels.")
+    plot_colorbar: bool = Field(
+        default=False, description="Draw colour bars on subband phase-frequency images.")
+    plot_overlay_weights: bool = Field(
+        default=False,
+        description="Overlay each subband's normalized channel weights on its profile.")
+    plot_phase_range: list[float] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="Zoom phase range [start, end] in turns (0..1) for profile plots.")
+    plot_off_phase_range: list[float] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="Off-pulse phase range [start, end] in turns (0..1): shaded "
+                    "on profile panels and used for the S/N noise estimate.")
+    plot_output_name: str | None = Field(
+        default=None, max_length=128,
+        description="Basename for subband/polarization/compare plot files.")
+    plot_dpi: int = Field(default=150, ge=50, le=600,
+                          description="Raster DPI for matplotlib plot output.")
+    plot_annotate: bool = Field(
+        default=True,
+        description="Annotate subband profile panels with S/N and FWHM.")
+
+    @model_validator(mode="after")
+    def _check_subband_plot(self) -> "ProfileMeasureInput":
+        sub_only = {"plot_archives", "plot_layout", "plot_norm", "plot_n_subbands",
+                    "plot_shared_scale", "plot_colorbar", "plot_overlay_weights"}
+        shares_sub = {"plot_format", "plot_phase_range", "plot_off_phase_range",
+                      "plot_output_name", "plot_dpi", "plot_annotate"}
+        if self.plot_type != "subbands":
+            used = sorted(sub_only & set(self.model_fields_set))
+            if used:
+                raise ValueError(
+                    f"{', '.join(used)} only apply with plot_type='subbands'")
+        if (self.plot_type not in ("subbands", "polarization")
+                and self.compare_archive is None):
+            used = sorted(shares_sub & set(self.model_fields_set))
+            if used:
+                raise ValueError(
+                    f"{', '.join(used)} only apply with plot_type='subbands'/'polarization' "
+                    "or compare_archive")
+        for name, rng in (("plot_phase_range", self.plot_phase_range),
+                          ("plot_off_phase_range", self.plot_off_phase_range)):
+            if rng is not None:
+                lo, hi = rng
+                if not (0.0 <= lo < hi <= 1.0):
+                    raise ValueError(
+                        f"{name} must satisfy 0 <= start < end <= 1 (got {rng})")
+        if self.plot_type == "subbands":
+            n_inputs = len(self.plot_archives) if self.plot_archives else 1
+            total = n_inputs * (self.plot_n_subbands or 1)
+            if total > 256:
+                raise ValueError(
+                    f"subband plot would render {total} panels (limit 256); "
+                    "reduce plot_archives or plot_n_subbands")
+        return self
 
 
 class ProfileOptimizeInput(BaseModel):
@@ -698,6 +792,9 @@ class SinglePulseAnalyzeInput(BaseModel):
     log_scale: bool = False
     mean_offset: float | None = None
     std_profile: str | None = None
+    generate_plot: bool = Field(
+        default=False,
+        description="Render a single-pulse stack plot (detected pulses overlaid) artifact.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -756,6 +853,9 @@ class RotationMeasureFitInput(BaseModel):
     rm_initial: float | None = None
     save_rm_archive: bool = False
     output_name: str | None = Field(default=None, max_length=128)
+    generate_plot: bool = Field(
+        default=False,
+        description="Render a PA vs lambda^2 RM fit plot artifact.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -807,6 +907,9 @@ class PolarizationCalibrateInput(BaseModel):
     fscrunch_to_cal: bool = False
     gain_normalize: bool = False
     output_name: str | None = Field(default=None, max_length=128)
+    generate_plot: bool = Field(
+        default=False,
+        description="Render a polarization profile plot of the calibrated archive.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -850,6 +953,9 @@ class ProfileStabilityInput(BaseModel):
     form_invariant: bool = False
     preserve_time_resolution: bool = False
     output_name: str | None = Field(default=None, max_length=128)
+    generate_plot: bool = Field(
+        default=True,
+        description="Render a running-profile heatmap and noise-vs-index plot.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
@@ -864,6 +970,9 @@ class ProfilePcaInput(BaseModel):
     archive: str
     standard_profile: str
     root: str | None = None
+    generate_plot: bool = Field(
+        default=True,
+        description="Render eigenvalue and decomposition plots when tables parse.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
@@ -880,6 +989,9 @@ class DynamicSpectraInput(BaseModel):
     root: str | None = None
     align: Literal["default", "per_profile", "none"] = "default"
     output_name: str | None = Field(default=None, max_length=128)
+    generate_plot: bool = Field(
+        default=True,
+        description="Render a dynamic-spectrum heatmap (time vs frequency) artifact.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
@@ -924,6 +1036,9 @@ class ArchiveCompareInput(BaseModel):
     pscrunch: bool = False
     fscrunch: bool = False
     tscrunch: bool = False
+    generate_plot: bool = Field(
+        default=True,
+        description="Render a normalized profile overlay + difference plot artifact.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
@@ -968,6 +1083,10 @@ class RvmFitInput(BaseModel):
     ml_gain: bool = False
     use_beta: bool = False
     residuals: Literal["none", "psi", "stokes"] = "none"
+    generate_plot: bool = Field(
+        default=True,
+        description="Render a polarization profile with the fitted RVM PA curve "
+                    "and PA residuals.")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -1392,6 +1511,9 @@ class QualityCheckInput(BaseModel):
         default=None, description="Optional .par file/artifact: checks DM consistency with the header")
     tim: str | None = Field(
         default=None, description="Optional .tim file/artifact: checks TOA count and format")
+    generate_plot: bool = Field(
+        default=True,
+        description="Render a compact quality-summary plot artifact.")
 
 
 class ToaMergeInput(BaseModel):

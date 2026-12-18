@@ -1,42 +1,64 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/profile_stability.input.json",
-  "type": "object",
-  "required": [
-    "archives"
-  ],
+  "additionalProperties": false,
+  "description": "Profile stability study with psrstability: `archives` are per-sub-int\nchunk archives (e.g. produced by archive_split with per_subint=1); the\nfirst `turns` chunks are aggregated into a running mean, and every\nfurther chunk then emits one averaged-profile artifact — so\nn_profiles = n_archives - turns. `form_invariant` builds the invariant\n(Stokes-invariant) profile, `preserve_time_resolution` skips the final\ntscrunch.",
   "properties": {
     "archives": {
-      "type": "array",
       "items": {
         "type": "string"
       },
-      "minItems": 1,
       "maxItems": 128,
-      "description": "Per-sub-integration chunk archives (e.g. from archive_split with per_subint=1); n_profiles = n_archives - turns"
+      "minItems": 1,
+      "title": "Archives",
+      "type": "array"
     },
     "root": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
     },
     "turns": {
-      "type": "integer",
-      "minimum": 1,
       "default": 10,
-      "description": "Chunks aggregated into the running mean before averaged profiles start being emitted (-t)"
+      "minimum": 1,
+      "title": "Turns",
+      "type": "integer"
     },
     "form_invariant": {
-      "type": "boolean",
       "default": false,
-      "description": "Form the invariant (Stokes-invariant) profile (-i)"
+      "title": "Form Invariant",
+      "type": "boolean"
     },
     "preserve_time_resolution": {
-      "type": "boolean",
       "default": false,
-      "description": "Do not tscrunch the averaged profiles (-F)"
+      "title": "Preserve Time Resolution",
+      "type": "boolean"
     },
     "output_name": {
-      "type": "string",
-      "maxLength": 128
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a running-profile heatmap and noise-vs-index plot.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -44,8 +66,12 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archives"
+  ],
+  "type": "object"
 }

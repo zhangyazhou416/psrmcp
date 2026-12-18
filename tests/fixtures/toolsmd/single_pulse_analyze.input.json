@@ -1,78 +1,165 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/single_pulse_analyze.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Single-pulse analysis (psrspa). At least one analysis mode is\nrequired: phase-resolved histograms, maximum amplitude in phase range,\nlinear-polarization vs PA scatter data, or per-pulse detection. The\ninput archive is read-only; all outputs are new text artifacts.",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Artifact ID or relative path under a read root"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "histograms": {
-      "type": "array",
       "items": {
-        "enum": ["flux", "poldeg", "polang", "linear", "circular"],
+        "enum": [
+          "flux",
+          "poldeg",
+          "polang",
+          "linear",
+          "circular"
+        ],
         "type": "string"
       },
       "maxItems": 5,
-      "default": []
+      "title": "Histograms",
+      "type": "array"
     },
     "find_max_amplitude": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Find Max Amplitude",
+      "type": "boolean"
     },
     "scatter_linear_pa": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Scatter Linear Pa",
+      "type": "boolean"
     },
     "find_pulses": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Find Pulses",
+      "type": "boolean"
     },
     "pulse_algorithm": {
-      "type": "string",
-      "default": "above"
+      "default": "above",
+      "title": "Pulse Algorithm",
+      "type": "string"
     },
     "min_pulse_bins": {
-      "type": "integer",
-      "minimum": 16,
-      "maximum": 65536
+      "anyOf": [
+        {
+          "maximum": 65536,
+          "minimum": 16,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Min Pulse Bins"
     },
     "phase_ranges": {
-      "type": "array",
-      "items": {
-        "type": "number"
-      },
-      "minItems": 2,
-      "maxItems": 16
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 16,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Phase Ranges"
     },
     "hist_bins": {
-      "type": "integer",
-      "minimum": 2,
-      "maximum": 10000
+      "anyOf": [
+        {
+          "maximum": 10000,
+          "minimum": 2,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Hist Bins"
     },
     "flux_hist_max": {
-      "type": "number",
-      "exclusiveMinimum": 0
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Flux Hist Max"
     },
     "pol_threshold": {
-      "type": "number",
-      "exclusiveMinimum": 0
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pol Threshold"
     },
     "log_scale": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Log Scale",
+      "type": "boolean"
     },
     "mean_offset": {
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mean Offset"
     },
     "std_profile": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Std Profile"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a single-pulse stack plot (detected pulses overlaid) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -80,8 +167,12 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

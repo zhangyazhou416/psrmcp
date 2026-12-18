@@ -381,14 +381,16 @@ class RfiCleanResult(ToolResult):
     median_keep_fraction: float | None = None
     min_keep_fraction: float | None = None
     noise_median: float | None = None
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
         keep = (f", keep={self.median_keep_fraction:.1%}"
                 if self.median_keep_fraction is not None else "")
+        plot = f", before/after plot `{self.plot_artifact}`" if self.plot_artifact else ""
         return (f"RFI clean complete: `{self.artifact.artifact_id}` "
                 f"(nsub {self.n_subints_in} -> 1, nchan={self.weights.n_channels}, "
-                f"zero={self.weights.n_zero}{keep})")
+                f"zero={self.weights.n_zero}{keep}){plot}")
 
 
 class ProfileStandardizeResult(ToolResult):
@@ -421,6 +423,7 @@ class MeasureMetrics(BaseModel):
 class ProfileMeasureResult(ToolResult):
     metrics: MeasureMetrics
     plot_artifact: str | None = None
+    plot_artifacts: list[str] = Field(default_factory=list)
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -505,6 +508,8 @@ class SinglePulseAnalyzeResult(ToolResult):
     pulses_artifact: ArtifactRef | None = None
     pulses: list[SinglePulseRow] = Field(default_factory=list)
     max_amplitudes: list[MaxAmplitudeRow] = Field(default_factory=list)
+    plot_artifact: str | None = None
+    plot_artifacts: list[str] = Field(default_factory=list)
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -551,6 +556,7 @@ class RotationMeasureFitResult(ToolResult):
     chi2_reduced: float | None = None
     rm_archive: ArtifactRef | None = None
     data_artifacts: list[ArtifactRef] = Field(default_factory=list)
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -631,6 +637,7 @@ class PolarizationCalibrateResult(ToolResult):
     poln_calibrator_source: str | None = None
     flux_calibrator_source: str | None = None
     mean_sefd_jy: float | None = None
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -687,6 +694,7 @@ class ArchiveCompareResult(ToolResult):
     reduced_chisq: float | None = None
     weighted: bool = True
     per_polarization: dict[str, float] = Field(default_factory=dict)
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -734,6 +742,7 @@ class RvmFitResult(ToolResult):
     nfree: int | None = None
     reduced_chisq: float | None = None
     residuals_artifact: ArtifactRef | None = None
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -963,6 +972,7 @@ class ProfileStabilityResult(ToolResult):
     profiles: list[ArtifactRef]
     n_profiles: int = Field(ge=0)
     turns: int = Field(ge=1)
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -987,6 +997,7 @@ class ProfilePcaResult(ToolResult):
     decomposition_artifact: str | None = None
     covariance_artifact: str | None = None
     profiles_artifact: str | None = None
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -1014,6 +1025,7 @@ class DynamicSpectraResult(ToolResult):
     n_channels: int = Field(ge=0)
     mjd0: float | None = None
     flux_method: str | None = None
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:
@@ -1196,6 +1208,7 @@ class QualityCheckResult(ToolResult):
     metrics: dict[str, Any] = Field(default_factory=dict)
     issues: list[QualityIssue] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+    plot_artifact: str | None = None
     warnings: list[WarningInfo] = Field(default_factory=list)
 
     def summarize(self) -> str:

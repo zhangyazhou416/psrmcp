@@ -6,6 +6,7 @@ import json
 import math
 import shutil
 import time
+from pathlib import Path
 from typing import Any
 
 from mcp.types import ToolAnnotations
@@ -66,8 +67,9 @@ def register(reg: ToolRegistry) -> None:
                     "beyond threshold_sigma * 1.4826 * MAD from the sub-integration median, takes "
                     "the TSUBINT-weighted mean of kept samples into ONE sub-integration "
                     "(time-accumulated product), and writes per-channel inverse-variance weights "
-                    "(or uniform) into a new PSRFITS artifact. Input is never modified. Long task; "
-                    "supports async and cancellation.",
+                    "(or uniform) into a new PSRFITS artifact. Input is never modified. With "
+                    "generate_plot=true (default) also renders a before/after pulse-profile "
+                    "comparison PNG artifact (plot_artifact). Long task; supports async and cancellation.",
         input_model=RfiCleanInput,
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_clean,
@@ -624,6 +626,16 @@ async def _clean(ctx: AppContext, inp: RfiCleanInput, progress) -> RfiCleanResul
         provenance=prov,
         parents=[resolved.artifact_id] if resolved.artifact_id else None,
     )
+    plot_artifact = None
+    if inp.generate_plot:
+        cleaned_path = ctx.store.lookup_id(ref.artifact_id)
+        if cleaned_path is not None:
+            plot_artifact = _plot_rfi_clean_comparison(
+                ctx, fits_path, cleaned_path,
+                inp.output_name or resolved.resolved.stem,
+                warnings,
+                parents=[p for p in (resolved.artifact_id, ref.artifact_id) if p],
+            )
     progress("complete", 1.0)
     return RfiCleanResult(
         artifact=ref,
@@ -643,8 +655,56 @@ async def _clean(ctx: AppContext, inp: RfiCleanInput, progress) -> RfiCleanResul
         median_keep_fraction=resp.get("median_keep_fraction"),
         min_keep_fraction=resp.get("min_keep_fraction"),
         noise_median=resp.get("noise_median"),
+        plot_artifact=plot_artifact,
         warnings=warnings,
     )
+
+
+def _plot_rfi_clean_comparison(
+    ctx: AppContext, before_fits: Path, after_fits: Path, name: str,
+    warnings: list[WarningInfo], *, parents: list[str] | None = None,
+) -> str | None:
+    """Render a before/after pulse-profile comparison PNG for rfi_clean."""
+    started = utcnow()
+    t0 = time.monotonic()
+    try:
+        import matplotlib
+
+        from ..plotting.profile_plots import load_profile_archive, plot_rfi_comparison
+
+        before_panel = load_profile_archive(before_fits)
+        after_panel = load_profile_archive(after_fits)
+        plot_name = f"{Path(str(name)).stem}_rfi_before_after.png"
+        png = ctx.ws.new_job_tmp(f"rfiplot_{time.time_ns()}") / plot_name
+        plot_rfi_comparison(
+            before_panel, after_panel, png,
+            title=f"RFI cleaning: {before_panel.src_name} (before vs after)"
+                  if before_panel.src_name and before_panel.src_name != "UNKNOWN"
+                  else None,
+        )
+        ref = ctx.store.commit(
+            src_path=png,
+            filename=plot_name,
+            kind=ArtifactKind.PLOT,
+            format_name="png",
+            provenance=make_provenance(
+                tool="rfi_clean",
+                backend="matplotlib",
+                backend_version=getattr(matplotlib, "__version__", None),
+                params={"comparison": "before_after", "normalize": "peak"},
+                started=started,
+                duration_s=time.monotonic() - t0,
+            ),
+            parents=parents or None,
+        )
+        return ref.artifact_id
+    except Exception as exc:  # noqa: BLE001 — plotting must not fail the tool
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"RFI comparison plot unavailable: {exc}",
+            severity="info",
+        ))
+        return None
 
 
 def _plot_mask(ctx: AppContext, bad: list[int], nchan: int, name: str, warnings: list[WarningInfo]) -> str | None:

@@ -1,95 +1,142 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/polarization_calibrate.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Polarimetric/flux calibration with pac. Exactly one calibration\nsource: `calibrators` (PolnCal / FluxCal-On / FluxCal-Off scans, matched\nagainst the observation per pac's criteria) or `model` (a pcm/pacv\nsolution archive applied directly). The *_match flags only RELAX pac's\ndefault matching criteria (each disables that criterion). The input\narchive is read-only; the calibrated archive is a new artifact.",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Pulsar observation: artifact ID or relative path under a read root"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "calibrators": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "minItems": 1,
-      "maxItems": 64,
-      "description": "Calibrator scan archives (PolnCal / FluxCal-On / FluxCal-Off); exclusive with model"
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Calibrators"
     },
     "model": {
-      "type": "string",
-      "description": "pcm/pacv calibrator solution archive applied directly (-A); exclusive with calibrators"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model"
     },
     "model_type": {
+      "default": "singleaxis",
       "enum": [
+        "singleaxis",
         "polar",
-        "reception",
-        "singleaxis"
+        "reception"
       ],
-      "default": "singleaxis"
+      "title": "Model Type",
+      "type": "string"
     },
     "flux_calibration": {
-      "type": "boolean",
-      "default": true
+      "default": true,
+      "title": "Flux Calibration",
+      "type": "boolean"
     },
     "match_time": {
-      "type": "boolean",
       "default": true,
-      "description": "false disables pac's time matching criterion (-T)"
+      "title": "Match Time",
+      "type": "boolean"
     },
     "match_coordinates": {
-      "type": "boolean",
       "default": true,
-      "description": "false disables pac's sky-coordinate matching criterion (-c)"
+      "title": "Match Coordinates",
+      "type": "boolean"
     },
     "match_instrument": {
-      "type": "boolean",
       "default": true,
-      "description": "false disables pac's instrument matching criterion (-Z)"
+      "title": "Match Instrument",
+      "type": "boolean"
     },
     "match_frequency": {
-      "type": "boolean",
       "default": true,
-      "description": "false disables pac's centre-frequency matching criterion (-F)"
+      "title": "Match Frequency",
+      "type": "boolean"
     },
     "match_bandwidth": {
-      "type": "boolean",
       "default": true,
-      "description": "false disables pac's bandwidth matching criterion (-b)"
+      "title": "Match Bandwidth",
+      "type": "boolean"
     },
     "allow_opposite_sideband": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Allow Opposite Sideband",
+      "type": "boolean"
     },
     "match_sequence": {
+      "default": "any",
       "enum": [
-        "after",
         "any",
-        "before"
+        "before",
+        "after"
       ],
-      "default": "any"
+      "title": "Match Sequence",
+      "type": "string"
     },
     "per_channel_matching": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Per Channel Matching",
+      "type": "boolean"
     },
     "fscrunch_to_cal": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Fscrunch To Cal",
+      "type": "boolean"
     },
     "gain_normalize": {
-      "type": "boolean",
-      "default": false
+      "default": false,
+      "title": "Gain Normalize",
+      "type": "boolean"
     },
     "output_name": {
-      "type": "string",
-      "maxLength": 128
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "generate_plot": {
+      "default": false,
+      "description": "Render a polarization profile plot of the calibrated archive.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -97,8 +144,12 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

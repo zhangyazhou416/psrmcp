@@ -1,35 +1,57 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/dynamic_spectra.input.json",
-  "type": "object",
-  "required": [
-    "archive",
-    "standard_profile"
-  ],
+  "additionalProperties": false,
+  "description": "Per-pulse flux dynamic spectrum with psrflux: each sub-integration is\nmatched against `standard_profile` and its per-channel flux density is\nwritten as an ASCII table (isub, ichan, time, freq, flux, flux_err).\n`align` selects whether the standard is aligned to each profile\nseparately (`per_profile`) or not fitted at all (`none`).",
   "properties": {
     "archive": {
-      "type": "string",
-      "description": "Archive to extract the per-pulse flux table from (read-only input)"
-    },
-    "standard_profile": {
-      "type": "string",
-      "description": "Standard profile each sub-integration is matched against (-s)"
-    },
-    "root": {
+      "title": "Archive",
       "type": "string"
     },
+    "standard_profile": {
+      "title": "Standard Profile",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
     "align": {
+      "default": "default",
       "enum": [
         "default",
         "per_profile",
         "none"
       ],
-      "default": "default",
-      "description": "Standard alignment: per_profile aligns the standard to each profile separately (-a), none disables alignment fitting (-A)"
+      "title": "Align",
+      "type": "string"
     },
     "output_name": {
-      "type": "string",
-      "maxLength": 128
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a dynamic-spectrum heatmap (time vs frequency) artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [
@@ -37,8 +59,13 @@
         "sync",
         "async"
       ],
-      "default": "auto"
+      "title": "ExecutionMode",
+      "type": "string"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive",
+    "standard_profile"
+  ],
+  "type": "object"
 }

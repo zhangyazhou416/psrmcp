@@ -42,6 +42,7 @@ from ..models.results import (
 )
 from ..paths import ResolvedInput
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
+from ._plot_common import commit_plot, load_panel_for_plot, plot_warning
 from .registry import ToolRegistry, ToolSpec
 
 _CONV_EXT = {"psrfits": "fits", "psrarchive": "ar", "ascii": "txt"}
@@ -787,9 +788,42 @@ async def _compare(ctx: AppContext, inp: ArchiveCompareInput, progress) -> Archi
     if chisq is None:
         # per-polarization mode: aggregate the pol rows into the headline
         chisq = sum(parsed["per_polarization"].values()) / max(len(parsed["per_polarization"]), 1)
+    warnings: list[WarningInfo] = []
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.comparison_plots import plot_profile_compare
+
+            ptmp = job_tmp / "plot"
+            ptmp_a, ptmp_b = ptmp / "archive", ptmp / "reference"
+            ptmp_a.mkdir(parents=True, exist_ok=True)
+            ptmp_b.mkdir(parents=True, exist_ok=True)
+            panel_data = await load_panel_for_plot(
+                ctx, archive.resolved, ptmp_a, "cmp_data", tool_fn=_tool)
+            panel_ref = await load_panel_for_plot(
+                ctx, reference.resolved, ptmp_b, "cmp_ref", tool_fn=_tool)
+            out_png = ptmp / f"{archive.resolved.stem}_vs_{reference.resolved.stem}_compare.png"
+            plot_profile_compare(
+                panel_ref, panel_data, out_png,
+                label_a=f"reference: {reference.resolved.stem}",
+                label_b=f"archive: {archive.resolved.stem}",
+                title="Archive comparison",
+                normalize=True, difference=True,
+                subtitle=f"reduced chi^2 = {chisq:.4g}",
+            )
+            plot_artifact = commit_plot(
+                ctx, out_png, out_png.name, tool="archive_compare",
+                params={"plot": "profile_compare", "reduced_chisq": chisq},
+                parents=[p for p in (archive.artifact_id, reference.artifact_id) if p],
+            )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"archive comparison plot unavailable: {exc}")
+
     progress("complete", 1.0)
     return ArchiveCompareResult(
         reduced_chisq=chisq,
         weighted=inp.weighted or inp.per_polarization,
         per_polarization=parsed.get("per_polarization") or {},
+        plot_artifact=plot_artifact,
+        warnings=warnings,
     )

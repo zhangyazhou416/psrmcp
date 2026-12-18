@@ -34,6 +34,7 @@ from ..models.results import (
     QualityIssue,
 )
 from ._common import AppContext
+from ._plot_common import commit_plot
 from .archive import _inspect as _inspect_step
 from .registry import ToolRegistry, ToolSpec
 
@@ -1350,10 +1351,32 @@ async def _quality(ctx: AppContext, inp: QualityCheckInput, progress) -> Quality
     recommendations.append("after cleaning, re-run quality_check and compare S/N and RFI fraction")
 
     ok = not any(issue.severity == "error" for issue in issues)
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            import time as _time
+
+            from ..plotting.analysis_plots import plot_quality_summary
+
+            ptmp = ctx.ws.new_job_tmp(f"qcplot_{_time.time_ns()}")
+            out_png = ptmp / "quality_check.png"
+            plot_quality_summary(metrics, issues, out_png)
+            plot_artifact = commit_plot(
+                ctx, out_png, out_png.name, tool="quality_check",
+                params={"plot": "quality_summary",
+                        "n_issues": len(issues), "ok": ok},
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(WarningInfo(
+                code="W_PLOT_UNAVAILABLE",
+                message=f"quality summary plot unavailable: {exc}",
+                severity="info",
+            ))
     return QualityCheckResult(
         ok=ok,
         metrics=metrics,
         issues=issues,
         recommendations=recommendations,
+        plot_artifact=plot_artifact,
         warnings=warnings,
     )

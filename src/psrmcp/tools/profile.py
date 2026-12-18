@@ -7,6 +7,9 @@ import asyncio
 import shutil
 import time
 
+import numpy as np
+from pathlib import Path
+
 from mcp.types import ToolAnnotations
 
 from ..adapters import psrchive as psa
@@ -33,6 +36,7 @@ from ..models.results import (
     WidthInfo,
 )
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
+from ._plot_common import commit_plot, ensure_psrfits, plot_warning
 from .archive import _f as _optf
 from .archive import _tool as _psrchive_tool
 from .registry import ToolRegistry, ToolSpec
@@ -48,7 +52,12 @@ def register(reg: ToolRegistry) -> None:
     ))
     reg.add(ToolSpec(
         name="profile_measure",
-        description="Measure profile metrics from an archive: S/N, width, flux, and more. Read-only.",
+        description="Measure profile metrics from an archive: S/N, width, flux, and more. Read-only. "
+                    "With generate_plot=true, plot_type='profile'/'phase_frequency' renders via "
+                    "psrplot PNG; plot_type='subbands' renders matplotlib subband panels (profile "
+                    "strip + afmhot phase-frequency image) as one combined figure or separate "
+                    "figures (plot_layout), in png or pdf (plot_format), for one archive, a glob "
+                    "of subband archives, or split channels (plot_n_subbands).",
         input_model=ProfileMeasureInput,
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
         handler=_measure,
@@ -209,10 +218,20 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
 
     # Plot rendering is independent of the numeric measurements: start it now
     # and await it at the end (headless psrplot takes ~0.5 s).
-    plot_task = None
+    plot_tasks = []
     if inp.generate_plot:
-        plot_task = asyncio.create_task(
-            _plot_profile(ctx, resolved.resolved, inp.plot_type, psr_info.version, warnings))
+        if inp.plot_type == "subbands":
+            plot_tasks.append(asyncio.create_task(
+                _plot_subbands(ctx, inp, resolved, warnings)))
+        elif inp.plot_type == "polarization":
+            plot_tasks.append(asyncio.create_task(
+                _plot_polarization(ctx, inp, resolved, warnings)))
+        else:
+            plot_tasks.append(asyncio.create_task(
+                _plot_profile(ctx, resolved.resolved, inp.plot_type, psr_info.version, warnings)))
+        if inp.compare_archive is not None:
+            plot_tasks.append(asyncio.create_task(
+                _plot_compare_archives(ctx, inp, resolved, warnings)))
 
     # archive metadata used for dm + width unit conversion + npol
     needs_meta = any(m in inp.metrics for m in ("dm", "width", "polarization", "flux"))
@@ -338,8 +357,14 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         ))
 
     plot_artifact = None
-    if plot_task is not None:
-        plot_artifact = await plot_task
+    plot_artifacts: list[str] = []
+    for task in plot_tasks:
+        plot_result = await task
+        if isinstance(plot_result, str):
+            plot_artifacts.append(plot_result)
+        elif plot_result:
+            plot_artifacts.extend(list(plot_result))
+    plot_artifact = plot_artifacts[0] if plot_artifacts else None
 
     prov = make_provenance(
         tool="profile_measure",
@@ -354,6 +379,7 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         metrics=MeasureMetrics(snr=snr, width=width, flux_mjy=None,
                                polarization=polarization, dm=dm),
         plot_artifact=plot_artifact,
+        plot_artifacts=plot_artifacts,
         warnings=warnings,
     )
 
@@ -409,6 +435,379 @@ async def _plot_profile(ctx: AppContext, path, plot_type: str, backend_version: 
             severity="info",
         ))
         return None
+
+
+def _expand_plot_inputs(ctx: AppContext, refs: list[str], root: str | None):
+    """Resolve subband plot archives: artifact IDs / relative paths, glob
+    patterns under the read roots (natural-sorted), or a directory under a
+    read root (its .ar/.fits/.sf files)."""
+    from ..paths import ResolvedInput
+    from ..plotting.profile_plots import natural_key
+
+    roots = [r.expanduser().resolve() for r in ctx.cfg.data.read_roots]
+    if root:
+        roots = [r for r in roots if r.name == root or str(r) == root]
+        if not roots:
+            raise PsrmcpError(ErrorCode.NOT_FOUND, f"specified root not found: {root}")
+    out: list[ResolvedInput] = []
+    seen: set[str] = set()
+
+    def add(item: ResolvedInput) -> None:
+        key = str(item.resolved)
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+
+    for ref in refs:
+        if any(ch in ref for ch in "*?["):
+            if ".." in Path(ref).parts or any(ord(c) < 32 for c in ref):
+                raise PsrmcpError(
+                    ErrorCode.PATH_DENIED,
+                    f"plot pattern contains '..' or control characters: {ref}")
+            if Path(ref).is_absolute():
+                raise PsrmcpError(
+                    ErrorCode.PATH_DENIED,
+                    f"absolute plot patterns are not accepted: {ref}",
+                    hint="use a glob pattern relative to a data.read_roots directory")
+            matches: list = []
+            for base in roots:
+                try:
+                    candidates = list(base.glob(ref))
+                except (ValueError, OSError):
+                    continue
+                for path in candidates:
+                    try:
+                        rp = path.resolve()
+                        if not rp.is_relative_to(base) or not rp.is_file():
+                            continue
+                        size = rp.stat().st_size
+                    except OSError:
+                        continue
+                    matches.append(ResolvedInput(
+                        raw=ref, artifact_id=None, resolved=rp,
+                        root=str(base), size_bytes=size))
+            if not matches:
+                raise PsrmcpError(
+                    ErrorCode.NOT_FOUND,
+                    f"plot archive pattern matched no files: {ref}",
+                    hint="check the pattern against data.read_roots")
+            for item in sorted(matches, key=lambda r: natural_key(r.resolved.name)):
+                add(item)
+            continue
+
+        if not ref.startswith("art_") and not Path(ref).is_absolute():
+            found_dir = False
+            files: list[Path] = []
+            for base in roots:
+                candidate = (base / ref).resolve()
+                if candidate.is_dir() and candidate.is_relative_to(base):
+                    found_dir = True
+                    for ext in ("*.ar", "*.fits", "*.sf"):
+                        files.extend(candidate.glob(ext))
+            if found_dir:
+                for path in sorted(files, key=lambda p: natural_key(str(p))):
+                    try:
+                        rp = path.resolve()
+                        if not rp.is_file():
+                            continue
+                        base = next((b for b in roots if rp.is_relative_to(b)), None)
+                        if base is None:
+                            continue
+                        add(ResolvedInput(
+                            raw=ref, artifact_id=None, resolved=rp,
+                            root=str(base), size_bytes=rp.stat().st_size))
+                    except OSError:
+                        continue
+                continue
+
+        add(ctx.resolver.resolve(ref, root=root, what="archive"))
+    if not out:
+        raise PsrmcpError(ErrorCode.NOT_FOUND, "no archives matched for subband plotting")
+    return out
+
+
+async def _ensure_psrfits(ctx: AppContext, inputs, job_tmp: Path) -> list[Path]:
+    """Return PSRFITS paths for plotting; non-FITS archives are converted
+    with psrconv into ``job_tmp``."""
+    out: list[Path] = []
+    for i, item in enumerate(inputs):
+        path = item.resolved
+        try:
+            with path.open("rb") as fh:
+                is_fits = fh.read(9) == b"SIMPLE  ="
+        except OSError:
+            is_fits = False
+        if is_fits:
+            out.append(path)
+            continue
+        local_src = job_tmp / f"subband_src_{i:04d}.ar"
+        shutil.copy2(path, local_src)
+        argv = psa.psrconv_cmd(
+            _psrchive_tool(ctx, "psrconv"), str(local_src), "fits", "psrfits")
+        run = await ctx.runner.run(
+            argv, cwd=job_tmp, timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook())
+        fits_path = job_tmp / f"subband_src_{i:04d}.fits"
+        if run.exit_code != 0 or not fits_path.exists():
+            log_id = log_artifact_from_stderr(ctx, job_key="psrconv", stderr=run.stderr_tail(), argv=argv)
+            raise PsrmcpError(
+                ErrorCode.PROCESS_FAILED,
+                f"psrconv failed converting {path.name} for plotting "
+                f"(exit code {run.exit_code}): {run.stderr_tail(200)}",
+                log_artifact_id=log_id,
+            )
+        out.append(fits_path)
+    return out
+
+
+async def _plot_subbands(
+    ctx: AppContext, inp: ProfileMeasureInput, resolved,
+    warnings: list[WarningInfo],
+) -> list[str]:
+    """Render matplotlib subband profile + phase-frequency panels from
+    PSRFITS archives (combined grid or separate figures, PNG/PDF/SVG)."""
+    started = utcnow()
+    t0 = time.monotonic()
+    try:
+        import matplotlib
+
+        from ..plotting.profile_plots import (
+            SubbandPanel,
+            load_profile_archive,
+            plot_subband_profiles,
+            split_panel_subbands,
+        )
+
+        if inp.plot_archives:
+            inputs = _expand_plot_inputs(ctx, inp.plot_archives, inp.root)
+        else:
+            inputs = [resolved]
+        total_panels = len(inputs) * (inp.plot_n_subbands or 1)
+        if total_panels > 256:
+            raise PsrmcpError(
+                ErrorCode.INVALID_INPUT,
+                f"subband plot resolved to {total_panels} panels (limit 256)",
+                hint="reduce plot_archives or plot_n_subbands",
+            )
+
+        job_tmp = ctx.ws.new_job_tmp(f"subbands_{time.time_ns()}")
+        fits_paths = await _ensure_psrfits(ctx, inputs, job_tmp)
+
+        panels: list[SubbandPanel] = []
+        for fits_path in fits_paths:
+            panel = load_profile_archive(fits_path)
+            if inp.plot_n_subbands and inp.plot_n_subbands > 1:
+                panels.extend(split_panel_subbands(panel, inp.plot_n_subbands))
+            else:
+                panels.append(panel)
+
+        standard_profile = None
+        if inp.standard_profile:
+            std_resolved = ctx.resolver.resolve(
+                inp.standard_profile, root=inp.root, what="standard profile")
+            std_tmp = job_tmp / "std"
+            std_tmp.mkdir()
+            std_fits = (await _ensure_psrfits(ctx, [std_resolved], std_tmp))[0]
+            std_panel = load_profile_archive(std_fits)
+            standard_profile = np.nansum(std_panel.data, axis=1)
+
+        basename = inp.plot_output_name or inputs[0].resolved.stem
+        outputs = plot_subband_profiles(
+            panels,
+            job_tmp,
+            layout=inp.plot_layout,
+            fmt=inp.plot_format,
+            norm=inp.plot_norm,
+            basename=basename,
+            shared_scale=inp.plot_shared_scale,
+            colorbar=inp.plot_colorbar,
+            overlay_weights=inp.plot_overlay_weights,
+            phase_range=tuple(inp.plot_phase_range) if inp.plot_phase_range else None,
+            off_phase_range=(tuple(inp.plot_off_phase_range)
+                             if inp.plot_off_phase_range else None),
+            standard_profile=standard_profile,
+            annotate=inp.plot_annotate,
+            dpi=inp.plot_dpi,
+        )
+        parents = [item.artifact_id for item in inputs if item.artifact_id]
+        params = {
+            "plot_type": inp.plot_type,
+            "plot_layout": inp.plot_layout,
+            "plot_format": inp.plot_format,
+            "plot_norm": inp.plot_norm,
+            "plot_n_subbands": inp.plot_n_subbands,
+            "plot_archives": [str(item.resolved.name) for item in inputs],
+            "n_panels": len(panels),
+        }
+        prov = make_provenance(
+            tool="profile_measure",
+            backend="matplotlib",
+            backend_version=getattr(matplotlib, "__version__", None),
+            params=params,
+            started=started,
+            duration_s=time.monotonic() - t0,
+        )
+        ids: list[str] = []
+        for out_path in outputs:
+            ref = ctx.store.commit(
+                src_path=out_path,
+                filename=out_path.name,
+                kind=ArtifactKind.PLOT,
+                format_name=inp.plot_format,
+                provenance=prov,
+                parents=parents or None,
+            )
+            ids.append(ref.artifact_id)
+        return ids
+    except PsrmcpError as exc:
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"profile plot unavailable: {exc.message}",
+            severity="info",
+        ))
+        return []
+    except Exception as exc:  # noqa: BLE001 — plotting must not fail the tool
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"profile plot unavailable: {exc}",
+            severity="info",
+        ))
+        return []
+
+
+async def _plot_polarization(
+    ctx: AppContext, inp: ProfileMeasureInput, resolved,
+    warnings: list[WarningInfo],
+) -> list[str]:
+    started = utcnow()
+    t0 = time.monotonic()
+    try:
+        import matplotlib
+
+        from ..plotting.archive_io import load_archive_products
+        from ..plotting.polarization_plots import plot_polarization_profile
+
+        job_tmp = ctx.ws.new_job_tmp(f"polplot_{time.time_ns()}")
+        fits_paths = await _ensure_psrfits(ctx, [resolved], job_tmp)
+        products = load_archive_products(fits_paths[0])
+        fmt = inp.plot_format
+        basename = inp.plot_output_name or resolved.resolved.stem
+        out_path = job_tmp / f"{basename}_polarization.{fmt}"
+        plot_polarization_profile(
+            products, out_path,
+            phase_range=tuple(inp.plot_phase_range) if inp.plot_phase_range else None,
+            title=f"Polarization profile: {products.src_name}",
+        )
+        prov = make_provenance(
+            tool="profile_measure",
+            backend="matplotlib",
+            backend_version=getattr(matplotlib, "__version__", None),
+            params={"plot_type": inp.plot_type, "plot_format": fmt,
+                    "pol_type": products.pol_type},
+            started=started,
+            duration_s=time.monotonic() - t0,
+        )
+        ref = ctx.store.commit(
+            src_path=out_path,
+            filename=out_path.name,
+            kind=ArtifactKind.PLOT,
+            format_name=fmt,
+            provenance=prov,
+            parents=[resolved.artifact_id] if resolved.artifact_id else None,
+        )
+        return [ref.artifact_id]
+    except PsrmcpError as exc:
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"polarization plot unavailable: {exc.message}",
+            severity="info",
+        ))
+        return []
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"polarization plot unavailable: {exc}",
+            severity="info",
+        ))
+        return []
+
+
+async def _plot_compare_archives(
+    ctx: AppContext, inp: ProfileMeasureInput, resolved,
+    warnings: list[WarningInfo],
+) -> list[str]:
+    started = utcnow()
+    t0 = time.monotonic()
+    try:
+        import matplotlib
+
+        from ..plotting.comparison_plots import (
+            plot_phase_frequency_diff,
+            plot_profile_compare,
+        )
+        from ..plotting.profile_plots import load_profile_archive
+
+        other = ctx.resolver.resolve(inp.compare_archive, root=inp.root,
+                                     what="comparison archive")
+        job_tmp = ctx.ws.new_job_tmp(f"cmpplot_{time.time_ns()}")
+        tmp_a, tmp_b = job_tmp / "a", job_tmp / "b"
+        tmp_a.mkdir(); tmp_b.mkdir()
+        fits_a = (await _ensure_psrfits(ctx, [resolved], tmp_a))[0]
+        fits_b = (await _ensure_psrfits(ctx, [other], tmp_b))[0]
+        panel_a = load_profile_archive(fits_a)
+        panel_b = load_profile_archive(fits_b)
+        label_a = resolved.resolved.stem
+        label_b = other.resolved.stem
+        fmt = inp.plot_format
+        base = inp.plot_output_name or f"{label_a}_vs_{label_b}"
+        outputs = []
+        prof_path = job_tmp / f"{base}_profiles.{fmt}"
+        plot_profile_compare(
+            panel_a, panel_b, prof_path,
+            label_a=label_a, label_b=label_b,
+            title="Profile comparison",
+            normalize=True, difference=True,
+            subtitle=panel_a.src_name if panel_a.src_name != "UNKNOWN" else None,
+        )
+        outputs.append(prof_path)
+        try:
+            diff_path = job_tmp / f"{base}_phase_frequency_diff.{fmt}"
+            plot_phase_frequency_diff(
+                panel_a, panel_b, diff_path,
+                label_a=label_a, label_b=label_b,
+                title=f"Phase-frequency comparison: {label_a} vs {label_b}",
+            )
+            outputs.append(diff_path)
+        except Exception:  # noqa: BLE001 - shape mismatch: profile plot still useful
+            pass
+        prov = make_provenance(
+            tool="profile_measure",
+            backend="matplotlib",
+            backend_version=getattr(matplotlib, "__version__", None),
+            params={"plot_type": "compare", "plot_format": fmt,
+                    "archive": label_a, "compare_archive": label_b},
+            started=started,
+            duration_s=time.monotonic() - t0,
+        )
+        parents = [p for p in (resolved.artifact_id, other.artifact_id) if p]
+        ids = []
+        for out_path in outputs:
+            ref = ctx.store.commit(
+                src_path=out_path,
+                filename=out_path.name,
+                kind=ArtifactKind.PLOT,
+                format_name=fmt,
+                provenance=prov,
+                parents=parents or None,
+            )
+            ids.append(ref.artifact_id)
+        return ids
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(WarningInfo(
+            code="W_PLOT_UNAVAILABLE",
+            message=f"comparison plot unavailable: {exc}",
+            severity="info",
+        ))
+        return []
 
 
 async def _optimize(ctx: AppContext, inp: ProfileOptimizeInput, progress) -> ProfileOptimizeResult:
@@ -532,6 +931,7 @@ async def _stability(ctx: AppContext, inp, progress):
 
     # psrstability aggregates one running mean per input FILE: stage every
     # chunk under a plain sequential name inside the job tmp
+    warnings: list[WarningInfo] = []
     job_tmp = ctx.ws.new_job_tmp(f"stab_{time.time_ns()}")
     out_dir = job_tmp / "out"
     out_dir.mkdir()
@@ -588,9 +988,40 @@ async def _stability(ctx: AppContext, inp, progress):
         )
         for chunk in chunks
     ]
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.analysis_plots import plot_stability
+            from ..plotting.profile_plots import load_profile_archive
+
+            ptmp = job_tmp / "plot"
+            ptmp.mkdir(exist_ok=True)
+            arrays = []
+            for i, ref in enumerate(profiles):
+                path = ctx.store.lookup_id(ref.artifact_id)
+                if path is None:
+                    continue
+                fits_path = await ensure_psrfits(
+                    ctx, path, ptmp, f"stab_{i:04d}", tool_fn=_psrchive_tool)
+                panel = load_profile_archive(fits_path)
+                arrays.append(np.nansum(panel.data, axis=1))
+            if arrays:
+                out_path = ptmp / f"{prefix}_stability.png"
+                plot_stability(arrays, out_path,
+                               title=f"Profile stability: {inp.turns} turns")
+                plot_artifact = commit_plot(
+                    ctx, out_path, out_path.name, tool="profile_stability",
+                    params={"plot": "stability", "turns": inp.turns,
+                            "n_profiles": len(arrays)},
+                    parents=[p.artifact_id for p in profiles],
+                )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"profile stability plot unavailable: {exc}")
+
     progress("complete", 1.0)
     return ProfileStabilityResult(
         profiles=profiles, n_profiles=len(profiles), turns=inp.turns,
+        plot_artifact=plot_artifact, warnings=warnings,
     )
 
 
@@ -677,5 +1108,34 @@ async def _pca(ctx: AppContext, inp, progress):
                     "check that the archive has multiple sub-integrations",
             severity="warning",
         ))
+    result.plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.analysis_plots import plot_pca
+
+            evals_path = ctx.store.lookup_id(result.eigenvalues_artifact) \
+                if result.eigenvalues_artifact else None
+            decomp_path = ctx.store.lookup_id(result.decomposition_artifact) \
+                if result.decomposition_artifact else None
+            evals_text = (evals_path.read_text(errors="replace")
+                          if evals_path and evals_path.is_file() else None)
+            decomp_text = (decomp_path.read_text(errors="replace")
+                           if decomp_path and decomp_path.is_file() else None)
+            ptmp = job_tmp / "plot"
+            ptmp.mkdir(exist_ok=True)
+            out_path = ptmp / "profile_pca.png"
+            plot_pca(evals_text, decomp_text, out_path)
+            result.plot_artifact = commit_plot(
+                ctx, out_path, out_path.name, tool="profile_pca",
+                params={"plot": "pca", "has_evals": evals_text is not None,
+                        "has_decomposition": decomp_text is not None},
+                parents=parents or None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result.warnings.append(WarningInfo(
+                code="W_PLOT_UNAVAILABLE",
+                message=f"PCA plot unavailable: {exc}",
+                severity="info",
+            ))
     progress("complete", 1.0)
     return result

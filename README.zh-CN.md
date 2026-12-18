@@ -40,6 +40,60 @@
 
 **客观边界**：对于一次性、高度定制的研究代码（任意改写 FITS 字段、探索性算法），直接 CLI/Python 往往更快更灵活，强模型甚至完全不需要 MCP。psrmcp 的优势在反复处理、大量档案/多步骤、共享复现、非专家用户、敏感数据或自动化系统场景下才充分体现。详见 [docs/DESIGN-zh.md](docs/DESIGN-zh.md) 第 1.4 节。
 
+## 可视化示例
+
+所有绘图均在工具内部由 matplotlib 完成（无 PGPLOT 依赖），每张图都作为带 provenance 的 workspace plot artifact 交付。支持 PNG / PDF（轮廓类图还支持 SVG）。
+
+### 支持的图像类型
+
+| 工具 | 图像 artifact |
+|---|---|
+| `profile_measure` | 单轮廓/相位-频率图；多子带网格或分图（PNG/PDF/SVG）；极化轮廓图 |
+| `rfi_clean` | 消除 RFI 前后脉冲轮廓对比图 |
+| `profile_measure(compare_archive=...)` / `archive_compare` | 归一化轮廓叠加 + 差值轮廓；相位-频率差值图 |
+| `single_pulse_analyze` | 单脉冲栈（叠加检测到的脉冲）；直方图/PA 散点图 |
+| `dynamic_spectra` | 时间-频率动态谱 + 平均谱 |
+| `rvm_fit` / `rotation_measure_fit` / `polarization_calibrate` | 极化轮廓 + RVM 曲线与 PA 残差；PA–λ² RM 拟合；定标后极化轮廓 |
+| `profile_pca` / `profile_stability` | 本征值谱 + 分解图；累积轮廓热图 + RMS 曲线 |
+| `timing_fit` / `timing_diagnose` | 残差诊断图：残差–MJD、残差–频率、残差直方图（支持 prefit/postfit 叠加） |
+| `quality_check` | 紧凑指标表 + issue 摘要 |
+| `rfi_scan` | RFI 通道掩码图 |
+
+### 多子带轮廓图
+
+`profile_measure(plot_type="subbands")` 为每个子带绘制一个面板——上方脉冲轮廓条，下方 afmhot 相位-频率图。支持合并网格或分开多图、共享色标、外置 colorbar、通道权重叠加、相位/off-pulse 区间、标准轮廓叠加、S/N 与 FWHM 标注。
+
+| 多子带合并网格 | 单个子带细节 |
+|:---:|:---:|
+| <img src="docs/images/subbands_combined.png" alt="多子带合并网格图" width="620"/> | <img src="docs/images/subband_single.png" alt="单个子带面板" width="300"/> |
+| 所有子带画在同一张网格图里 | 外置 colorbar、S/N、FWHM 与通道权重叠加 |
+
+### 极化、RFI 前后对比与单脉冲图
+
+| 极化轮廓 + RVM 拟合<br/>`rvm_fit` / `profile_measure(plot_type="polarization")` | 消除 RFI 前后轮廓对比<br/>`rfi_clean` |
+|:---:|:---:|
+| <img src="docs/images/polarization_rvm.png" alt="极化轮廓与 RVM 拟合" width="400"/> | <img src="docs/images/rfi_before_after.png" alt="RFI 清洗前后轮廓对比" width="400"/> |
+| Stokes I/Q/U/V/L、PA 曲线、RVM 拟合与 PA 残差 | 峰值归一化的前后轮廓（蓝色虚线=清洗前，红色实线=清洗后） |
+
+| 单脉冲栈<br/>`single_pulse_analyze` | 动态谱<br/>`dynamic_spectra` |
+|:---:|:---:|
+| <img src="docs/images/pulse_stack.png" alt="单脉冲栈与脉冲检测" width="400"/> | <img src="docs/images/dynamic_spectrum.png" alt="动态谱热图与平均谱" width="400"/> |
+| 子积分-相位热图，叠加检测到的脉冲/最大振幅 | 子积分-频率热图与时间平均谱 |
+
+### 分析类图
+
+| Profile PCA<br/>`profile_pca` | 计时残差诊断<br/>`timing_fit` / `timing_diagnose` |
+|:---:|:---:|
+| <img src="docs/images/profile_pca.png" alt="PCA 本征值谱与分解图" width="420"/> | <img src="docs/images/timing_residuals.png" alt="计时残差诊断" width="420"/> |
+| 本征值谱、累计占比与分解系数 | 残差–MJD、残差–频率与残差直方图 |
+
+<p align="center">
+  <img src="docs/images/quality_check.png" alt="质量检查摘要" width="760"/><br/>
+  <sub><b>质量检查摘要</b> — 紧凑指标表与按严重级别着色的 issue 列表</sub>
+</p>
+
+> 示例图在适用处使用真实 J1932+1059 4532 MHz 数据；RFI 前后对比与直方图示例使用合成数据作示意。
+
 ## 快速开始
 
 ### 1. 安装

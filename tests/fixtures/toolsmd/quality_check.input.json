@@ -1,13 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://psrmcp.local/schemas/quality_check.input.json",
-  "type": "object",
-  "required": [
-    "archive"
-  ],
+  "additionalProperties": false,
+  "description": "Assess the processing quality of an archive (and optional standard\nprofile / par / tim): measures S/N, channel/sub-integration dimensions,\nRFI outlier fraction, checks DM consistency against a par and TOA counts.\nReturns metrics, issues (info/warning/error) and concrete next-step\nrecommendations. Read-only: creates no artifacts.",
   "properties": {
     "archive": {
       "description": "Archive file or artifact ID to assess",
+      "title": "Archive",
       "type": "string"
     },
     "root": {
@@ -19,7 +18,8 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Root"
     },
     "standard_profile": {
       "anyOf": [
@@ -31,7 +31,8 @@
         }
       ],
       "default": null,
-      "description": "Optional standard profile: adds a template chi^2 comparison"
+      "description": "Optional standard profile: adds a template chi^2 comparison",
+      "title": "Standard Profile"
     },
     "par": {
       "anyOf": [
@@ -43,7 +44,8 @@
         }
       ],
       "default": null,
-      "description": "Optional .par file/artifact: checks DM consistency with the header"
+      "description": "Optional .par file/artifact: checks DM consistency with the header",
+      "title": "Par"
     },
     "tim": {
       "anyOf": [
@@ -55,8 +57,18 @@
         }
       ],
       "default": null,
-      "description": "Optional .tim file/artifact: checks TOA count and format"
+      "description": "Optional .tim file/artifact: checks TOA count and format",
+      "title": "Tim"
+    },
+    "generate_plot": {
+      "default": true,
+      "description": "Render a compact quality-summary plot artifact.",
+      "title": "Generate Plot",
+      "type": "boolean"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "archive"
+  ],
+  "type": "object"
 }

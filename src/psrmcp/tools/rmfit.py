@@ -15,6 +15,7 @@ from ..models.common import ArtifactKind, WarningInfo
 from ..models.inputs import RvmFitInput, RotationMeasureFitInput
 from ..models.results import RotationMeasureFitResult, RvmFitResult
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
+from ._plot_common import commit_plot, load_products_for_plot, plot_warning
 from .archive import _tool as _psrchive_tool
 from .registry import ToolRegistry, ToolSpec
 
@@ -142,6 +143,28 @@ async def _rm_fit(ctx: AppContext, inp: RotationMeasureFitInput, progress) -> Ro
             parents=parents,
         ))
 
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.polarization_plots import plot_rm_swing
+
+            ptmp = job_tmp / "plot"
+            ptmp.mkdir(exist_ok=True)
+            products = await load_products_for_plot(
+                ctx, resolved.resolved, ptmp, "rm_plot", tool_fn=_psrchive_tool)
+            rm_value = (parsed.get("refined_rm") if parsed.get("refined_rm") is not None
+                        else parsed.get("best_rm") if parsed.get("best_rm") is not None
+                        else parsed.get("search_rm"))
+            out_path = ptmp / f"{resolved.resolved.stem}_rm_fit.png"
+            plot_rm_swing(products, out_path, rm=rm_value)
+            plot_artifact = commit_plot(
+                ctx, out_path, out_path.name, tool="rotation_measure_fit",
+                params={"plot": "rm_swing", "rm": rm_value},
+                parents=parents,
+            )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"RM fit plot unavailable: {exc}")
+
     progress("complete", 1.0)
     return RotationMeasureFitResult(
         best_rm=parsed.get("best_rm"),
@@ -153,6 +176,7 @@ async def _rm_fit(ctx: AppContext, inp: RotationMeasureFitInput, progress) -> Ro
         chi2_reduced=parsed.get("chi2_reduced"),
         rm_archive=rm_archive,
         data_artifacts=data_artifacts,
+        plot_artifact=plot_artifact,
         warnings=warnings,
     )
 
@@ -240,6 +264,32 @@ async def _rvm_fit(ctx: AppContext, inp: RvmFitInput, progress) -> RvmFitResult:
             )
             break
 
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.polarization_plots import plot_polarization_profile
+
+            ptmp = job_tmp / "plot"
+            ptmp.mkdir(exist_ok=True)
+            products = await load_products_for_plot(
+                ctx, resolved.resolved, ptmp, "rvm_plot", tool_fn=_psrchive_tool)
+            fit = {
+                "psi0_deg": parsed.get("psi0_deg"),
+                "phi0_deg": parsed.get("phi0_deg"),
+                "alpha_deg": parsed.get("alpha_deg"),
+                "beta_deg": parsed.get("beta_deg"),
+                "zeta_deg": parsed.get("zeta_deg"),
+            }
+            out_path = ptmp / f"{resolved.resolved.stem}_rvm_fit.png"
+            plot_polarization_profile(products, out_path, rvm=fit)
+            plot_artifact = commit_plot(
+                ctx, out_path, out_path.name, tool="rvm_fit",
+                params={"plot": "rvm_polarization", **fit},
+                parents=parents,
+            )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"RVM fit plot unavailable: {exc}")
+
     progress("complete", 1.0)
     return RvmFitResult(
         psi0_deg=parsed.get("psi0_deg"),
@@ -251,5 +301,6 @@ async def _rvm_fit(ctx: AppContext, inp: RvmFitInput, progress) -> RvmFitResult:
         nfree=parsed.get("nfree"),
         reduced_chisq=parsed.get("reduced_chisq"),
         residuals_artifact=residuals_artifact,
+        plot_artifact=plot_artifact,
         warnings=warnings,
     )

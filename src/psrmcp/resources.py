@@ -305,7 +305,7 @@ quality_check. Aim for the best result (not fewest calls) and use psrmcp tools o
 ## 3. Profiles: standard, smoothing, measuring
 - Standard profile for TOAs: `profile_standardize` (pam -T, tscrunch to one subint).
   Optionally `profile_smooth` first (sinc default or wavelet) to denoise.
-- `profile_measure`: S/N, width, DM; `generate_plot=true` renders via psrplot PNG.
+- `profile_measure`: S/N, width, DM; `generate_plot=true` renders via psrplot PNG, or `plot_type="subbands"` for matplotlib subband profile + phase-frequency panels (combined grid or separate figures, PNG/PDF; `plot_archives` accepts paths/globs/directories, `plot_n_subbands` splits one archive's channels).
 - S/N gates: >8 good; 4-8 low (try profile_optimize/pdmp, more data, lower RFI);
   <4 error. `profile_optimize` searches period/DM by maximizing S/N (read-only,
   returns corrections with errors).

@@ -41,6 +41,60 @@ A strong model with Bash and the native pulsar stack can often complete a one-of
 
 **Honest boundaries**: for one-off, highly bespoke research code (arbitrary FITS edits, exploratory algorithms), a direct CLI/Python session can be faster and more flexible, and a strong model may not need MCP at all. psrmcp's advantage grows with repeated processing, many archives/steps, shared reproducibility, non-expert users, sensitive data, or automated systems. See [docs/DESIGN.md](docs/DESIGN.md) §1.4 for the detailed positioning.
 
+## Plots
+
+All plotting is handled by matplotlib inside the tools (no PGPLOT); every figure is delivered as a workspace plot artifact with provenance. Supported formats: PNG / PDF (and SVG for profile plots).
+
+### What can be plotted
+
+| Tool | Plot artifact |
+|---|---|
+| `profile_measure` | Single profile / phase-frequency map; multi-subband grid or separate figures (PNG/PDF/SVG); polarization profile |
+| `rfi_clean` | Before/after RFI-cleaning pulse-profile comparison |
+| `profile_measure(compare_archive=...)` / `archive_compare` | Normalized profile overlay + difference; phase-frequency difference |
+| `single_pulse_analyze` | Single-pulse stack with detections; histogram / PA-scatter plots |
+| `dynamic_spectra` | Time–frequency dynamic spectrum + mean spectrum |
+| `rvm_fit` / `rotation_measure_fit` / `polarization_calibrate` | Polarization profile with RVM curve + PA residuals; PA–λ² RM fit; calibrated polarization profile |
+| `profile_pca` / `profile_stability` | Eigenvalue spectrum + decomposition; running-profile heatmap + RMS |
+| `timing_fit` / `timing_diagnose` | Residual diagnostics: vs MJD, vs frequency, histogram (prefit/postfit overlay supported) |
+| `quality_check` | Compact metrics + issue summary |
+| `rfi_scan` | RFI channel mask |
+
+### Multi-subband profiles
+
+`profile_measure(plot_type="subbands")` renders one panel per subband — summed profile strip above an `afmhot` phase-frequency image. Options include combined grid or separate figures, shared colour scale, external colour bar, channel-weight overlay, phase/off-pulse ranges, standard-profile overlay, S/N and FWHM annotations.
+
+| Combined multi-subband grid | Single subband detail |
+|:---:|:---:|
+| <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/subbands_combined.png" alt="Combined multi-subband grid" width="620"/> | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/subband_single.png" alt="Single subband panel" width="300"/> |
+| All subbands in one figure grid | External colour bar, S/N, FWHM and channel-weight overlay |
+
+### Polarization, RFI comparison and single pulses
+
+| Polarization profile + RVM fit<br/>`rvm_fit` / `profile_measure(plot_type="polarization")` | RFI cleaning: before vs after<br/>`rfi_clean` |
+|:---:|:---:|
+| <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/polarization_rvm.png" alt="Polarization profile with RVM fit" width="400"/> | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/rfi_before_after.png" alt="RFI cleaning before/after profile comparison" width="400"/> |
+| Stokes I/Q/U/V/L, PA swing, RVM curve and PA residuals | Peak-normalized before/after profiles (dashed blue = before, red = after) |
+
+| Single-pulse stack<br/>`single_pulse_analyze` | Dynamic spectrum<br/>`dynamic_spectra` |
+|:---:|:---:|
+| <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/pulse_stack.png" alt="Single-pulse stack with detections" width="400"/> | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/dynamic_spectrum.png" alt="Dynamic spectrum heatmap and mean spectrum" width="400"/> |
+| Sub-integration vs phase with detected pulses / max amplitude | Sub-integration vs frequency heatmap and time-averaged spectrum |
+
+### Analysis plots
+
+| Profile PCA<br/>`profile_pca` | Timing residual diagnostics<br/>`timing_fit` / `timing_diagnose` |
+|:---:|:---:|
+| <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/profile_pca.png" alt="Profile PCA eigenvalues and decomposition" width="420"/> | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/timing_residuals.png" alt="Timing residual diagnostics" width="420"/> |
+| Eigenvalue spectrum, cumulative fraction and decomposition | Residual vs MJD, residual vs frequency and residual histogram |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/quality_check.png" alt="Quality check summary" width="760"/><br/>
+  <sub><b>Quality check summary</b> — compact metric table and severity-coloured issue list</sub>
+</p>
+
+> Demo images use the real J1932+1059 4532 MHz archive where applicable; the RFI before/after and histogram demos use synthetic data for illustration.
+
 ## Quick start
 
 ### 1. Install

@@ -22,6 +22,7 @@ from ..models.results import (
     PolarizationCalibrateResult,
 )
 from ._common import AppContext, log_artifact_from_stderr, make_provenance
+from ._plot_common import commit_plot, load_products_for_plot, plot_warning
 from .archive import _tool as _psrchive_tool
 from .registry import ToolRegistry, ToolSpec
 
@@ -206,6 +207,28 @@ async def _calibrate(ctx: AppContext, inp: PolarizationCalibrateInput, progress)
         provenance=prov,
         parents=parents or None,
     )
+    plot_artifact = None
+    if inp.generate_plot:
+        try:
+            from ..plotting.polarization_plots import plot_polarization_profile
+
+            cal_path = ctx.store.lookup_id(calibrated.artifact_id)
+            if cal_path is not None:
+                ptmp = job_tmp / "plot"
+                ptmp.mkdir(exist_ok=True)
+                products = await load_products_for_plot(
+                    ctx, cal_path, ptmp, "cal_plot", tool_fn=_psrchive_tool)
+                out_png = ptmp / ((inp.output_name or "calibrated") + "_polarization.png")
+                plot_polarization_profile(
+                    products, out_png,
+                    title=f"Calibrated polarization: {products.src_name}")
+                plot_artifact = commit_plot(
+                    ctx, out_png, out_png.name, tool="polarization_calibrate",
+                    params={"plot": "calibrated_polarization"},
+                    parents=[p for p in (parents + [calibrated.artifact_id]) if p],
+                )
+        except Exception as exc:  # noqa: BLE001
+            plot_warning(warnings, f"polarization calibration plot unavailable: {exc}")
     progress("complete", 1.0)
     return PolarizationCalibrateResult(
         calibrated_archive=calibrated,
@@ -214,6 +237,7 @@ async def _calibrate(ctx: AppContext, inp: PolarizationCalibrateInput, progress)
         poln_calibrator_source=parsed.get("poln_calibrator_from"),
         flux_calibrator_source=parsed.get("flux_calibrator_from"),
         mean_sefd_jy=parsed.get("mean_sefd_jy"),
+        plot_artifact=plot_artifact,
         warnings=warnings,
     )
 
