@@ -24,7 +24,7 @@
 
 | 通用大模型(联网搜索) | Claude Code + psrmcp |
 |:---:|:---:|
-| <img src="docs/images/query-deepseek.png" alt="DeepSeek:无法给出确切数字,建议自查 ATNF" width="400"/> | <img src="docs/images/query-psrmcp.png" alt="psrmcp:54 颗,含族群分解与极端值" width="430"/> |
+| <img src="docs/images/query-deepseek-zh.png" alt="DeepSeek:无法给出确切数字,建议自查 ATNF" width="400"/> | <img src="docs/images/query-psrmcp-zh.png" alt="psrmcp:54 颗,含族群分解与极端值" width="430"/> |
 
 差别不在模型聪明程度,而在**答案从哪来**:从训练记忆里回忆(冻结、无法核实、冷门对象必错),还是通过契约测试过的工具现场查询真实星表——领域 CLI 知识(旗标、列名、文件格式)已经提前编码在工具层里。
 
@@ -42,64 +42,93 @@
 
 ## 快速开始
 
-### 从 PyPI 安装
+### 1. 安装
 
 ```bash
-pip install psrmcp        # 库 + psrmcp 命令行入口
-# 或独立安装 CLI:uv tool install psrmcp / pipx install psrmcp
-
-psrmcp --init-config ~/.psrmcp.toml
-PSRMCP_CONFIG=~/.psrmcp.toml psrmcp
+pip install psrmcp        # Python ≥ 3.12,库 + psrmcp 命令行入口
+# 或独立安装 CLI,不碰当前 Python 环境:
+uv tool install psrmcp    # 或 pipx install psrmcp
 ```
 
-脉冲星软件栈需单独安装(见下);不装也能启动,服务器会逐后端报告缺失。
-
-### 从源码运行
+### 2. 生成配置
 
 ```bash
-# 1. 安装脉冲星软件栈(可选,缺省时服务器会优雅降级并在 pulsar_environment 中报告)
-bash scripts/install_pulsar_stack.sh          # 加 --with-presto 连 PRESTO 一起装
+psrmcp --init-config ~/.psrmcp.toml    # 写入默认配置模板;文件已存在时不覆盖
+```
 
-# 2. 准备 MCP 服务器环境
+服务器默认就会读取 `~/.psrmcp.toml`,**无需设置任何环境变量**(只有用其他路径时才需要 `PSRMCP_CONFIG=<path>` 或 `--config <path>`)。启动前值得先改两处:
+
+- `[data] read_roots` — 允许服务器读取的数据目录白名单;
+- `[backends]` — dspsr / tempo2 / psrcat 等的绝对路径(装完下面的软件栈后按 `~/Pulsar/env.sh` 与 `selfcheck.json` 填写;若命令已在 `PATH` 里,保持默认值即可)。
+
+### 3. 接入 MCP 客户端
+
+**Claude Code** 一条命令接入:
+
+```bash
+claude mcp add psrmcp -s user -- psrmcp
+```
+
+**OpenAI Codex CLI**:
+
+```bash
+codex mcp add psrmcp -- psrmcp
+```
+
+等价于直接写进 `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.psrmcp]
+command = "psrmcp"
+```
+
+**其他客户端**(Claude Desktop 等)用通用 JSON 配置:
+
+```json
+{
+  "mcpServers": {
+    "psrmcp": {
+      "command": "psrmcp"
+    }
+  }
+}
+```
+
+> - 若装在虚拟环境,把 `command` 换成 `<venv>/bin/psrmcp` 的绝对路径。
+> - psrmcp 只提供 stdio 传输,客户端会在本机拉起进程,因此要在**数据所在的服务器**上运行客户端(SSH 进去)。
+> - 自定义配置路径:JSON 里加 `"env": {"PSRMCP_CONFIG": "/path/to/psrmcp.toml"}`(Claude Code 用 `-e PSRMCP_CONFIG=...`),Codex 的 TOML 里写 `env = { PSRMCP_CONFIG = "/path/to/psrmcp.toml" }`。
+
+### 4. 安装脉冲星软件栈(可选)
+
+不装也能启动:后端缺失时服务器会优雅降级,并在 `pulsar_environment` 里逐项说明原因。
+
+```bash
+bash scripts/install_pulsar_stack.sh --dry-run   # 先看会做什么,零副作用
+bash scripts/install_pulsar_stack.sh             # 全栈源码编译进 ~/Pulsar(约 20–40 分钟)
+# 可选:加 --with-presto 连 PRESTO 一起装
+```
+
+装完后把 `$PREFIX/env.sh` 与 `selfcheck.json` 里的绝对路径填进配置的 `[backends]`(无需 source env.sh)。前置条件、阶段明细与疑难排查见 [docs/INSTALL-zh.md](docs/INSTALL-zh.md)。
+
+### 从源码运行(uv)
+
+```bash
 uv sync
-
-# 3. 生成默认配置并启动(stdio)
 uv run psrmcp --init-config ~/.psrmcp.toml
-PSRMCP_CONFIG=~/.psrmcp.toml uv run psrmcp
 ```
 
-### 接入 MCP 客户端(如 Claude Code / Desktop)
+客户端指向 uv 启动:
 
 ```json
 {
   "mcpServers": {
     "psrmcp": {
       "command": "uv",
-      "args": ["--directory", "/path/to/psrmcp", "run", "psrmcp"],
-      "env": {"PSRMCP_CONFIG": "~/.psrmcp.toml"}
+      "args": ["--directory", "/path/to/psrmcp", "run", "psrmcp"]
     }
   }
 }
 ```
-
-**从 PyPI 安装后**(pip install psrmcp),入口直接就是 `psrmcp` 命令,或在 Claude Code 里一条命令接入:
-
-```bash
-claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
-```
-
-```json
-{
-  "mcpServers": {
-    "psrmcp": {
-      "command": "psrmcp",
-      "env": {"PSRMCP_CONFIG": "/home/you/.psrmcp.toml"}
-    }
-  }
-}
-```
-
-> 若装在虚拟环境,把 `command` 换成 `<venv>/bin/psrmcp` 的绝对路径;psrmcp 只提供 stdio 传输,客户端会在本机拉起进程,因此要在数据所在的服务器上运行客户端(SSH 进去)。后端未安装时会优雅降级并逐项说明原因。
 
 ### 小模型部署(可选,`model_profile = "small"`)
 
@@ -131,7 +160,7 @@ golden 环境变量:`PSRMCP_GOLDEN_ARCHIVE`(必填,折叠后的 archive)、`PSRM
 
 ## 发布到 PyPI
 
-CI 自动发布(PyPI Trusted Publishing / OIDC,CI 中无长期凭据):主通道为 [.github/workflows/publish.yml](.github/workflows/publish.yml),[.gitlab-ci.yml](.gitlab-ci.yml) 备用。
+CI 自动发布(PyPI Trusted Publishing / OIDC,CI 中无长期凭据):[.github/workflows/publish.yml](.github/workflows/publish.yml)。
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0    # 打 tag 即构建并上传(tag 与 version 保持一致)
@@ -141,7 +170,7 @@ git tag v0.1.0 && git push origin v0.1.0    # 打 tag 即构建并上传(tag 与
 
 ## 状态
 
-v0.1.0 — MVP(Phase 0–2):环境自检、数据发现、星表查询、archive 检查/转换/合并、消色散、RFI、标准轮廓、TOA、PINT 计时拟合与诊断。
+v0.1.8 — MVP(Phase 0–2):环境自检、数据发现、星表查询、archive 检查/转换/合并、消色散、质量优先 RFI、标准轮廓、TOA、PINT 计时拟合与诊断。近期增强:模糊意图匹配与快速方案、可操作的报错、按阶段拆分的可复现处理脚本,以及面向小模型的全功能 `model_profile = "small"`。
 
 ## 许可
 

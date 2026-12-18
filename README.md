@@ -43,65 +43,93 @@ A strong model with Bash and the native pulsar stack can often complete a one-of
 
 ## Quick start
 
-### Install from PyPI
+### 1. Install
 
 ```bash
-pip install psrmcp        # library + the psrmcp CLI entry point
-# standalone CLI instead: uv tool install psrmcp  /  pipx install psrmcp
-
-psrmcp --init-config ~/.psrmcp.toml
-PSRMCP_CONFIG=~/.psrmcp.toml psrmcp
+pip install psrmcp        # Python ≥ 3.12; library + the psrmcp CLI entry point
+# or install the CLI standalone, without touching your current Python:
+uv tool install psrmcp    # or: pipx install psrmcp
 ```
 
-The pulsar software stack is installed separately (below); without it the server still starts and reports missing backends.
-
-### Run from source
+### 2. Initialize the config
 
 ```bash
-# 1. Install the pulsar software stack (optional; without it the server degrades
-#    gracefully and reports each missing backend via pulsar_environment)
-bash scripts/install_pulsar_stack.sh          # add --with-presto to also build PRESTO
+psrmcp --init-config ~/.psrmcp.toml    # writes the default config template; never overwrites an existing file
+```
 
-# 2. Set up the MCP server environment
+The server reads `~/.psrmcp.toml` by default — **no environment variables needed** (set `PSRMCP_CONFIG=<path>` or `--config <path>` only for a different location). Two entries are worth editing before first use:
+
+- `[data] read_roots` — the whitelist of directories the server may read;
+- `[backends]` — absolute paths to dspsr / tempo2 / psrcat (after installing the stack below, copy them from `~/Pulsar/env.sh` and `selfcheck.json`; the defaults are fine if the binaries are already on `PATH`).
+
+### 3. Connect an MCP client
+
+**Claude Code**, one line:
+
+```bash
+claude mcp add psrmcp -s user -- psrmcp
+```
+
+**OpenAI Codex CLI**:
+
+```bash
+codex mcp add psrmcp -- psrmcp
+```
+
+equivalent to this entry in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.psrmcp]
+command = "psrmcp"
+```
+
+**Other clients** (Claude Desktop and similar) use the generic JSON config:
+
+```json
+{
+  "mcpServers": {
+    "psrmcp": {
+      "command": "psrmcp"
+    }
+  }
+}
+```
+
+> - In a virtualenv, point `command` at the absolute `<venv>/bin/psrmcp` path.
+> - psrmcp speaks stdio only — the client spawns the process locally, so run the client on the **server that holds the data** (SSH in).
+> - Custom config path: add `"env": {"PSRMCP_CONFIG": "/path/to/psrmcp.toml"}` to the JSON (`claude mcp add ... -e PSRMCP_CONFIG=...`), or `env = { PSRMCP_CONFIG = "/path/to/psrmcp.toml" }` in Codex's TOML.
+
+### 4. Install the pulsar software stack (optional)
+
+The server starts without it: missing backends degrade gracefully and are reported one by one via `pulsar_environment`.
+
+```bash
+bash scripts/install_pulsar_stack.sh --dry-run   # preview every command, zero side effects
+bash scripts/install_pulsar_stack.sh             # full stack built from source into ~/Pulsar (~20–40 min)
+# optional: --with-presto also builds PRESTO
+```
+
+Afterwards, fill the absolute paths from `$PREFIX/env.sh` and `selfcheck.json` into `[backends]` — no need to `source env.sh`. Prerequisites, per-stage details and troubleshooting: [docs/INSTALL.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/INSTALL.md).
+
+### Run from source (uv)
+
+```bash
 uv sync
-
-# 3. Generate a default config and start (stdio)
 uv run psrmcp --init-config ~/.psrmcp.toml
-PSRMCP_CONFIG=~/.psrmcp.toml uv run psrmcp
 ```
 
-### Connect an MCP client (e.g. Claude Code / Claude Desktop)
+Point the client at the uv-managed entry point:
 
 ```json
 {
   "mcpServers": {
     "psrmcp": {
       "command": "uv",
-      "args": ["--directory", "/path/to/psrmcp", "run", "psrmcp"],
-      "env": {"PSRMCP_CONFIG": "~/.psrmcp.toml"}
+      "args": ["--directory", "/path/to/psrmcp", "run", "psrmcp"]
     }
   }
 }
 ```
-
-**Installed from PyPI** (`pip install psrmcp`), the entry point is the `psrmcp` command — or one line in Claude Code:
-
-```bash
-claude mcp add psrmcp -s user -e PSRMCP_CONFIG=$HOME/.psrmcp.toml -- psrmcp
-```
-
-```json
-{
-  "mcpServers": {
-    "psrmcp": {
-      "command": "psrmcp",
-      "env": {"PSRMCP_CONFIG": "/home/you/.psrmcp.toml"}
-    }
-  }
-}
-```
-
-> In a virtualenv, point `command` at `<venv>/bin/psrmcp`. psrmcp speaks stdio only — the client spawns the process locally, so run the client on the server that holds the data (SSH in). Missing backends degrade gracefully with per-item reasons.
 
 ### Small-model deployment (optional, `model_profile = "small"`)
 
@@ -133,7 +161,7 @@ Golden env vars: `PSRMCP_GOLDEN_ARCHIVE` (required, a folded archive), `PSRMCP_G
 
 ## Publishing to PyPI
 
-Automatic via CI (PyPI Trusted Publishing / OIDC — no long-lived tokens): [.github/workflows/publish.yml](https://github.com/zhangyazhou416/psrmcp/blob/main/.github/workflows/publish.yml) is the primary channel, [.gitlab-ci.yml](https://github.com/zhangyazhou416/psrmcp/blob/main/.gitlab-ci.yml) kept as a fallback.
+Automatic via CI (PyPI Trusted Publishing / OIDC — no long-lived tokens): [.github/workflows/publish.yml](https://github.com/zhangyazhou416/psrmcp/blob/main/.github/workflows/publish.yml).
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0    # a tag triggers build & upload (keep tag in sync with version)
@@ -143,7 +171,7 @@ One-time setup: register a pending publisher on pypi.org (Owner `zhangyazhou416`
 
 ## Status
 
-v0.1.0 — MVP (Phase 0–2): environment introspection, data discovery, catalog queries, archive inspect/convert/merge, dedispersion, RFI, standard profiles, TOA extraction, PINT timing fits and diagnostics.
+v0.1.8 — MVP (Phase 0–2): environment introspection, data discovery, catalog queries, archive inspect/convert/merge, dedispersion, quality-first RFI, standard profiles, TOA extraction, PINT timing fits and diagnostics. Recent additions: fuzzy intent matching and faster plans, actionable errors, per-stage reproducible pipeline scripts, and the full-capability small-model profile (`model_profile = "small"`).
 
 ## License
 

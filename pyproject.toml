@@ -5,7 +5,7 @@ description = "MCP server wrapping pulsar astronomy software (dspsr, psrchive, t
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "psrmcp contributors" }]
+authors = [{ name = "zhangyazhou" }]
 dependencies = [
     "mcp>=2.3,<3",
     "pydantic>=2.14,<3",
