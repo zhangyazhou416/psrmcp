@@ -39,8 +39,8 @@ jobs:
   unit-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: "3.12"
       - run: uv sync
@@ -53,10 +53,18 @@ jobs:
       id-token: write # required for Trusted Publishing (OIDC)
       contents: write # required to create the GitHub Release
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: "3.12"
+      - name: Verify pyproject version matches tag
+        run: |
+          VERSION="$(uv version --short)"
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "::error::pyproject version $VERSION does not match tag $TAG — bump pyproject.toml before tagging" >&2
+            exit 1
+          fi
       - run: uv build
       - uses: pypa/gh-action-pypi-publish@release/v1
       - name: Create GitHub Release
