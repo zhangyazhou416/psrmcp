@@ -342,7 +342,7 @@ async def test_profile_measure_subband_enhancements(ctx, registry, tmp_path, mon
         "archive": "4532_total.fits", "metrics": ["snr"], "generate_plot": True,
         "plot_type": "subbands", "plot_archives": ["*_total.fits"],
         "plot_layout": "combined", "plot_format": "svg", "plot_norm": "percentile",
-        "plot_shared_scale": True, "plot_colorbar": True,
+        "plot_shared_scale": True,
         "plot_overlay_weights": True, "plot_phase_range": [0.05, 0.35],
         "plot_output_name": "custom_name", "plot_dpi": 110,
         "plot_annotate": True, "standard_profile": "std.fits",

@@ -62,12 +62,12 @@ All plotting is handled by matplotlib inside the tools (no PGPLOT); every figure
 
 ### Multi-subband profiles
 
-`profile_measure(plot_type="subbands")` renders one panel per subband — summed profile strip above an `afmhot` phase-frequency image. Options include combined grid or separate figures, shared colour scale, external colour bar, channel-weight overlay, phase/off-pulse ranges, standard-profile overlay, S/N and FWHM annotations.
+`profile_measure(plot_type="subbands")` renders one panel per subband — summed profile strip above an `afmhot` phase-frequency image. Options include combined grid or separate figures, shared colour scale, channel-weight overlay, phase/off-pulse ranges, standard-profile overlay, S/N and FWHM annotations.
 
 | Combined multi-subband grid | Single subband detail |
 |:---:|:---:|
 | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/subbands_combined.png" alt="Combined multi-subband grid" width="620"/> | <img src="https://raw.githubusercontent.com/zhangyazhou416/psrmcp/main/docs/images/subband_single.png" alt="Single subband panel" width="300"/> |
-| All subbands in one figure grid | External colour bar, S/N, FWHM and channel-weight overlay |
+| All subbands in one figure grid | S/N, FWHM and channel-weight overlay |
 
 ### Polarization, RFI comparison and single pulses
 
@@ -93,7 +93,7 @@ All plotting is handled by matplotlib inside the tools (no PGPLOT); every figure
   <sub><b>Quality check summary</b> — compact metric table and severity-coloured issue list</sub>
 </p>
 
-> Demo images use the real J1932+1059 4532 MHz archive where applicable; the RFI before/after and histogram demos use synthetic data for illustration.
+> Demo images use real J0332+5434 multi-subband (4532–7732 MHz, NANSHAN) archives where applicable; the RFI before/after and histogram demos use synthetic data for illustration.
 
 ## Quick start
 

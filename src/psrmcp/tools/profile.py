@@ -619,7 +619,6 @@ async def _plot_subbands(
             norm=inp.plot_norm,
             basename=basename,
             shared_scale=inp.plot_shared_scale,
-            colorbar=inp.plot_colorbar,
             overlay_weights=inp.plot_overlay_weights,
             phase_range=tuple(inp.plot_phase_range) if inp.plot_phase_range else None,
             off_phase_range=(tuple(inp.plot_off_phase_range)

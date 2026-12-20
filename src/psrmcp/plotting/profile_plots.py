@@ -392,8 +392,8 @@ def _profile_snr_fwhm(panel: SubbandPanel, off_phase_range=None):
 
 
 def _draw_panel(ax_prof, ax_img, panel: SubbandPanel, norm: str, *, labeled: bool,
-                label_fontsize: float, shared_limits=None, colorbar: bool = False,
-                overlay_weights: bool = False, phase_range=None,
+                label_fontsize: float, shared_limits=None,
+                ax_weight=None, phase_range=None,
                 standard_profile: np.ndarray | None = None,
                 annotate: bool = True, off_phase_range=None) -> None:
     shown_full, ylo, yhi, weights, freqs = _ordered_image(panel, norm)
@@ -462,26 +462,21 @@ def _draw_panel(ax_prof, ax_img, panel: SubbandPanel, norm: str, *, labeled: boo
             ax.axes.xaxis.set_visible(False)
             ax.axes.yaxis.set_visible(False)
 
-    if overlay_weights and weights is not None and weights.size == nchan and nchan > 0:
+    if ax_weight is not None and weights is not None and weights.size == nchan and nchan > 0:
         w = np.asarray(weights, dtype=np.float64)
         w = np.where(np.isfinite(w), w, 0.0)
         wmax = float(np.max(w)) if w.size else 0.0
         if wmax > 0:
             w_norm = w / wmax
-            try:
-                ax_w = ax_img.inset_axes([0.92, 0.0, 0.06, 1.0])
-                ax_w.set_facecolor("none")
-                y_norm = (np.arange(nchan, dtype=np.float64) + 0.5) / nchan
-                ax_w.plot(w_norm, y_norm, color="#00e5ff", lw=0.6)
-                ax_w.set_xlim(0.0, 1.0)
-                ax_w.set_ylim(0.0, 1.0)
-                ax_w.set_xticks([])
-                ax_w.set_yticks([])
-                for spine in ax_w.spines.values():
-                    spine.set_visible(False)
-                ax_w.patch.set_alpha(0.0)
-            except Exception:  # noqa: BLE001 - inset axes is decorative
-                pass
+            y_norm = (np.arange(nchan, dtype=np.float64) + 0.5) / nchan
+            ax_weight.plot(w_norm, y_norm, color="#00e5ff", lw=0.6)
+            ax_weight.set_xlim(0.0, 1.05)
+            ax_weight.set_ylim(0.0, 1.0)
+            ax_weight.set_xticks([])
+            ax_weight.set_yticks([])
+            for spine in ax_weight.spines.values():
+                spine.set_visible(False)
+            ax_weight.patch.set_alpha(0.0)
 
     snr = fwhm = None
     if annotate or off_phase_range is not None:
@@ -520,7 +515,7 @@ def _draw_panel(ax_prof, ax_img, panel: SubbandPanel, norm: str, *, labeled: boo
 
 
 def _render_combined(panels: list[SubbandPanel], out_path: Path, *, norm: str,
-                     shared_limits=None, colorbar: bool = False,
+                     shared_limits=None,
                      overlay_weights: bool = False, phase_range=None,
                      standard_profile=None, annotate: bool = True,
                      off_phase_range=None, dpi: int = 150) -> None:
@@ -551,42 +546,36 @@ def _render_combined(panels: list[SubbandPanel], out_path: Path, *, norm: str,
             img_h = usable_h - prof_h
             prof_bottom = cell_bottom + pad_y + img_h + inner_gap
             img_bottom = cell_bottom + pad_y
-            if colorbar:
-                cbar_w = ax_w * 0.05
-                cbar_gap = ax_w * 0.025
-                main_w = ax_w - cbar_w - cbar_gap
+            ax_weight = None
+            if overlay_weights:
+                w_w = ax_w * 0.07
+                w_gap = ax_w * 0.02
+                main_w = ax_w - w_w - w_gap
+                ax_weight = fig.add_axes([ax_left + main_w + w_gap, img_bottom,
+                                          w_w, img_h])
             else:
-                cbar_w = cbar_gap = 0.0
                 main_w = ax_w
             ax_prof = fig.add_axes([ax_left, prof_bottom, main_w, prof_h])
             ax_img = fig.add_axes([ax_left, img_bottom, main_w, img_h])
-            im = _draw_panel(ax_prof, ax_img, panel, norm, labeled=False,
-                             label_fontsize=11, shared_limits=shared_limits,
-                             colorbar=False, overlay_weights=overlay_weights,
-                             phase_range=phase_range, standard_profile=standard_profile,
-                             annotate=annotate, off_phase_range=off_phase_range)
-            if colorbar and im is not None:
-                try:
-                    cax = fig.add_axes([ax_left + main_w + cbar_gap, img_bottom,
-                                        cbar_w, img_h])
-                    cb = fig.colorbar(im, cax=cax)
-                    cb.ax.tick_params(labelsize=6, length=2, pad=1)
-                except Exception:  # noqa: BLE001
-                    pass
+            _draw_panel(ax_prof, ax_img, panel, norm, labeled=False,
+                        label_fontsize=11, shared_limits=shared_limits,
+                        ax_weight=ax_weight,
+                        phase_range=phase_range, standard_profile=standard_profile,
+                        annotate=annotate, off_phase_range=off_phase_range)
         fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight", pad_inches=0.05)
     finally:
         plt.close(fig)
 
 
 def _render_single(panel: SubbandPanel, out_path: Path, *, norm: str,
-                   shared_limits=None, colorbar: bool = False,
+                   shared_limits=None,
                    overlay_weights: bool = False, phase_range=None,
                    standard_profile=None, annotate: bool = True,
                    off_phase_range=None, dpi: int = 150) -> None:
     fig = plt.figure(figsize=(7.5, 7.0))
     try:
         left = 0.12
-        right = 0.90 if colorbar else 0.97
+        right = 0.90 if overlay_weights else 0.97
         bottom, top = 0.10, 0.95
         gap = 0.03
         total_h = top - bottom - gap
@@ -594,18 +583,14 @@ def _render_single(panel: SubbandPanel, out_path: Path, *, norm: str,
         img_h = total_h - prof_h
         ax_img = fig.add_axes([left, bottom, right - left, img_h])
         ax_prof = fig.add_axes([left, bottom + img_h + gap, right - left, prof_h])
-        im = _draw_panel(ax_prof, ax_img, panel, norm, labeled=True, label_fontsize=14,
-                         shared_limits=shared_limits, colorbar=False,
-                         overlay_weights=overlay_weights, phase_range=phase_range,
-                         standard_profile=standard_profile, annotate=annotate,
-                         off_phase_range=off_phase_range)
-        if colorbar and im is not None:
-            try:
-                cax = fig.add_axes([right + 0.015, bottom, 0.025, img_h])
-                cb = fig.colorbar(im, cax=cax)
-                cb.ax.tick_params(labelsize=8)
-            except Exception:  # noqa: BLE001
-                pass
+        ax_weight = None
+        if overlay_weights:
+            ax_weight = fig.add_axes([right + 0.015, bottom, 0.035, img_h])
+        _draw_panel(ax_prof, ax_img, panel, norm, labeled=True, label_fontsize=14,
+                    shared_limits=shared_limits,
+                    ax_weight=ax_weight, phase_range=phase_range,
+                    standard_profile=standard_profile, annotate=annotate,
+                    off_phase_range=off_phase_range)
         fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight", pad_inches=0.05)
     finally:
         plt.close(fig)
@@ -620,7 +605,6 @@ def plot_subband_profiles(
     norm: str = "raw",
     basename: str = "profile",
     shared_scale: bool = False,
-    colorbar: bool = False,
     overlay_weights: bool = False,
     phase_range=None,
     off_phase_range=None,
@@ -667,7 +651,7 @@ def plot_subband_profiles(
     out.mkdir(parents=True, exist_ok=True)
     base = re.sub(r"[^A-Za-z0-9+._-]+", "_", str(basename)).strip("._-") or "profile"
     paths: list[Path] = []
-    common = dict(norm=norm, shared_limits=shared_limits, colorbar=colorbar,
+    common = dict(norm=norm, shared_limits=shared_limits,
                   overlay_weights=overlay_weights, phase_range=phase_range,
                   standard_profile=standard_profile, annotate=annotate,
                   off_phase_range=off_phase_range, dpi=dpi)

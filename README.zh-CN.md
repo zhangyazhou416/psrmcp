@@ -61,12 +61,12 @@
 
 ### 多子带轮廓图
 
-`profile_measure(plot_type="subbands")` 为每个子带绘制一个面板——上方脉冲轮廓条，下方 afmhot 相位-频率图。支持合并网格或分开多图、共享色标、外置 colorbar、通道权重叠加、相位/off-pulse 区间、标准轮廓叠加、S/N 与 FWHM 标注。
+`profile_measure(plot_type="subbands")` 为每个子带绘制一个面板——上方脉冲轮廓条，下方 afmhot 相位-频率图。支持合并网格或分开多图、共享色标、通道权重叠加、相位/off-pulse 区间、标准轮廓叠加、S/N 与 FWHM 标注。
 
 | 多子带合并网格 | 单个子带细节 |
 |:---:|:---:|
 | <img src="docs/images/subbands_combined.png" alt="多子带合并网格图" width="620"/> | <img src="docs/images/subband_single.png" alt="单个子带面板" width="300"/> |
-| 所有子带画在同一张网格图里 | 外置 colorbar、S/N、FWHM 与通道权重叠加 |
+| 所有子带画在同一张网格图里 | S/N、FWHM 与通道权重叠加 |
 
 ### 极化、RFI 前后对比与单脉冲图
 
@@ -92,7 +92,7 @@
   <sub><b>质量检查摘要</b> — 紧凑指标表与按严重级别着色的 issue 列表</sub>
 </p>
 
-> 示例图在适用处使用真实 J1932+1059 4532 MHz 数据；RFI 前后对比与直方图示例使用合成数据作示意。
+> 示例图在适用处使用真实 J0332+5434 多子带（4532–7732 MHz，NANSHAN）数据；RFI 前后对比与直方图示例使用合成数据作示意。
 
 ## 快速开始
 

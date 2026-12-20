@@ -2255,15 +2255,9 @@ Identical envelope to `catalog_search` (§5.3): `CatalogSearchResult` with `reco
       "title": "Plot Shared Scale",
       "type": "boolean"
     },
-    "plot_colorbar": {
-      "default": false,
-      "description": "Draw colour bars on subband phase-frequency images.",
-      "title": "Plot Colorbar",
-      "type": "boolean"
-    },
     "plot_overlay_weights": {
       "default": false,
-      "description": "Overlay each subband's normalized channel weights on its profile.",
+      "description": "Plot each subband's normalized channel weights in a strip beside its phase-frequency image.",
       "title": "Plot Overlay Weights",
       "type": "boolean"
     },

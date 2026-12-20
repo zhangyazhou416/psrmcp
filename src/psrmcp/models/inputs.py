@@ -689,11 +689,10 @@ class ProfileMeasureInput(BaseModel):
     plot_shared_scale: bool = Field(
         default=False,
         description="Use one common colour scale across all subband panels.")
-    plot_colorbar: bool = Field(
-        default=False, description="Draw colour bars on subband phase-frequency images.")
     plot_overlay_weights: bool = Field(
         default=False,
-        description="Overlay each subband's normalized channel weights on its profile.")
+        description="Plot each subband's normalized channel weights in a strip "
+                    "beside its phase-frequency image.")
     plot_phase_range: list[float] | None = Field(
         default=None, min_length=2, max_length=2,
         description="Zoom phase range [start, end] in turns (0..1) for profile plots.")
@@ -713,7 +712,7 @@ class ProfileMeasureInput(BaseModel):
     @model_validator(mode="after")
     def _check_subband_plot(self) -> "ProfileMeasureInput":
         sub_only = {"plot_archives", "plot_layout", "plot_norm", "plot_n_subbands",
-                    "plot_shared_scale", "plot_colorbar", "plot_overlay_weights"}
+                    "plot_shared_scale", "plot_overlay_weights"}
         shares_sub = {"plot_format", "plot_phase_range", "plot_off_phase_range",
                       "plot_output_name", "plot_dpi", "plot_annotate"}
         if self.plot_type != "subbands":
