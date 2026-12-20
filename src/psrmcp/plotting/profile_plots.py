@@ -433,6 +433,16 @@ def _draw_panel(ax_prof, ax_img, panel: SubbandPanel, norm: str, *, labeled: boo
     ax_prof.plot(x, profile, linewidth=0.8, color="black",
                  label="profile" if labeled else None)
     ax_prof.set_xlim(x_lo, x_hi)
+    # Reserve headroom above the pulse peak so the corner annotations live in
+    # empty space and never cover the profile maximum, whatever its phase.
+    plot_min = float(np.nanmin(profile))
+    plot_max = float(np.nanmax(profile))
+    if standard_profile is not None:
+        plot_max = max(plot_max, 1.0)
+    if not np.isfinite(plot_max) or plot_max <= plot_min:
+        plot_max = plot_min + 1.0
+    span = plot_max - plot_min
+    ax_prof.set_ylim(plot_min - 0.06 * span, plot_max + 0.55 * span)
     im = ax_img.imshow(shown.T, aspect="auto", cmap=matplotlib.colormaps["afmhot"],
                        origin="lower", extent=(x_lo, x_hi, ylo, yhi),
                        vmin=vmin, vmax=vmax)
@@ -488,17 +498,21 @@ def _draw_panel(ax_prof, ax_img, panel: SubbandPanel, norm: str, *, labeled: boo
     if annotate and snr is not None:
         label += f"  S/N={snr:.1f}"
 
-    # Place the frequency label in the top corner away from the pulse peak so
-    # it never covers the profile maximum (e.g. a peak near phase 0.1).
-    disp_prof = profile
-    npts = max(1, disp_prof.size)
-    edge = max(1, int(0.25 * npts))
-    left_max = float(np.nanmax(disp_prof[:edge])) if np.isfinite(disp_prof[:edge]).any() else -np.inf
-    right_max = float(np.nanmax(disp_prof[-edge:])) if np.isfinite(disp_prof[-edge:]).any() else -np.inf
-    if left_max <= right_max:
-        label_x, label_ha = 0.02, "left"
+    # Single detail figures flip the label to the corner away from the pulse
+    # peak so it never covers the profile maximum; grid panels keep a fixed
+    # position so labels line up across subbands.
+    if labeled:
+        disp_prof = profile
+        npts = max(1, disp_prof.size)
+        edge = max(1, int(0.25 * npts))
+        left_max = float(np.nanmax(disp_prof[:edge])) if np.isfinite(disp_prof[:edge]).any() else -np.inf
+        right_max = float(np.nanmax(disp_prof[-edge:])) if np.isfinite(disp_prof[-edge:]).any() else -np.inf
+        if left_max <= right_max:
+            label_x, label_ha = 0.02, "left"
+        else:
+            label_x, label_ha = 0.98, "right"
     else:
-        label_x, label_ha = 0.98, "right"
+        label_x, label_ha = 0.02, "left"
     ax_prof.text(label_x, 0.90, label, transform=ax_prof.transAxes,
                  ha=label_ha, va="top", fontsize=label_fontsize, fontweight="bold")
     if labeled and panel.src_name and panel.src_name != "UNKNOWN":
