@@ -24,6 +24,7 @@ from .tools import (
     data as tools_data,
     dedispersion as tools_dedispersion,
     pipeline as tools_pipeline,
+    presto as tools_presto,
     profile as tools_profile,
     rfi as tools_rfi,
     rmfit as tools_rmfit,
@@ -42,7 +43,7 @@ _TOOL_MODULES = (
     tools_system, tools_data, tools_catalog, tools_archive,
     tools_dedispersion, tools_rfi, tools_profile, tools_singlepulse,
     tools_rmfit, tools_calibration, tools_timing, tools_timing_pipeline,
-    tools_pipeline, tools_workflow, tools_advisor, tools_session, tools_artifacts,
+    tools_pipeline, tools_presto, tools_workflow, tools_advisor, tools_session, tools_artifacts,
 )
 
 
@@ -78,7 +79,10 @@ _STANDARD_INSTRUCTIONS = (
     "for confirmation before any state-changing tool.\n"
     "- After confirmation run workflow_run(plan_id=...): do not re-type the steps and do not "
     "process batches file by file (plans run in parallel).\n"
-    "- A returned job_id -> job_get(wait_s=30).\n\n"
+    "- A returned job_id -> job_get(wait_s=30).\n"
+    "- SEARCH MODE (.fil/.fits search, candidates, single pulses) -> search_mode_process(input, dm) "
+    "or plan_processing(goal='search_mode'); PRESTO tools: presto_rfifind/prepdata/accelsearch/"
+    "single_pulse_search/prepfold.\n\n"
     "DEFAULTS BUILT INTO THE TOOLS: RFI QUALITY-FIRST DEFAULT = rfi_scan then rfi_clean "
     "(zero_channels=scan.suggested_mask.channels); never tscrunch before cleaning.\n\n"
     "Tool responses end with the exact reproduction commands: do not repeat them per step; "
@@ -104,8 +108,9 @@ _SMALL_INSTRUCTIONS = (
     "confirm or modify the plan and WAIT.\n"
     "4. After confirmation call run_plan(plan_id='plan_...'), then quality_check(archive=<final "
     "artifact id>) and report the key numbers (S/N, dimensions, issues).\n"
-    "5. A returned job_id -> job_get(job_id, wait_s=30).\n"
-    "6. When arguments are rejected, fix every listed error in one retry.\n\n"
+    "5. Search mode (.fil/.fits) -> search_mode_process(input, dm) or plan_processing(goal='search_mode').\n"
+    "6. A returned job_id -> job_get(job_id, wait_s=30).\n"
+    "7. When arguments are rejected, fix every listed error in one retry.\n\n"
     "Tool responses end with the exact reproduction commands: do not repeat them per step; "
     "summarise the results and give the commands once at the end."
 )
@@ -118,7 +123,7 @@ def _build_instructions(cfg) -> str:
 
 
 def create_server(cfg: Config):
-    """Assemble the low-level MCP Server with all 45 tools / resources / prompts.
+    """Assemble the low-level MCP Server with all 51 tools / resources / prompts.
 
     SDK >= 2 takes handler callables in the constructor (the decorator API is
     gone): on_list_tools / on_call_tool / on_list_resources / on_read_resource /
@@ -203,7 +208,8 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        process_dir = "processed"   # processed/ in Claude launch dir (PWD/CLAUDE_PROJECT_DIR); absolute overrides; "" disables
+        process_dir = "processed"   # relative -> processed_<YYYYMMDD-HHMMSS>_<sid>/ in launch dir; absolute exact; "" disables
+        process_dir_unique = true   # suffix relative process_dir per session so groups never mix
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2
@@ -221,6 +227,9 @@ def _init_config_template() -> str:
         psrchive_bin = ""
         tempo2 = "tempo2"
         psrcat = "psrcat"
+        presto_bin = ""          # PRESTO bin directory (prepfold/accelsearch/rfifind); empty probes PATH
+        presto_python = ""       # Python interpreter that can import the presto package (single_pulse_search.py)
+        presto_enabled = true
         pint_enabled = true
         tempo2_enabled = true
 

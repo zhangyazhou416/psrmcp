@@ -9,7 +9,7 @@
 1. **自然语言驱动(推荐)**:接入 Claude Code / Claude Desktop 后,直接用中文描述需求,AI 自动选择并串联工具;
 2. **直接调用**:文中同时给出每个工具的参数示例,方便在其他 MCP 客户端或脚本中精确调用。
 
-前置阅读:[FEATURES.md](FEATURES.md)(能做什么、45 个工具一览);逐字段 Schema 见 [TOOLS.md](TOOLS.md)。
+前置阅读:[FEATURES.md](FEATURES.md)(能做什么、52 个工具一览);逐字段 Schema 见 [TOOLS.md](TOOLS.md)。
 
 ## 1. 安装
 
@@ -39,7 +39,8 @@ uv run psrmcp --init-config ~/.psrmcp.toml      # 生成带注释的默认配置
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # 产物/任务库落点;job_timeout_s 控制单任务超时
-process_dir = "processed"           # Claude 启动目录下的 ./processed(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd):summary.md/steps/artifacts/reproduction.sh(空字符串关闭)
+process_dir = "processed"           # 相对路径 -> 会话唯一 processed_<YYYYMMDD-HHMMSS>_<sid>/(在 Claude 启动目录 PWD/CLAUDE_PROJECT_DIR,否则服务 cwd);绝对路径原样;空字符串关闭
+process_dir_unique = true            # false 保持相对路径原名
 language = "auto"                   # 流程图语言:auto | zh | en
 
 [data]
@@ -64,7 +65,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 要点:
 
 - **read_roots 是唯一的数据库入口**,所有工具的路径参数都解析到这些目录之内,`..`、绝对路径、symlink 逃逸一律被拒(`E_PATH_DENIED`);
-- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认 Claude 启动目录下的 `./processed/`(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd)):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
+- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认按会话唯一 `./processed_<YYYYMMDD-HHMMSS>_<sid>/`,位于 Claude 启动目录 PWD/CLAUDE_PROJECT_DIR,否则服务 cwd;`process_dir_unique=false` 关闭后缀):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
 
 ## 2. 接入 AI 客户端
 
@@ -303,5 +304,5 @@ PSRMCP_CONFIG=$PWD/config.toml uv run python scripts/live_check.py
 
 - [FEATURES.md](FEATURES.md) — 功能总览
 - [DESIGN.md](DESIGN.md) — 架构与执行模型
-- [TOOLS.md](TOOLS.md) — 45 个工具的完整 JSON Schema 契约
+- [TOOLS.md](TOOLS.md) — 52 个工具的完整 JSON Schema 契约
 - [INSTALL.md](INSTALL.md) — 软件栈一键安装详解

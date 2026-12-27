@@ -171,7 +171,7 @@ _DOCS: dict[str, str] = {
         "}\n"
         "```\n"
         "- Process files: psrmcp automatically updates the process directory (default "
-        "`./processed/` in the Claude launch directory (PWD/CLAUDE_PROJECT_DIR, else "
+        "`./processed_<YYYYMMDD-HHMMSS>_<sid>/` in the Claude launch directory (PWD/CLAUDE_PROJECT_DIR, else "
         "server cwd), config: `[server] "
         "process_dir`, absolute overrides, empty disables) "
 
@@ -201,6 +201,47 @@ _DOCS: dict[str, str] = {
 }
 
 
+_DOCS["search_mode"] = """# PRESTO search-mode pipeline (targeted or blind DM search)
+
+Input is search-mode raw data: .fil (SIGPROC filterbank) or .fits (PSRFITS).
+Pass `dm=<pc cm^-3>` for a fast single-DM targeted search, or omit `dm` and set
+`dm_min`/`dm_max`/`dm_step` (step auto-computed DDplan-style from the data
+header when omitted) for a blind search: prepsubband builds the DM trial grid,
+each trial is searched with accelsearch + single_pulse_search, candidates are
+aggregated/deduped by sigma, the best candidate is folded at its DM and the
+candidate plot is generated. `max_dm_trials` caps the grid (auto coarsens +
+warns; explicit dm_step over the cap is rejected).
+
+## One-call composite
+`search_mode_process(input=<.fil/.fits>, dm=<pc cm^-3>)` runs:
+1. `presto_rfifind` (optional, use_rfifind=true) -> binary .mask + parsed zap summary
+2. `presto_prepdata` (input, dm, mask) -> .dat + .inf time series
+3. `presto_accelsearch` (dat, inf) -> candidates + binary .cand file
+4. `presto_single_pulse_search` (dat, inf) -> .singlepulse events
+5. `presto_prepfold` (input, dm, accel_file=.cand, accel_cand=N, inf=.inf) -> .pfd + .bestprof + candidate PNG (from .pfd.ps via Ghostscript + pdftoppm; .ps kept as ps_artifact)
+
+Per-step statuses are reported; completed steps survive a later failure.
+
+## Fine-grained tools
+- `presto_rfifind`: mask artifact (for prepdata/prepfold mask=...). Its companion .stats
+  file is stored beside the mask so PRESTO can compute padding values.
+- `presto_prepdata`: dedisperse/downsample to .dat/.sdat + .inf (-nobary by default).
+- `presto_accelsearch`: Fourier/acceleration search; `zmax=0` fast periodic search,
+  `zmax>0` (e.g. 200) acceleration search for binary pulsars. Returns candidates sorted
+  by sigma, `accel_file_artifact` (binary .cand) and `cands.best_candidate`.
+- `presto_single_pulse_search`: threshold on single pulses; events sorted by sigma.
+- `presto_prepfold`: fold a known period (period_s/period_dot) or a candidate
+  (accel_file + accel_cand + inf); returns .pfd archive, .bestprof stats and candidate PNG
+  (`.ps` kept as ps_artifact).
+- `presto_candidate_plot`: generate a candidate diagnostic PNG/PDF from a folded
+  `.pfd` and/or `.bestprof`; reuses PRESTO's `.pfd.ps` plot or renders a matplotlib
+  best-profile + statistics fallback.
+
+Barycentering uses classic tempo (`barycenter=true` / `topocentric=false`) and is off
+by default (-nobary/-topo). Use plan_processing(goal='search_mode') to generate a
+workflow_run plan with these steps.
+"""
+
 _DOCS["handbook"] = """# Pulsar data processing handbook (expert playbook)
 
 Golden loop for complex tasks: **plan_processing** (validated step plan for the goal and
@@ -226,7 +267,7 @@ one metadata/RFI scan) execute directly without planning.
 narrate each step: before every tool call give the step number/total, purpose
 and expected output; after the response summarize what happened and what is
 next. Do not run several state-changing tools in a silent batch. psrmcp
-automatically writes a human-readable process directory (default `processed/` in
+automatically writes a human-readable process directory (default unique `processed_<timestamp>_<sid>/` in
 the Claude launch directory — PWD/CLAUDE_PROJECT_DIR, else server cwd; config
 `[server] process_dir`: relative resolves there, absolute overrides, empty disables) after
 every tool call: `summary.md` (structure, per-step explanations, final summary,

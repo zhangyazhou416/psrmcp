@@ -1,0 +1,98 @@
+{
+  "additionalProperties": false,
+  "description": "PRESTO single_pulse_search.py: search a dedispersed time series for\nsingle pulses (output .singlepulse table + structured events).",
+  "properties": {
+    "dat": {
+      "description": "Dedispersed time series (.dat/.sdat) artifact or path",
+      "title": "Dat",
+      "type": "string"
+    },
+    "inf": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Matching .inf artifact/path; required when dat is an artifact ID",
+      "title": "Inf"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "threshold": {
+      "default": 5.0,
+      "description": "Detection threshold in sigma (-t)",
+      "maximum": 50.0,
+      "minimum": 1.0,
+      "title": "Threshold",
+      "type": "number"
+    },
+    "maxwidth_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Max boxcar width in seconds (-m)",
+      "title": "Maxwidth S"
+    },
+    "fast": {
+      "default": false,
+      "description": "Use faster de-trending (-f)",
+      "title": "Fast",
+      "type": "boolean"
+    },
+    "nobadblocks": {
+      "default": false,
+      "description": "Do not discard bad blocks (-b)",
+      "title": "Nobadblocks",
+      "type": "boolean"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "dat"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_single_pulse_search.input.json"
+}

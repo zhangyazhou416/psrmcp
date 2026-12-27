@@ -21,6 +21,7 @@ class ServerConfig:
     port: int = 8765
     workspace: Path = Path("~/.psrmcp/workspace")
     process_dir: str = "processed"  # relative to launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); "" disables
+    process_dir_unique: bool = True  # relative process_dir gets a per-session suffix (processed_<time>_<sid>)
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
@@ -41,6 +42,9 @@ class BackendsConfig:
     psrchive_bin: str | None = None
     tempo2: str | None = None
     psrcat: str | None = None
+    presto_bin: str | None = None
+    presto_python: str | None = None
+    presto_enabled: bool = True
     pint_enabled: bool = True
     tempo2_enabled: bool = True
 
@@ -124,6 +128,7 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("port", "port"),
             ("workspace", "workspace"),
             ("process_dir", "process_dir"),
+            ("process_dir_unique", "process_dir_unique"),
             ("long_job_threshold_s", "long_job_threshold_s"),
             ("job_timeout_s", "job_timeout_s"),
             ("max_concurrent_jobs", "max_concurrent_jobs"),
@@ -160,14 +165,15 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
     if not isinstance(section, dict):
         bad("[backends] must be a table")
     else:
-        for key in ("dspsr", "psrchive_bin", "tempo2", "psrcat"):
+        for key in ("dspsr", "psrchive_bin", "tempo2", "psrcat",
+                    "presto_bin", "presto_python"):
             if key in section:
                 v = section[key]
                 if v is not None and not isinstance(v, str):
                     bad(f"backends.{key} must be a string or null")
                 else:
                     setattr(cfg.backends, key, Path(v).expanduser() if v else None)
-        for key in ("pint_enabled", "tempo2_enabled"):
+        for key in ("presto_enabled", "pint_enabled", "tempo2_enabled"):
             if key in section:
                 _set(section, key, key, cfg.backends, bad)
 

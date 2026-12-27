@@ -27,7 +27,7 @@ An MCP Server that wraps astronomy tools such as `dspsr`, `psrchive`, `PINT`, `t
 
 - No arbitrary shell access / arbitrary CLI flag passthrough
 - No real-time observation control
-- No search-mode single-pulse pipeline for now (PRESTO, heimdall, etc.; can be extended later)
+- Search-mode processing covers PRESTO (rfifind/prepdata/accelsearch/single_pulse_search/prepfold and the composite search_mode_process); heimdall and other search suites can be extended later
 - No polarization calibration or flux calibration for now (depends on the specific observing system; deferred to a later phase)
 - Does not replace expert scientific judgment
 
@@ -51,7 +51,7 @@ auditable, safe and portable service:
   shell), never overwriting inputs, immutable workspace artifacts, quotas,
   rlimits, timeouts, process-group cancellation and trash-based deletion.
   Ad-hoc scripts can write anywhere or accidentally modify raw observations.
-- **Encoded domain contracts**: 45 schema-validated tools with uniform
+- **Encoded domain contracts**: 52 schema-validated tools with uniform
   errors/warnings; empirically verified flag/parser contracts for
   dspsr/PSRCHIVE/tempo2/PINT; task-level tools plus an expert layer
   (`plan_processing`, `quality_check`, `session_summary`, `pipeline_reduce`,
@@ -458,7 +458,8 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # ./processed in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); absolute overrides; "" disables
+process_dir = "processed"   # relative gets a per-session suffix: ./processed_<YYYYMMDD-HHMMSS>_<sid>/ in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); absolute exact; "" disables
+process_dir_unique = true   # set false to keep the exact relative directory name
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

@@ -6,7 +6,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 
 设计原则:**面向任务、参数受控、结果结构化、全程可追溯**(架构见 [DESIGN.md](DESIGN.md),逐工具 Schema 见 [TOOLS.md](TOOLS.md))。
 
-## 五个后端
+## 六个后端
 
 | 后端 | 作用 |
 |---|---|
@@ -15,16 +15,17 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 | tempo2 | 脉冲星计时(星历、相位预测) |
 | psrcat | ATNF 脉冲星星表本地查询与星历导出 |
 | PINT | Python 计时拟合与残差分析 |
+| PRESTO | 搜索模式流程:RFI 掩膜(rfifind)、消色散(prepdata)、周期/加速搜索(accelsearch)、单脉冲搜索(single_pulse_search)、候选折叠(prepfold) |
 
 后端缺失时服务器不崩溃:`pulsar_environment` 逐个报告 available/reason,依赖缺失后端的工具返回 `E_ENV_MISSING` 与提示。
 
-## 45 个工具(按处理链路分组)
+## 52 个工具(按处理链路分组)
 
 **环境与数据发现**
 
 | 工具 | 作用 |
 |---|---|
-| `pulsar_environment` | 五后端版本探测与可用性自检,报告 workspace/limits |
+| `pulsar_environment` | 六后端版本探测与可用性自检,报告 workspace/limits |
 | `data_find` | 在 read_roots 白名单目录中扫描识别观测数据(filterbank / PSRFITS / archive) |
 
 **星表与星历**
@@ -53,6 +54,18 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 | 工具 | 作用 |
 |---|---|
 | `dedisperse` ⏱ | dspsr 折叠,完整暴露 dspsr 选项集(滤波器组 `-F N:D`、GPU `-cuda`、线程、内存限制、谱峰度 RFI、循环谱、检测、折叠、时间划分、输出版本选项);DM 取自星历文件或 `dm_override`,星历可由 artifact ID 或脉冲星名自动解析;多输出 archive 全部返回 |
+
+**搜索模式(PRESTO)**
+
+| 工具 | 用途 |
+|---|---|
+| `presto_rfifind` ⏱ | 搜索模式 .fil/.fits 数据的时间/频率 RFI 掩膜(二进制 .mask + 解析后的 zap 摘要 + PS 图) |
+| `presto_prepdata` ⏱ | 按给定 DM 消色散/降采样为时间序列(.dat/.sdat + .inf),可应用 mask、降采样或去零 DM |
+| `presto_accelsearch` ⏱ | 时间序列的傅里叶/加速搜索;返回按 sigma 排序的候选、JSON 候选产物及用于折叠的二进制 .cand 文件 |
+| `presto_single_pulse_search` ⏱ | 时间序列单脉冲搜索;返回按 sigma 排序的事件与原始 .singlepulse 表 |
+| `presto_prepfold` ⏱ | 折叠原始数据或候选(accel_file + accel_cand + inf)或已知周期;返回 .pfd archive、.bestprof 统计与候选诊断图(经 Ghostscript + pdftoppm 转 PNG,另保留 .ps) |
+| `presto_candidate_plot` | 从 `.pfd` 和/或 `.bestprof` 生成候选诊断 PNG/PDF:优先复用 PRESTO `.pfd.ps` 候选图,否则用 matplotlib 绘制最佳轮廓与统计信息 |
+| `search_mode_process` ⏱ | 一键组合流程:rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold 最优候选,带每步状态。省略 `dm` 为 DM 盲搜:prepsubband 扫 DM 网格(按数据头自动步长)、逐 DM 搜索、按 sigma 汇总去重、折叠最优候选并生成候选图 |
 
 **射频干扰(RFI)**
 
@@ -86,7 +99,7 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 | `pipeline_reduce` ⏱ | 一次调用完成归约:inspect -> 折叠(dspsr)-> RFI 扫描/自动消噪 -> 标准轮廓 -> 测量;逐步报告状态与产物,失败时保留已完成步骤以便重试 |
 | `pipeline_timing` ⏱ | 多档案计时流水线:星历 -> 标准轮廓 -> 每档案 pat TOA 提取 -> toa_merge -> timing_fit -> timing_diagnose;单档案失败可容忍 |
 | `workflow_run` ⏱ | 通用有序多工具工作流:步骤间用 ${id.path} 占位符串接产物/结果;`foreach` 支持 `parallel=true` + `max_concurrency` 及逐项 `steps` 子工作流;失败即中止链条,已完成步骤仍保留 |
-| 过程记录 | 每次工具调用自动镜像到可读过程目录(`process_dir`,默认 Claude 启动目录下 `./processed/`(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd)):`summary.md`、`structure.md`、`process.jsonl`、`steps/NNN_<tool>.md`、`scripts/` 按流水线阶段拆分的可复现脚本(merge/scan/zap/clean/transform/compare/verify;`run_flow.py` 顺序运行,`--skip-verify` 跳过元数据校验)、`artifacts/` 可读文件名软链接、`work/` 临时目录软链接与 `reproduction.sh`(路径引用 `processed/` 软链接,不暴露内部 ID) |
+| 过程记录 | 每次工具调用自动镜像到可读过程目录(`process_dir`,默认按会话唯一 `./processed_<YYYYMMDD-HHMMSS>_<sid>/`(Claude 启动目录 PWD/CLAUDE_PROJECT_DIR,否则服务 cwd);`process_dir_unique=false` 保持 `./processed/`):`summary.md`、`structure.md`、`process.jsonl`、`steps/NNN_<tool>.md`、`scripts/` 按流水线阶段拆分的可复现脚本(merge/scan/zap/clean/transform/compare/verify;`run_flow.py` 顺序运行,`--skip-verify` 跳过元数据校验)、`artifacts/` 可读文件名软链接、`work/` 临时目录软链接与 `reproduction.sh`(路径引用 `processed/` 软链接,不暴露内部 ID) |
 | `workflow_resume` ⏱ | 从失败/跳过的步骤继续已停止的 workflow_run,保留已完成结果;step_args 可在续跑前为某步骤合并新参数 |
 | `plan_processing` | 专家规划器:检查输入并为目标(fold/reduce/timing/polarization/…)返回可直接执行的 workflow_run 步骤计划,附理由、校验点与建议 |
 | `quality_check` | archive 质量评估:S/N、维度、RFI 离群比例、标准轮廓卡方、par DM 一致性、TOA 数;返回问题与下一步建议 |
@@ -145,5 +158,5 @@ timing_diagnose      诊断:离群 TOA、是否需要 DMX/JUMP
 
 - [TUTORIAL.md](TUTORIAL.md) — 使用教程(从安装到完整处理链实战)
 - [DESIGN.md](DESIGN.md) — 架构与执行模型
-- [TOOLS.md](TOOLS.md) — 45 个工具的完整 JSON Schema 契约
+- [TOOLS.md](TOOLS.md) — 52 个工具的完整 JSON Schema 契约
 - [INSTALL.md](INSTALL.md) — 软件栈一键安装

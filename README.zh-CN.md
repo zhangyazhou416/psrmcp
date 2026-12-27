@@ -2,14 +2,14 @@
 
 [English](README.md) | 简体中文
 
-把脉冲星天文软件链(dspsr / psrchive / tempo2 / psrcat / PINT)封装成 MCP(Model Context Protocol)Server:面向任务的工具、参数受控、结果结构化、全程可追溯。
+把脉冲星天文软件链(dspsr / psrchive / tempo2 / psrcat / PINT,可选 PRESTO 搜索模式流程)封装成 MCP(Model Context Protocol)Server:面向任务的工具、参数受控、结果结构化、全程可追溯。
 
 仓库:<https://github.com/zhangyazhou416/psrmcp>
 
-- 功能总览:[docs/FEATURES-zh.md](docs/FEATURES-zh.md)(能做什么、45 个工具一览)
+- 功能总览:[docs/FEATURES-zh.md](docs/FEATURES-zh.md)(能做什么、52 个工具一览)
 - 使用教程:[docs/TUTORIAL-zh.md](docs/TUTORIAL-zh.md)(安装配置、接入客户端、完整处理链实战)
 - 设计方案:[docs/DESIGN-zh.md](docs/DESIGN-zh.md)
-- 工具契约:[docs/TOOLS-zh.md](docs/TOOLS-zh.md)(45 个工具的输入/输出 Schema)
+- 工具契约:[docs/TOOLS-zh.md](docs/TOOLS-zh.md)(52 个工具的输入/输出 Schema)
 - 一键安装脉冲星软件栈(独立仓库):[pulsar-installer](https://github.com/zhangyazhou416/pulsar-installer) —— 还没安装脉冲星软件的,可以用它把整套软件(dspsr / psrchive / tempo2 / pgplot / psrcat / ...)从源码一键装进 `~/Pulsar`
 
 ## 为什么需要 psrmcp?
@@ -34,7 +34,7 @@
 
 - **可复现与可追溯**：精确 argv、工作目录、环境变量、退出码、耗时、后端版本、参数快照、artifact 的 sha256 与父子关系、终端 `调用流程` / `复现命令` / `处理流程` 输出、`pulsar://calls`，以及可 `workflow_resume` 续跑的持久化 `workflow_run` 状态。
 - **安全边界**：`read_roots` 白名单、禁止 shell（仅 argv 数组）、绝不覆盖输入、不可变 workspace artifact、配额/rlimit/超时/取消处理、回收站式删除。临时脚本可能写到任意目录或误改原始数据。
-- **固化领域知识**：45 个严格 schema 校验的工具与统一错误/警告、经实测的 PSRCHIVE/dspsr/tempo2/PINT 参数契约、专家工具（`plan_processing`、`quality_check`、`session_summary`、`pipeline_reduce`、`pipeline_timing`、`compare_timing_models`）和可复用的 RFI 函数（`rfi_scan`、`rfi_zap`、`rfi_clean`），不必为每个数据集硬编码掩膜或相位窗口。
+- **固化领域知识**：52 个严格 schema 校验的工具与统一错误/警告、经实测的 PSRCHIVE/dspsr/tempo2/PINT 参数契约、专家工具（`plan_processing`、`quality_check`、`session_summary`、`pipeline_reduce`、`pipeline_timing`、`compare_timing_models`）和可复用的 RFI 函数（`rfi_scan`、`rfi_zap`、`rfi_clean`），不必为每个数据集硬编码掩膜或相位窗口。
 - **异步任务与并发**：持久化 SQLite 任务队列、`job_get(wait_s=...)`、取消、进度、并行探测/扫描/拟合——临时脚本难以稳定实现。
 - **跨客户端一致性与回归保障**：任何 MCP 客户端/模型获得相同契约、资源和 prompt；schema 契约、单元测试和 golden workflow 测试守护行为。
 
@@ -42,7 +42,7 @@
 
 ## 可视化示例
 
-所有绘图均在工具内部由 matplotlib 完成（无 PGPLOT 依赖），每张图都作为带 provenance 的 workspace plot artifact 交付。支持 PNG / PDF（轮廓类图还支持 SVG）。
+除 PRESTO 候选图由 PRESTO `prepfold` 生成 PostScript 后用 Ghostscript + pdftoppm 转为 PNG 外，其余绘图均在工具内部由 matplotlib 完成（无 PGPLOT 依赖）；每张图都作为带 provenance 的 workspace plot artifact 交付。支持 PNG / PDF（轮廓类图还支持 SVG）。
 
 ### 支持的图像类型
 
@@ -58,6 +58,7 @@
 | `timing_fit` / `timing_diagnose` | 残差诊断图：残差–MJD、残差–频率、残差直方图（支持 prefit/postfit 叠加） |
 | `quality_check` | 紧凑指标表 + issue 摘要 |
 | `rfi_scan` | RFI 通道掩码图 |
+| `presto_prepfold` / `presto_candidate_plot` / `search_mode_process` | PRESTO 候选诊断图（时间-相位、频率-相位、子带/轮廓面板；PostScript 经 Ghostscript 转 PNG，另保留 `.ps` artifact） |
 
 ### 多子带轮廓图
 
@@ -190,14 +191,14 @@ uv run psrmcp --init-config ~/.psrmcp.toml
 
 ### 小模型部署(可选,`model_profile = "small"`)
 
-标准模式(默认)面向顶级模型,暴露全部 45 个工具与完整指令。部署小模型时在配置里开启小模型模式即可,无需改客户端:
+标准模式(默认)面向顶级模型,暴露全部 52 个工具与完整指令。部署小模型时在配置里开启小模型模式即可,无需改客户端:
 
 ```toml
 [server]
 model_profile = "small"
 ```
 
-- **能力与标准模式完全一致**:全部 45 个工具和全部参数都保留(小模型同样可以直接调用 `archive_merge`、`archive_transform`、`rfi_clean` 等任何工具),另外新增一个极简的 `run_plan(plan_id)`,用于执行 `plan_processing` 给出并经用户确认的方案;
+- **能力与标准模式完全一致**:全部 52 个工具和全部参数都保留(小模型同样可以直接调用 `archive_merge`、`archive_transform`、`rfi_clean` 等任何工具),另外新增一个极简的 `run_plan(plan_id)`,用于执行 `plan_processing` 给出并经用户确认的方案;
 - **把判断放在服务端**:`plan_processing` 一次调用即可完成意图匹配(同义词、否定、复合目标)、数据检查,并返回可直接展示的 `plan_text`;单工具请求(合并、格式转换、拆分)直接给出精确的工具调用(`direct_tool` / `direct_args`),不会给出错误的多步方案;
 - **指令更短**:服务端指令约 2k 字符,只保留"问方案 → `plan_processing` → 展示 `plan_text` → 确认 → `run_plan` → `quality_check`"主线;
 - **报错即可改**:工具名或参数写错时,错误信息列出最接近的名字、全部错误和可选值,一次即可改对。

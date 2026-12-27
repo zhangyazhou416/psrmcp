@@ -59,9 +59,11 @@ def build_context(cfg: Config) -> AppContext:
     process_log = None
     if raw_process_dir and str(raw_process_dir).strip():
         pdir = Path(str(raw_process_dir)).expanduser()
-        if not pdir.is_absolute():
+        relative = not pdir.is_absolute()
+        if relative:
             # relative to the directory where Claude/the server was launched
             pdir = (_launch_cwd() / pdir).resolve()
+        unique = relative and bool(getattr(cfg.server, "process_dir_unique", True))
         process_log = ProcessJournal(
             str(pdir),
             workspace_root=ws.root,
@@ -70,6 +72,7 @@ def build_context(cfg: Config) -> AppContext:
             language_setting=cfg.server.language,
             store=store,
             resolver=resolver,
+            unique=unique,
         )
     return AppContext(
         cfg=cfg,

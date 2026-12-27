@@ -164,6 +164,9 @@ _KEY_TOOLS = {
     "calibrator_database", "toa_extract", "toa_merge", "timing_fit",
     "timing_diagnose", "compare_timing_models", "pipeline_reduce",
     "pipeline_timing", "workflow_run", "workflow_resume",
+    "presto_rfifind", "presto_prepdata", "presto_accelsearch",
+    "presto_single_pulse_search", "presto_prepfold", "presto_candidate_plot",
+    "search_mode_process",
 }
 
 # semantic pipeline stage for each CLI binary / worker module
@@ -174,6 +177,10 @@ _STAGE_BY_BINARY = {
     "psrmodel": "fit", "psrsmooth": "smooth", "psrstability": "stability",
     "psrpca": "pca", "psrflux": "dynamic_spectra", "psrspa": "single_pulse",
     "psredit": "edit", "psrsplit": "split", "rmfit": "rm", "psrsh": "script",
+    "rfifind": "rfifind", "prepdata": "prepdata", "prepsubband": "prepsubband",
+    "accelsearch": "accelsearch",
+    "single_pulse_search.py": "single_pulse", "prepfold": "prepfold",
+    "psrfits2fil.py": "convert", "gs": "plot", "pdftoppm": "plot",
 }
 _STAGE_BY_TOOL = {
     "dedisperse": "fold", "archive_merge": "merge", "archive_convert": "convert",
@@ -189,12 +196,17 @@ _STAGE_BY_TOOL = {
     "timing_diagnose": "diagnose", "compare_timing_models": "compare",
     "pipeline_reduce": "pipeline", "pipeline_timing": "pipeline",
     "workflow_run": "workflow", "workflow_resume": "workflow",
+    "presto_rfifind": "rfifind", "presto_prepdata": "prepdata",
+    "presto_accelsearch": "accelsearch",
+    "presto_single_pulse_search": "single_pulse",
+    "presto_prepfold": "prepfold", "presto_candidate_plot": "plot",
 }
 _STAGE_ORDER = {
-    "convert": 10, "fold": 15, "merge": 20, "transform": 30, "edit": 35, "split": 38,
-    "zap": 40, "scan": 50, "clean": 60, "standard": 65, "measure": 70,
-    "compare": 80, "plot": 85, "toa": 90, "fit": 100, "diagnose": 110,
-    "verify": 999,
+    "rfifind": 5, "prepsubband": 6, "prepdata": 8, "convert": 10, "fold": 15, "accelsearch": 17,
+    "single_pulse": 18, "prepfold": 19, "merge": 20, "transform": 30,
+    "edit": 35, "split": 38, "zap": 40, "scan": 50, "clean": 60,
+    "standard": 65, "measure": 70, "compare": 80, "plot": 85, "toa": 90,
+    "fit": 100, "diagnose": 110, "verify": 999,
 }
 
 
@@ -244,6 +256,27 @@ def _command_line(cmd: dict[str, Any]) -> str:
     return line
 
 
+_PROBE_BINARIES = {"accelsearch", "prepfold", "rfifind", "prepdata",
+                   "prepsubband", "single_pulse_search.py"}
+
+
+def _is_probe_command(cmd: dict[str, Any]) -> bool:
+    """Backend version/interpreter probes recorded before the probe filter
+    existed (never part of the user's processing workflow)."""
+    argv = cmd.get("argv") or []
+    if not argv:
+        return True
+    if "--version" in argv:
+        return True
+    name = os.path.basename(str(argv[0]))
+    if len(argv) == 1 and name in _PROBE_BINARIES:
+        return True
+    if (len(argv) == 3 and argv[1] == "-c"
+            and str(argv[2]).strip() == "import presto"):
+        return True
+    return False
+
+
 def _first_sentence(text: str, limit: int = 220) -> str:
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     if len(line) > limit:
@@ -257,16 +290,18 @@ class ProcessJournal:
     def __init__(self, configured_dir: str | Path, *, workspace_root: Path,
                  session_id: str, data_roots: list[Path] | None = None,
                  language_setting: str = "auto", store: Any = None,
-                 resolver: Any = None) -> None:
+                 resolver: Any = None, unique: bool = False) -> None:
         self.configured_dir = Path(configured_dir).expanduser()
         self.root: Path | None = None
+        self.unique = bool(unique)
+        self._unique_dir: Path | None = None
+        self.session_id = session_id
         if self.configured_dir.is_absolute():
-            self.root = self.configured_dir.resolve()
+            self.root = self._maybe_unique(self.configured_dir.resolve())
         self._relative_dir = (None if self.configured_dir.is_absolute()
                               else self.configured_dir)
         self.data_roots = [Path(r).expanduser().resolve() for r in (data_roots or [])]
         self.workspace_root = workspace_root
-        self.session_id = session_id
         self.language_setting = language_setting
         self.store = store
         self.resolver = resolver
@@ -276,6 +311,32 @@ class ProcessJournal:
         self._dirs_ready = False
         self._last_progress_flush = 0.0
         self._job_records: dict[str, dict[str, Any]] = {}
+
+    def _session_marker(self) -> str:
+        """Readable per-session directory suffix: YYYYMMDD-HHMMSS_<sid4>."""
+        sid = str(self.session_id or "")
+        m = re.match(r"^ses_(\d{8})T(\d{6})_([0-9A-Za-z]+)$", sid)
+        if m:
+            return f"{m.group(1)}-{m.group(2)}_{m.group(3)[:4]}"
+        cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", sid).strip("-")
+        return cleaned or time.strftime("%Y%m%d-%H%M%S")
+
+    def _maybe_unique(self, base: Path) -> Path:
+        """Relative process_dir with process_dir_unique=true becomes
+        <base>_<session marker> so concurrent/multiple processing sessions do
+        not mix their reports."""
+        if not self.unique:
+            return base
+        if self._unique_dir is not None and self._unique_dir.parent == base.parent:
+            return self._unique_dir
+        marker = self._session_marker()
+        candidate = base.with_name(f"{base.name}_{marker}")
+        n = 2
+        while candidate.exists():
+            candidate = base.with_name(f"{base.name}_{marker}_{n}")
+            n += 1
+        self._unique_dir = candidate
+        return candidate
 
     # -- language -----------------------------------------------------------
 
@@ -409,7 +470,7 @@ class ProcessJournal:
         if data_dir is None:
             return
         rel = self._relative_dir if self._relative_dir is not None else Path("processed")
-        self.root = (data_dir / rel).resolve()
+        self.root = self._maybe_unique((data_dir / rel).resolve())
         self._dirs_ready = False
 
     # -- directory setup ----------------------------------------------------
@@ -950,6 +1011,8 @@ class ProcessJournal:
                 return args[args.index("-m") + 1].rsplit(".", 1)[-1]
             except (IndexError, ValueError):
                 return base
+        if base.startswith("python") and len(args) >= 2 and args[1].endswith(".py"):
+            return os.path.basename(args[1])
         return base
 
     def _stage_of(self, tool: str | None, label: str) -> str:
@@ -957,7 +1020,7 @@ class ProcessJournal:
         if label == "vap":
             return "verify"
         if tool in ("workflow_run", "workflow_resume", "pipeline_reduce",
-                    "pipeline_timing"):
+                    "pipeline_timing", "search_mode_process"):
             return _STAGE_BY_BINARY.get(label, label)
         if tool in _STAGE_BY_TOOL:
             if tool == "profile_measure" and label == "psrplot":
@@ -979,7 +1042,7 @@ class ProcessJournal:
         verify: list[dict[str, Any]] = []
         total = 0
         for c in commands:
-            if not (c.get("argv") or []):
+            if not (c.get("argv") or []) or _is_probe_command(c):
                 continue
             total += 1
             label = self._command_label(c)
@@ -1259,7 +1322,8 @@ class ProcessJournal:
             tool = rec.get("tool")
             if tool not in _KEY_TOOLS:
                 continue
-            cmds = [c for c in (rec.get("commands") or []) if c.get("argv")]
+            cmds = [c for c in (rec.get("commands") or [])
+                    if c.get("argv") and not _is_probe_command(c)]
             if not cmds:
                 continue
             for stage, label, section_cmds, optional in self._stage_sections(cmds, tool):

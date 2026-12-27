@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://psrmcp.local/schemas/plan_processing.input.json",
   "additionalProperties": false,
-  "description": "Produce an executable workflow_run plan (step list with ${id.path}\nplaceholders) for a pulsar-processing goal, tailored to the actual input\ndata. The planner inspects the input (metadata/dimensions when it is a\nfolded archive), infers the pulsar name from the header or filename,\nand returns steps + rationale + validation checkpoints. With goal=\"auto\"\nand request=<the user's original wording>, it fuzzy-matches vague Chinese/\nEnglish phrasing (e.g. 消干扰 / 弄干净 / 合并子带出成品) to a canonical goal\nand recommended workflow (quality-first RFI by default). Read-only: it\ndoes not run any processing.",
+  "description": "Produce an executable workflow_run plan (step list with ${id.path}\nplaceholders) for a pulsar-processing goal, tailored to the actual input\ndata. The planner inspects the input (metadata/dimensions when it is a\nfolded archive), infers the pulsar name from the header or filename,\nand returns steps + rationale + validation checkpoints. With goal=\"auto\"\nand request=<the user's original wording>, it fuzzy-matches vague Chinese/\nEnglish phrasing (e.g. \u6d88\u5e72\u6270 / \u5f04\u5e72\u51c0 / \u5408\u5e76\u5b50\u5e26\u51fa\u6210\u54c1) to a canonical goal\nand recommended workflow (quality-first RFI by default). Read-only: it\ndoes not run any processing.",
   "properties": {
     "goal": {
       "default": "auto",
@@ -16,7 +14,8 @@
         "single_pulse",
         "stability",
         "rfi_scan",
-        "rfi_clean"
+        "rfi_clean",
+        "search_mode"
       ],
       "title": "Goal",
       "type": "string"
@@ -162,6 +161,19 @@
               "default": null,
               "description": "Split the archive (single-tool request)",
               "title": "Split"
+            },
+            "search_mode": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Search-mode PRESTO pipeline (rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold)",
+              "title": "Search Mode"
             }
           },
           "title": "PlanFeatures",
@@ -223,8 +235,36 @@
         }
       ],
       "default": null,
-      "description": "Explicit DM override for folding",
+      "description": "Explicit DM override for folding / single-DM search; omit for blind DM search",
       "title": "Dm"
+    },
+    "dm_min": {
+      "default": 0.0,
+      "description": "Blind DM search lower bound (search_mode)",
+      "minimum": 0,
+      "title": "Dm Min",
+      "type": "number"
+    },
+    "dm_max": {
+      "default": 500.0,
+      "description": "Blind DM search upper bound (search_mode)",
+      "exclusiveMinimum": 0,
+      "title": "Dm Max",
+      "type": "number"
+    },
+    "dm_step": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Blind DM step (search_mode; auto from the data header when omitted)",
+      "title": "Dm Step"
     },
     "nchan": {
       "anyOf": [
@@ -305,5 +345,7 @@
   "required": [
     "input"
   ],
-  "type": "object"
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/plan_processing.input.json"
 }

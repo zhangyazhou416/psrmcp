@@ -308,6 +308,13 @@ def _is_backend_probe(argv: list[str]) -> bool:
     # import_module>; PINT's real worker runs with `-m`, not `-c`.
     if len(argv) == 3 and argv[1] == "-c" and "importlib" in argv[2] and "import_module" in argv[2]:
         return True
+    # PRESTO probe commands: `accelsearch` with no args (prints usage + version)
+    # and `<python> -c "import presto"` (checks a PRESTO-capable interpreter).
+    if len(argv) == 1 and name in ("accelsearch", "prepfold", "rfifind",
+                                   "prepdata", "single_pulse_search.py"):
+        return True
+    if len(argv) == 3 and argv[1] == "-c" and str(argv[2]).strip() == "import presto":
+        return True
     return False
 
 

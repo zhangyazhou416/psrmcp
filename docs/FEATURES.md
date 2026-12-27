@@ -6,7 +6,7 @@ psrmcp wraps the professional pulsar radio-astronomy processing stack (**dspsr /
 
 Design principles: **task-oriented, controlled parameters, structured results, full traceability** (architecture in [DESIGN.md](DESIGN.md), per-tool schemas in [TOOLS.md](TOOLS.md)).
 
-## Five backends
+## Six backends
 
 | Backend | Purpose |
 |---|---|
@@ -15,16 +15,17 @@ Design principles: **task-oriented, controlled parameters, structured results, f
 | tempo2 | pulsar timing (ephemerides, phase prediction) |
 | psrcat | local queries of the ATNF pulsar catalogue and ephemeris export |
 | PINT | Python timing fits and residual analysis |
+| PRESTO | search-mode pipeline: RFI mask (rfifind), dedispersion (prepdata), periodic/acceleration search (accelsearch), single-pulse search, candidate folding (prepfold) |
 
 Missing backends do not crash the server: `pulsar_environment` reports available/reason for each one, and tools that depend on a missing backend return `E_ENV_MISSING` with a hint.
 
-## The 45 tools (grouped by processing pipeline)
+## The 52 tools (grouped by processing pipeline)
 
 **Environment and data discovery**
 
 | Tool | Purpose |
 |---|---|
-| `pulsar_environment` | version detection and availability self-check across the five backends; reports workspace/limits |
+| `pulsar_environment` | version detection and availability self-check across the six backends; reports workspace/limits |
 | `data_find` | scans whitelisted read_roots directories to identify observation data (filterbank / PSRFITS / archive) |
 
 **Catalogue and ephemerides**
@@ -53,6 +54,18 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 | Tool | Purpose |
 |---|---|
 | `dedisperse` ⏱ | dspsr folding with the complete dspsr option set (filterbanks `-F N:D`, GPU `-cuda`, threads, memory limits, spectral-kurtosis RFI, cyclic spectroscopy, detection, folding, time division, output archive options); DM from an ephemeris file or `dm_override`, ephemeris resolved automatically from an artifact ID or pulsar name; multiple output archives are all returned |
+
+**Search mode (PRESTO)**
+
+| Tool | Purpose |
+|---|---|
+| `presto_rfifind` ⏱ | time/frequency RFI mask for search-mode .fil/.fits data (binary .mask + parsed zap summary + PS plot) |
+| `presto_prepdata` ⏱ | dedisperse/downsample raw search-mode data at a DM into a time series (.dat/.sdat + .inf), optional mask/downsampling/zero-DM |
+| `presto_accelsearch` ⏱ | Fourier/acceleration search on a time series; structured candidates sorted by sigma, JSON candidate artifact and binary .cand file for folding |
+| `presto_single_pulse_search` ⏱ | single-pulse search on a time series; events sorted by sigma plus raw .singlepulse table |
+| `presto_prepfold` ⏱ | fold raw data or a candidate (accel_file + accel_cand + inf) or a known period; returns .pfd archive, .bestprof statistics and candidate plot (PNG via Ghostscript + pdftoppm; .ps kept) |
+| `presto_candidate_plot` | generate a candidate diagnostic PNG/PDF from a folded .pfd and/or .bestprof: reuses PRESTO's .pfd.ps candidate plot or falls back to a matplotlib best-profile + statistics figure |
+| `search_mode_process` ⏱ | one-call composite pipeline: rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold best candidate, with per-step statuses. Omit `dm` for blind DM search: prepsubband over a DM grid (auto step from the data header), per-DM search, aggregate/dedupe candidates by sigma, fold the best and render the candidate plot |
 
 **Radio-frequency interference (RFI)**
 
@@ -86,7 +99,7 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 | `pipeline_reduce` ⏱ | one-call reduction: inspect -> fold (dspsr) -> RFI scan/auto-zap -> standard profile -> measure; per-step statuses and artifacts, failed runs keep completed steps for retry |
 | `pipeline_timing` ⏱ | multi-archive timing pipeline: ephemeris -> standard profile -> pat TOA extraction per archive -> toa_merge -> timing_fit -> timing_diagnose; per-archive failures tolerated |
 | `workflow_run` ⏱ | general ordered multi-tool workflow: steps with ${id.path} placeholders chaining artifacts/results; `foreach` supports `parallel=true` + `max_concurrency` and per-item `steps` sub-workflows; failure stops the chain while completed steps stay available |
-| process journal | every tool call mirrors a human-readable run directory (`process_dir`, default `./processed/` in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd)): `summary.md`, `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`, `scripts/` per-stage reproducible scripts (merge/scan/zap/clean/transform/compare/verify; `run_flow.py` runs them in order, `--skip-verify` skips optional metadata checks), `artifacts/` readable-filename symlinks, `work/` temp symlinks and `reproduction.sh` (paths reference processed/ symlinks, no internal IDs) |
+| process journal | every tool call mirrors a human-readable run directory (`process_dir`, default unique `./processed_<YYYYMMDD-HHMMSS>_<sid>/` per session in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); `process_dir_unique=false` keeps `./processed/`): `summary.md`, `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`, `scripts/` per-stage reproducible scripts (merge/scan/zap/clean/transform/compare/verify; `run_flow.py` runs them in order, `--skip-verify` skips optional metadata checks), `artifacts/` readable-filename symlinks, `work/` temp symlinks and `reproduction.sh` (paths reference processed/ symlinks, no internal IDs) |
 | `workflow_resume` ⏱ | continue a stopped workflow_run from its failed/skipped steps, keeping completed results; step_args merges new arguments for a step before resuming |
 | `plan_processing` | expert planner: inspects the input and returns a ready-to-run workflow_run step plan for a goal (fold/reduce/timing/polarization/...) with rationale, validation checkpoints and suggestions |
 | `quality_check` | archive quality assessment: S/N, dimensions, RFI outlier fraction, standard-profile chi^2, par DM consistency, TOA count; returns issues and next-step recommendations |
@@ -145,5 +158,5 @@ The artifacts of every step (archives, .tim/.par, plots, logs) carry provenance 
 
 - [TUTORIAL.md](TUTORIAL.md) — usage tutorial (from installation to a full processing-chain walkthrough)
 - [DESIGN.md](DESIGN.md) — architecture and execution model
-- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 45 tools
+- [TOOLS.md](TOOLS.md) — complete JSON Schema contracts for all 52 tools
 - [INSTALL.md](INSTALL.md) — one-click installation of the software stack

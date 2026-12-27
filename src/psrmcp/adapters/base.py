@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -57,11 +58,24 @@ PSRCAT_SPEC = BackendSpec(
     capabilities=("catalog_search", "catalog_get", "ephemeris_export"),
 )
 
+PRESTO_SPEC = BackendSpec(
+    name="presto",
+    # PRESTO binaries have no --version flag; accelsearch's usage text ends
+    # with "version: <date>" and exits non-zero after printing it.
+    probes=(("accelsearch", (), r"version:\s*(\S+)"),),
+    capabilities=("search_mode",),
+)
+
 PINT_SPEC = BackendSpec(name="pint", python=True, capabilities=("timing_fit", "timing_diagnose", "ephemeris_export"))
 
 ALL_SPECS: dict[str, BackendSpec] = {
-    s.name: s for s in (DSPSR_SPEC, PSRCHIVE_SPEC, TEMPO2_SPEC, PSRCAT_SPEC, PINT_SPEC)
+    s.name: s for s in (PRESTO_SPEC, DSPSR_SPEC, PSRCHIVE_SPEC, TEMPO2_SPEC, PSRCAT_SPEC, PINT_SPEC)
 }
+
+PRESTO_TOOLS: tuple[str, ...] = (
+    "rfifind", "prepdata", "prepsubband", "accelsearch", "prepfold",
+    "single_pulse_search.py",
+)
 
 
 class BackendManager:
@@ -72,6 +86,7 @@ class BackendManager:
         self._runner = runner
         self._python_exe = python_exe or "python3"
         self._cache: dict[str, BackendInfo] = {}
+        self._presto_python_cache: str | None = None
 
     def configured_path(self, name: str) -> str | None:
         b = self._cfg.backends
@@ -80,12 +95,61 @@ class BackendManager:
             "psrchive": b.psrchive_bin,
             "tempo2": b.tempo2,
             "psrcat": b.psrcat,
+            "presto": b.presto_bin,
         }.get(name)
+
+    def resolve_presto_tool(self, tool: str) -> str | None:
+        """Resolve a PRESTO suite binary/script (prepfold, accelsearch, ...)."""
+        base = self._cfg.backends.presto_bin
+        if base:
+            p = Path(base).expanduser()
+            if p.is_file() and p.name == tool:
+                return str(p)
+            directory = p if p.is_dir() else p.parent
+            candidate = directory / tool
+            if candidate.is_file():
+                return str(candidate)
+        return shutil.which(tool)
+
+    async def presto_python(self) -> str:
+        """Resolve a Python interpreter that can import the ``presto`` package
+        (single_pulse_search.py needs it). Raises E_ENV_MISSING when none works."""
+        if self._presto_python_cache:
+            return self._presto_python_cache
+        candidates: list[str] = []
+        for cand in (
+            self._cfg.backends.presto_python,
+            os.environ.get("PULSAR_PYTHON"),
+            self._python_exe,
+            shutil.which("python3"),
+            shutil.which("python"),
+        ):
+            if cand:
+                s = str(cand)
+                if s not in candidates:
+                    candidates.append(s)
+        for py in candidates:
+            if "/" in py and not Path(py).exists():
+                continue
+            try:
+                result = await self._runner.run(
+                    [py, "-c", "import presto"], timeout_s=30.0)
+            except PsrmcpError:
+                continue
+            if result.exit_code == 0:
+                self._presto_python_cache = py
+                return py
+        raise env_missing(
+            "presto",
+            "no Python interpreter that can import the presto package was found",
+        )
 
     def resolve(self, binary: str) -> str | None:
         """Resolve a binary name to an executable path, or None."""
         if "/" in binary:
             return binary if Path(binary).exists() else None
+        if binary in PRESTO_TOOLS:
+            return self.resolve_presto_tool(binary)
         configured = self.configured_path(binary)
         if configured:
             if Path(configured).is_file():
@@ -136,8 +200,16 @@ class BackendManager:
     async def _probe(self, spec: BackendSpec) -> BackendInfo:
         if spec.python:
             return await self._probe_python(spec)
+        if spec.name == "presto" and not self._cfg.backends.presto_enabled:
+            return BackendInfo(available=False, reason="presto_enabled=false in config",
+                               capabilities=list(spec.capabilities))
         for binary, args, regex in spec.probes:
-            path = self.resolve_psrchive_tool(binary) if spec.name == "psrchive" else self.resolve(binary)
+            if spec.name == "psrchive":
+                path = self.resolve_psrchive_tool(binary)
+            elif spec.name == "presto":
+                path = self.resolve_presto_tool(binary)
+            else:
+                path = self.resolve(binary)
             if path is None:
                 continue
             info = await self._probe_binary(spec, path, list(args), regex)
@@ -148,6 +220,8 @@ class BackendManager:
             "psrchive": "psrchive toolchain not found (psrstat/psrchive-config)",
             "tempo2": "tempo2 not found, or tempo2 not enabled",
             "psrcat": "psrcat binary not found",
+            "presto": "PRESTO tools not found (prepfold/accelsearch/rfifind); "
+                      "set [backends].presto_bin to the PRESTO bin directory or add it to PATH",
         }
         unavailable_reason = reasons.get(spec.name, f"{spec.name} not found")
         if spec.name == "tempo2" and not self._cfg.backends.tempo2_enabled:

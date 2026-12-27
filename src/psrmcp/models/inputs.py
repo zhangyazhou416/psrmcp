@@ -1444,6 +1444,9 @@ class PlanFeatures(BaseModel):
         default=None, description="Convert the archive format (single-tool request)")
     split: bool | None = Field(
         default=None, description="Split the archive (single-tool request)")
+    search_mode: bool | None = Field(
+        default=None, description="Search-mode PRESTO pipeline (rfifind -> prepdata -> "
+                                  "accelsearch -> single_pulse_search -> prepfold)")
 
 
 class PlanProcessingInput(BaseModel):
@@ -1459,7 +1462,7 @@ class PlanProcessingInput(BaseModel):
 
     model_config = FORBID
     goal: Literal["auto", "fold", "reduce", "timing", "polarization", "single_pulse",
-                  "stability", "rfi_scan", "rfi_clean"] = Field(
+                  "stability", "rfi_scan", "rfi_clean", "search_mode"] = Field(
         default="auto",
         description="Processing goal; 'auto' infers it from request via fuzzy "
                     "natural-language matching (Chinese/English synonyms, vague wording)")
@@ -1480,7 +1483,12 @@ class PlanProcessingInput(BaseModel):
         default=None, description="Pulsar name; inferred from the archive header or filename when omitted")
     ephemeris: str | None = Field(
         default=None, description=".par path/artifact or pulsar name to fold/timing with")
-    dm: float | None = Field(default=None, gt=0, description="Explicit DM override for folding")
+    dm: float | None = Field(default=None, gt=0, description="Explicit DM override for folding / "
+                                                              "single-DM search; omit for blind DM search")
+    dm_min: float = Field(default=0.0, ge=0, description="Blind DM search lower bound (search_mode)")
+    dm_max: float = Field(default=500.0, gt=0, description="Blind DM search upper bound (search_mode)")
+    dm_step: float | None = Field(default=None, gt=0, description="Blind DM step (search_mode; "
+                                                                  "auto from the data header when omitted)")
     nchan: int | None = Field(default=None, ge=1, le=8192,
                               description="Output channels for folding (default 1024)")
     nbin: int | None = Field(default=None, ge=1, le=1048576,
@@ -1602,3 +1610,210 @@ class JobCancelInput(BaseModel):
     model_config = FORBID
     job_id: str = Field(pattern=r"^job_[A-Za-z0-9_-]{8,64}$")
     force: bool = False
+
+
+# ---------------------------------------------------------------------------
+# PRESTO search-mode pipeline inputs
+# ---------------------------------------------------------------------------
+
+class PrestoRfifindInput(BaseModel):
+    """PRESTO rfifind: build a time/frequency RFI mask for search-mode raw
+    data (.fil filterbank or .fits PSRFITS)."""
+
+    model_config = FORBID
+    input: str = Field(description="Search-mode raw data: .fil (SIGPROC filterbank) "
+                                   "or .fits (PSRFITS) file or artifact ID")
+    root: str | None = None
+    time_s: float | None = Field(default=None, ge=0.05, le=60.0,
+                                 description="Integration block length in seconds (-time); "
+                                             "PRESTO default when omitted")
+    blocks: int | None = Field(default=None, ge=2, le=10000,
+                               description="Number of blocks for statistics (-blocks)")
+    clip_sigma: float | None = Field(default=None, ge=0.0, le=100.0,
+                                     description="Time-domain clipping sigma (-clip; 0 disables)")
+    zerodm: bool = Field(default=False, description="Subtract the mean of all channels (zero-DM removal)")
+    threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+
+class PrestoPrepdataInput(BaseModel):
+    """PRESTO prepdata: dedisperse and convert search-mode raw data into a
+    floating-point time series (.dat) plus metadata (.inf) for accelsearch /
+    single_pulse_search / prepfold."""
+
+    model_config = FORBID
+    input: str = Field(description="Search-mode raw data: .fil or .fits file/artifact")
+    root: str | None = None
+    dm: float = Field(gt=0, description="Dispersion measure for dedispersion (pc cm^-3)")
+    mask: str | None = Field(default=None, description="rfifind .mask artifact/path to apply")
+    downsamp: int | None = Field(default=None, ge=1, le=1024,
+                                 description="Average this many samples (-downsamp)")
+    numout: int | None = Field(default=None, ge=1,
+                               description="Output length in samples (-numout; pads if the input is shorter)")
+    shorts: bool = Field(default=False, description="Write 16-bit shorts (.sdat) instead of floats (-shorts)")
+    barycenter: bool = Field(default=False, description="Barycenter with classic tempo (-nobary when false, default)")
+    zerodm: bool = Field(default=False, description="Remove zero-DM signal (-zerodm)")
+    threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+
+class PrestoAccelsearchInput(BaseModel):
+    """PRESTO accelsearch: Fourier-domain periodic/acceleration search on a
+    dedispersed time series (.dat/.sdat + .inf), producing candidate tables."""
+
+    model_config = FORBID
+    dat: str = Field(description="Dedispersed time series (.dat/.sdat) artifact or path")
+    inf: str | None = Field(default=None, description="Matching .inf artifact/path; required when "
+                                                      "dat is an artifact ID (sibling .inf is auto-used for paths)")
+    root: str | None = None
+    numharm: int = Field(default=8, ge=1, le=32, description="Number of harmonics summed (-numharm)")
+    zmax: int = Field(default=0, ge=0, le=1200,
+                      description="Max |Fourier frequency derivative| search in bins (-zmax; 0 = no acceleration search)")
+    wmax: int = Field(default=0, ge=0, le=4000, description="Max second frequency derivative bins (-wmax)")
+    sigma: float = Field(default=2.0, ge=1.0, le=30.0, description="Candidate cutoff in sigma (-sigma)")
+    rlo: float | None = Field(default=None, ge=0, description="Lowest Fourier frequency bin (-rlo)")
+    rhi: float | None = Field(default=None, ge=0, description="Highest Fourier frequency bin (-rhi)")
+    flo: float | None = Field(default=None, ge=0, description="Lowest frequency in Hz (-flo)")
+    fhi: float | None = Field(default=None, ge=0, description="Highest frequency in Hz (-fhi)")
+    threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
+    noharmpolish: bool = Field(default=False, description="Disable harmonic polishing (-noharmpolish)")
+    noharmremove: bool = Field(default=False, description="Keep harmonically related candidates (-noharmremove)")
+    output_name: str | None = Field(default=None, max_length=128,
+                                    description="Stem used for staged input and output names")
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+
+class PrestoSinglePulseSearchInput(BaseModel):
+    """PRESTO single_pulse_search.py: search a dedispersed time series for
+    single pulses (output .singlepulse table + structured events)."""
+
+    model_config = FORBID
+    dat: str = Field(description="Dedispersed time series (.dat/.sdat) artifact or path")
+    inf: str | None = Field(default=None, description="Matching .inf artifact/path; required when "
+                                                      "dat is an artifact ID")
+    root: str | None = None
+    threshold: float = Field(default=5.0, ge=1.0, le=50.0, description="Detection threshold in sigma (-t)")
+    maxwidth_s: float | None = Field(default=None, gt=0, description="Max boxcar width in seconds (-m)")
+    fast: bool = Field(default=False, description="Use faster de-trending (-f)")
+    nobadblocks: bool = Field(default=False, description="Do not discard bad blocks (-b)")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+
+class PrestoPrefoldInput(BaseModel):
+    """PRESTO prepfold: fold search-mode raw data (.fil/.fits) or a time
+    series at a known period or an accelsearch candidate, producing a folded
+    .pfd archive, .bestprof statistics and a PS plot."""
+
+    model_config = FORBID
+    input: str = Field(description="Search-mode raw data (.fil/.fits) or dedispersed time series (.dat/.sdat)")
+    root: str | None = None
+    dm: float | None = Field(default=None, ge=0, description="Dispersion measure (-dm)")
+    period_s: float | None = Field(default=None, gt=0, description="Spin period in seconds (-p)")
+    period_dot: float | None = Field(default=None, description="Period derivative s/s (-pd)")
+    period_dotdot: float | None = Field(default=None, description="Second period derivative s/s^2 (-pdd)")
+    accel_file: str | None = Field(default=None, description="Binary candidate file (.cand artifact "
+                                                           "from presto_accelsearch accel_file_artifact)")
+    accel_cand: int | None = Field(default=None, ge=1, description="1-based candidate number in accel_file (-accelcand)")
+    inf: str | None = Field(default=None, description="Metadata .inf artifact/path matching the "
+                                                     "accelsearch time series (required with accel_file artifacts; "
+                                                     "prepfold reads <accel-base>.inf for candidate metadata)")
+    mask: str | None = Field(default=None, description="rfifind .mask artifact/path (-mask)")
+    nbin: int | None = Field(default=None, ge=8, le=2048, description="Profile phase bins (-n)")
+    nsub: int | None = Field(default=None, ge=1, le=256, description="Frequency subbands (-nsub; must divide nchan)")
+    npart: int | None = Field(default=None, ge=1, le=4096, description="Number of time integrations (-npart)")
+    topocentric: bool = Field(default=True, description="Fold topocentrically (-topo); false uses classic tempo barycentering")
+    zerodm: bool = Field(default=False, description="Remove zero-DM signal (-zerodm)")
+    search: bool = Field(default=True, description="Optimize period/pdot/DM around the starting guess; false adds -nosearch")
+    threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    @model_validator(mode="after")
+    def _check_source(self) -> "PrestoPrefoldInput":
+        has_period = self.period_s is not None
+        has_cand = self.accel_file is not None or self.accel_cand is not None
+        if has_cand and (self.accel_file is None or self.accel_cand is None):
+            raise ValueError("accel_file and accel_cand must be given together")
+        if has_period and has_cand:
+            raise ValueError("provide either period_s (+period_dot) or accel_file+accel_cand, not both")
+        if not has_period and not has_cand:
+            raise ValueError("provide period_s (+period_dot) or accel_file+accel_cand")
+        return self
+
+
+class PrestoCandidatePlotInput(BaseModel):
+    """Generate a candidate diagnostic image from a PRESTO folded candidate
+    (.pfd and/or .bestprof artifact/path). Reuses PRESTO's .pfd.ps candidate
+    plot (converted to PNG/PDF with Ghostscript + pdftoppm) when present;
+    otherwise renders the best profile and statistics with matplotlib."""
+
+    model_config = FORBID
+    pfd: str | None = Field(default=None, description="PRESTO folded candidate .pfd artifact or path")
+    bestprof: str | None = Field(default=None, description="PRESTO .bestprof artifact or path")
+    root: str | None = None
+    title: str | None = Field(default=None, max_length=200, description="Optional plot title override")
+    plot_format: Literal["png", "pdf"] = Field(default="png", description="Output image format")
+    dpi: int = Field(default=150, ge=60, le=400, description="Raster resolution for PNG")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO
+
+    @model_validator(mode="after")
+    def _check_input(self) -> "PrestoCandidatePlotInput":
+        if not self.pfd and not self.bestprof:
+            raise ValueError("provide pfd and/or bestprof")
+        return self
+
+
+class SearchModeProcessInput(BaseModel):
+    """One-call PRESTO search-mode pipeline. With `dm`: single-DM targeted search
+    (rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold). Without
+    `dm`: blind DM search (rfifind -> prepsubband over dm_min..dm_max/dm_step ->
+    per-DM accelsearch + single_pulse_search -> aggregate candidates by sigma ->
+    prepfold the best candidate at its DM). Input is .fil/.fits."""
+
+    model_config = FORBID
+    input: str = Field(description="Search-mode raw data: .fil or .fits file/artifact")
+    root: str | None = None
+    dm: float | None = Field(default=None, gt=0,
+                             description="Known dispersion measure for a single-DM targeted search; "
+                                         "omit for blind DM search over dm_min..dm_max")
+    dm_min: float = Field(default=0.0, ge=0,
+                          description="Blind DM search lower bound (pc cm^-3)")
+    dm_max: float = Field(default=500.0, gt=0,
+                          description="Blind DM search upper bound (pc cm^-3)")
+    dm_step: float | None = Field(default=None, gt=0,
+                                  description="Blind DM trial spacing; auto from the data header "
+                                              "(DDplan-style) when omitted")
+    nsub: int | None = Field(default=None, ge=1, le=4096,
+                             description="prepsubband subbands (-nsub; PRESTO default when omitted)")
+    downsamp: int | None = Field(default=None, ge=1, le=128,
+                                 description="prepsubband time averaging factor (-downsamp)")
+    max_dm_trials: int = Field(default=2000, ge=1, le=10000,
+                               description="Safety cap on the number of DM trials (auto step is "
+                                           "coarsened to stay under it; explicit dm_step over the "
+                                           "cap is rejected)")
+    use_rfifind: bool = Field(default=True, description="Run rfifind first and pass its mask to prepdata/prepsubband/prepfold")
+    time_s: float | None = Field(default=None, ge=0.05, le=60.0,
+                                 description="rfifind block length in seconds (-time)")
+    numharm: int = Field(default=8, ge=1, le=32, description="Harmonics summed in accelsearch (-numharm)")
+    zmax: int = Field(default=0, ge=0, le=1200, description="Max Fourier fd search bins (-zmax); 0 = no accel")
+    wmax: int = Field(default=0, ge=0, le=4000, description="Max Fourier fdd search bins (-wmax)")
+    sigma: float = Field(default=2.0, ge=1.0, le=30.0, description="accelsearch candidate cutoff (-sigma)")
+    search_single_pulse: bool = Field(default=True, description="Also run single_pulse_search.py")
+    singlepulse_threshold: float = Field(default=5.0, ge=1.0, le=50.0,
+                                         description="Single-pulse detection threshold in sigma (-t)")
+    fold_best: bool = Field(default=True, description="Fold the best accelsearch candidate with prepfold")
+    top_candidate: int = Field(default=1, ge=1, le=100,
+                               description="1-based rank of the accelsearch candidate to fold (sorted by sigma)")
+    nbin: int | None = Field(default=None, ge=8, le=2048, description="prepfold profile bins (-n)")
+    nsub: int | None = Field(default=None, ge=1, le=256, description="prepfold frequency subbands (-nsub)")
+    npart: int | None = Field(default=None, ge=1, le=4096, description="prepfold time integrations (-npart)")
+    topocentric: bool = Field(default=True, description="Fold topocentrically (-topo)")
+    fold_search: bool = Field(default=False,
+                              description="Let prepfold optimize period/pdot/DM around the candidate; "
+                                          "false adds -nosearch (fast, default)")
+    threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads")
+    output_name: str | None = Field(default=None, max_length=128)
+    execution_mode: ExecutionMode = ExecutionMode.AUTO

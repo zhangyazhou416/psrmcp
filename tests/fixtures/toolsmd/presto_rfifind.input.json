@@ -1,0 +1,104 @@
+{
+  "additionalProperties": false,
+  "description": "PRESTO rfifind: build a time/frequency RFI mask for search-mode raw\ndata (.fil filterbank or .fits PSRFITS).",
+  "properties": {
+    "input": {
+      "description": "Search-mode raw data: .fil (SIGPROC filterbank) or .fits (PSRFITS) file or artifact ID",
+      "title": "Input",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "time_s": {
+      "anyOf": [
+        {
+          "maximum": 60.0,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Integration block length in seconds (-time); PRESTO default when omitted",
+      "title": "Time S"
+    },
+    "blocks": {
+      "anyOf": [
+        {
+          "maximum": 10000,
+          "minimum": 2,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of blocks for statistics (-blocks)",
+      "title": "Blocks"
+    },
+    "clip_sigma": {
+      "anyOf": [
+        {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time-domain clipping sigma (-clip; 0 disables)",
+      "title": "Clip Sigma"
+    },
+    "zerodm": {
+      "default": false,
+      "description": "Subtract the mean of all channels (zero-DM removal)",
+      "title": "Zerodm",
+      "type": "boolean"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OpenMP threads (-ncpus)",
+      "title": "Threads"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "input"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_rfifind.input.json"
+}

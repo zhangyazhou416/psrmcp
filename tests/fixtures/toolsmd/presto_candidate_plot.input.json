@@ -1,0 +1,101 @@
+{
+  "additionalProperties": false,
+  "description": "Generate a candidate diagnostic image from a PRESTO folded candidate\n(.pfd and/or .bestprof artifact/path). Reuses PRESTO's .pfd.ps candidate\nplot (converted to PNG/PDF with Ghostscript + pdftoppm) when present;\notherwise renders the best profile and statistics with matplotlib.",
+  "properties": {
+    "pfd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "PRESTO folded candidate .pfd artifact or path",
+      "title": "Pfd"
+    },
+    "bestprof": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "PRESTO .bestprof artifact or path",
+      "title": "Bestprof"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional plot title override",
+      "title": "Title"
+    },
+    "plot_format": {
+      "default": "png",
+      "description": "Output image format",
+      "enum": [
+        "png",
+        "pdf"
+      ],
+      "title": "Plot Format",
+      "type": "string"
+    },
+    "dpi": {
+      "default": 150,
+      "description": "Raster resolution for PNG",
+      "maximum": 400,
+      "minimum": 60,
+      "title": "Dpi",
+      "type": "integer"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_candidate_plot.input.json"
+}

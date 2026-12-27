@@ -9,7 +9,7 @@ Two usage styles run throughout:
 1. **Natural-language driven (recommended)**: once Claude Code / Claude Desktop is connected, just describe what you need in plain language and the AI selects and chains the tools for you;
 2. **Direct invocation**: parameter examples for every tool are given alongside, so you can call them precisely from other MCP clients or scripts.
 
-Read first: [FEATURES.md](FEATURES.md) (what it does, all 45 tools at a glance); for field-by-field schemas see [TOOLS.md](TOOLS.md).
+Read first: [FEATURES.md](FEATURES.md) (what it does, all 52 tools at a glance); for field-by-field schemas see [TOOLS.md](TOOLS.md).
 
 ## 1. Installation
 
@@ -39,7 +39,8 @@ Configuration is a single TOML file (the `PSRMCP_CONFIG` environment variable se
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # where artifacts and the job store live; job_timeout_s caps each task
-process_dir = "processed"           # ./processed in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd): summary.md/steps/scripts/artifacts/reproduction.sh ("" disables)
+process_dir = "processed"           # relative -> unique processed_<YYYYMMDD-HHMMSS>_<sid>/ in Claude launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); absolute exact; "" disables
+process_dir_unique = true            # false keeps the exact relative directory name
 language = "auto"                   # flow-diagram language: auto | zh | en
 
 [data]
@@ -64,7 +65,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 Key points:
 
 - **read_roots is the only gateway to your data**: every tool's path arguments resolve inside these directories; `..`, absolute paths, and symlink escapes are all rejected (`E_PATH_DENIED`);
-- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default `./processed/` in the directory where Claude was launched: PWD/CLAUDE_PROJECT_DIR, else server cwd): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
+- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default unique `./processed_<YYYYMMDD-HHMMSS>_<sid>/` per session in the directory where Claude was launched: PWD/CLAUDE_PROJECT_DIR, else server cwd; `process_dir_unique=false` disables the suffix): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
 
 ## 2. Connecting an AI client
 
@@ -255,7 +256,7 @@ It outputs structured conclusions: a list of outlier TOAs (>5σ, MAD-based), an 
 
 ## 7. Prompting tips
 
-The AI is facing 45 tools with strict schemas, so **describe the goal, not the steps** — that usually works best:
+The AI is facing 52 tools with strict schemas, so **describe the goal, not the steps** — that usually works best:
 
 | What you say | What the AI does |
 |---|---|
@@ -303,5 +304,5 @@ PSRMCP_CONFIG=$PWD/config.toml uv run python scripts/live_check.py
 
 - [FEATURES.md](FEATURES.md) — feature overview
 - [DESIGN.md](DESIGN.md) — architecture and execution model
-- [TOOLS.md](TOOLS.md) — full JSON Schema contracts for all 45 tools
+- [TOOLS.md](TOOLS.md) — full JSON Schema contracts for all 52 tools
 - [INSTALL.md](INSTALL.md) — details of the one-click software stack installer

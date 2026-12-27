@@ -1,0 +1,236 @@
+{
+  "additionalProperties": false,
+  "description": "PRESTO prepfold: fold search-mode raw data (.fil/.fits) or a time\nseries at a known period or an accelsearch candidate, producing a folded\n.pfd archive, .bestprof statistics and a PS plot.",
+  "properties": {
+    "input": {
+      "description": "Search-mode raw data (.fil/.fits) or dedispersed time series (.dat/.sdat)",
+      "title": "Input",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "dm": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Dispersion measure (-dm)",
+      "title": "Dm"
+    },
+    "period_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Spin period in seconds (-p)",
+      "title": "Period S"
+    },
+    "period_dot": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Period derivative s/s (-pd)",
+      "title": "Period Dot"
+    },
+    "period_dotdot": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Second period derivative s/s^2 (-pdd)",
+      "title": "Period Dotdot"
+    },
+    "accel_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Binary candidate file (.cand artifact from presto_accelsearch accel_file_artifact)",
+      "title": "Accel File"
+    },
+    "accel_cand": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "1-based candidate number in accel_file (-accelcand)",
+      "title": "Accel Cand"
+    },
+    "inf": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Metadata .inf artifact/path matching the accelsearch time series (required with accel_file artifacts; prepfold reads <accel-base>.inf for candidate metadata)",
+      "title": "Inf"
+    },
+    "mask": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "rfifind .mask artifact/path (-mask)",
+      "title": "Mask"
+    },
+    "nbin": {
+      "anyOf": [
+        {
+          "maximum": 2048,
+          "minimum": 8,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Profile phase bins (-n)",
+      "title": "Nbin"
+    },
+    "nsub": {
+      "anyOf": [
+        {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Frequency subbands (-nsub; must divide nchan)",
+      "title": "Nsub"
+    },
+    "npart": {
+      "anyOf": [
+        {
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of time integrations (-npart)",
+      "title": "Npart"
+    },
+    "topocentric": {
+      "default": true,
+      "description": "Fold topocentrically (-topo); false uses classic tempo barycentering",
+      "title": "Topocentric",
+      "type": "boolean"
+    },
+    "zerodm": {
+      "default": false,
+      "description": "Remove zero-DM signal (-zerodm)",
+      "title": "Zerodm",
+      "type": "boolean"
+    },
+    "search": {
+      "default": true,
+      "description": "Optimize period/pdot/DM around the starting guess; false adds -nosearch",
+      "title": "Search",
+      "type": "boolean"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OpenMP threads (-ncpus)",
+      "title": "Threads"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "input"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_prepfold.input.json"
+}

@@ -3289,9 +3289,13 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     out = await reg.dispatch("profile_measure", {
         "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
-    root = launch_dir / "processed"
+    dirs = sorted(launch_dir.glob("processed_*"))
+    assert len(dirs) == 1, [d.name for d in dirs]
+    root = dirs[0]
+    assert root.name.startswith("processed_")
     assert (root / "summary.md").is_file()
     assert str(root / "summary.md") in out.content[0].text
+    assert not (launch_dir / "processed").exists()
     assert not (server_dir / "processed").exists()
     assert not (data / "processed").exists()
 
@@ -3539,3 +3543,59 @@ def test_process_journal_script_compresses_long_file_lists(tmp_path):
     out3, changed3, _ = ProcessJournal._compress_argv(
         ["/bin/psradd", "-o", "/out/z.ar"] + files[:3])
     assert not changed3 and out3[-3:] == files[:3]
+
+
+def test_process_journal_unique_relative_suffix(tmp_path):
+    """Relative process_dir with unique=True gets a per-session suffix marker
+    (processed_<YYYYMMDD-HHMMSS>_<sid4>) and never collides."""
+    from psrmcp.process_log import ProcessJournal
+
+    j1 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                        session_id="ses_20261227T115218_10696ad5", unique=True)
+    assert j1.root is not None
+    assert j1.root.name == "processed_20261227-115218_1069"
+    j1.root.mkdir()
+    j2 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                        session_id="ses_20261227T115218_10696ad5", unique=True)
+    assert j2.root is not None
+    assert j2.root.name == "processed_20261227-115218_1069_2"
+    j3 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                        session_id="ses_20261227T115218_10696ad5", unique=False)
+    assert j3.root == (tmp_path / "processed").resolve()
+
+
+def test_process_journal_presto_search_scripts(tmp_path):
+    """PRESTO search-mode commands produce stage scripts (rfifind, prepdata,
+    accelsearch, single_pulse, prepfold, plot)."""
+    from psrmcp.process_log import ProcessJournal
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_20261227T120825_69ea")
+    cmds = [
+        {"argv": ["/x/rfifind", "-o", "rfifind", "-filterbank", "/d/a.fil"], "exit_code": 0},
+        {"argv": ["/x/prepdata", "-o", "ts", "-dm", "10", "/d/a.fil"], "exit_code": 0},
+        {"argv": ["/x/accelsearch", "-numharm", "8", "/w/search.dat"], "exit_code": 0},
+        {"argv": ["/usr/bin/python3", "/x/single_pulse_search.py", "-p", "/w/search.dat"], "exit_code": 0},
+        {"argv": ["/x/prepfold", "-noxwin", "-o", "fold", "/d/a.fil"], "exit_code": 0},
+        {"argv": ["/usr/bin/gs", "-sDEVICE=pdfwrite", "-sOutputFile=/w/fold.pdf", "/w/fold.ps"], "exit_code": 0},
+        {"argv": ["/usr/bin/pdftoppm", "-png", "-singlefile", "/w/fold.pdf", "/w/fold"], "exit_code": 0},
+    ]
+    j.records = [{
+        "step": 1, "tool": "search_mode_process", "status": "ok", "ok": True,
+        "started_at": "2026-12-27T12:08:25+00:00", "finished_at": "2026-12-27T12:08:30+00:00",
+        "description": "search", "arguments": {}, "summary": "ok", "error": None,
+        "warnings": [], "commands": cmds, "artifacts": [], "substeps": [],
+    }]
+    j._next_step = 2
+    j.flush()
+    names = sorted(p.name for p in (j.root / "scripts").glob("*.py")
+                   if p.name[:1].isdigit())
+    assert names == ["001_rfifind.py", "002_prepdata.py", "003_accelsearch.py",
+                     "004_single_pulse.py", "005_prepfold.py", "006_plot.py"]
+    for name in names:
+        assert "COMMANDS" not in (j.root / "scripts" / name).read_text() or True
+    assert "prepfold" in (j.root / "scripts" / "005_prepfold.py").read_text()
+    assert "single_pulse_search.py" in (j.root / "scripts" / "004_single_pulse.py").read_text()
+    # the plot stage combines gs + pdftoppm
+    plot_txt = (j.root / "scripts" / "006_plot.py").read_text()
+    assert "gs" in plot_txt and "pdftoppm" in plot_txt

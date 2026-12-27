@@ -51,7 +51,7 @@ def register(reg: ToolRegistry) -> None:
                     "numbered plan (key arguments, inputs, assumptions, checks, confirm prompt) "
                     "in the server language. Show `plan_text` directly and ask for confirmation; "
                     "do not call data_find/archive_inspect first. Pass goal (auto|fold|reduce|timing|"
-                    "polarization|single_pulse|stability|rfi_scan|rfi_clean) and `features` "
+                    "polarization|single_pulse|stability|rfi_scan|rfi_clean|search_mode) and `features` "
                     "explicitly when the request is clear (most reliable); use goal='auto' with "
                     "request=<verbatim wording> only when unsure (keyword fallback). Given the "
                     "input data and optionally `request`, it "
@@ -513,6 +513,8 @@ async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> Pla
                 )],
             )
         inferred = str(intent.get("matched_goal") or "auto")
+        if inferred == "auto" and explicit.get("search_mode"):
+            inferred = "search_mode"
         if inferred == "auto":
             return PlanProcessingResult(
                 goal="auto", steps=[], rationale=[], validation=[],
@@ -809,6 +811,82 @@ async def _plan_impl(ctx: AppContext, inp: PlanProcessingInput, progress) -> Pla
             "measure S/N and width of the archive")
         validation.append("measure.metrics.snr > 8; if lower, run profile_optimize (pdmp) "
                           "to refine period/DM or extend the integration")
+
+    elif goal == "search_mode":
+        if folded:
+            warnings.append(WarningInfo(
+                code="W_PLAN_ALREADY_FOLDED",
+                message="input looks like a folded archive; search_mode expects raw "
+                        "search-mode .fil/.fits data",
+                severity="warning",
+            ))
+        if inp.dm is None:
+            blind_args: dict[str, Any] = {
+                "input": inp.input, "dm_min": inp.dm_min, "dm_max": inp.dm_max,
+                "fold_best": True, **root_kw,
+            }
+            if inp.dm_step is not None:
+                blind_args["dm_step"] = inp.dm_step
+            add("search", "search_mode_process", blind_args,
+                "DM is unknown: blind search with prepsubband over "
+                f"DM {inp.dm_min:g}..{inp.dm_max:g} pc cm^-3 (auto step from the data "
+                "header unless dm_step is given) -> per-DM accelsearch + "
+                "single_pulse_search -> aggregate candidates by sigma -> fold the best "
+                "candidate with prepfold and render the candidate plot")
+            validation.append("best_candidate reports the candidate DM, period, Pdot and sigma; "
+                              "candidates are sorted by sigma across all DM trials")
+            validation.append("fold.best_profile reports period, DM, reduced chi^2 and noise sigma")
+            validation.append("n_dm_trials and dm_step match the DM grid; many trials take longer")
+            suggestions.append("Narrow dm_min/dm_max or increase dm_step for speed; set "
+                               "max_dm_trials/dm_step explicitly for finer sampling")
+            suggestions.append("If the source name is known, look up its DM with catalog_search "
+                               "and use a single dm=... targeted search instead (much faster)")
+            suggestions.append("Set zmax>0 (e.g. 200) for an acceleration search of binary pulsars")
+            return PlanProcessingResult(
+                goal=goal, input_summary=summary, steps=steps, rationale=rationale,
+                validation=validation, suggestions=suggestions, intent=intent,
+                warnings=warnings,
+            )
+        dm_value: Any = inp.dm
+        add("rfifind", "presto_rfifind",
+            {"input": inp.input, **root_kw},
+            "search-mode RFI mask with rfifind on the .fil/.fits data; the binary .mask "
+            "is passed to prepdata and prepfold")
+        add("prepdata", "presto_prepdata",
+            {"input": inp.input, "dm": dm_value,
+             "mask": "${rfifind.mask_artifact.artifact_id}", **root_kw},
+            "dedisperse at the target DM and turn the raw data into a time series "
+            "(.dat/.sdat + .inf) with the RFI mask applied (-nobary by default)")
+        add("cands", "presto_accelsearch",
+            {"dat": "${prepdata.dat_artifact.artifact_id}",
+             "inf": "${prepdata.inf_artifact.artifact_id}",
+             "numharm": 8, "zmax": 0, "sigma": 2.0},
+            "periodic/acceleration search on the dedispersed time series; zmax=0 is a "
+            "fast Fourier search, increase zmax for accelerated (binary) systems")
+        add("singlepulse", "presto_single_pulse_search",
+            {"dat": "${prepdata.dat_artifact.artifact_id}",
+             "inf": "${prepdata.inf_artifact.artifact_id}",
+             "threshold": 5.0},
+            "single-pulse search on the same time series (independent of the periodic search)")
+        add("fold", "presto_prepfold",
+            {"input": inp.input, "dm": dm_value,
+             "accel_file": "${cands.accel_file_artifact.artifact_id}",
+             "accel_cand": "${cands.best_candidate.candidate_number}",
+             "inf": "${prepdata.inf_artifact.artifact_id}",
+             "search": False, **root_kw},
+            "fold the best accelsearch candidate from the original raw data into a "
+            ".pfd archive with .bestprof statistics and a plot (search=false for fast "
+            "fixed-parameter folding; set search=true to let prepfold refine period/pdot/DM)")
+        validation.append("cands.best_candidate has the highest sigma in candidates; "
+                          "cands.accel_file_artifact is the binary .cand file")
+        validation.append("singlepulse.events lists single-pulse detections sorted by sigma")
+        validation.append("fold.best_profile reports period, DM, reduced chi^2 and noise sigma "
+                          "(inspect the .pfd/.bestprof and plot artifacts)")
+        suggestions.append("For a faster one-call run use search_mode_process(input=..., dm=...) "
+                           "which runs the same chain with per-step statuses")
+        suggestions.append("Set zmax>0 (e.g. 200) for an acceleration search of binary pulsars")
+        suggestions.append("Barycentering is disabled by default (-nobary/-topo); enable it "
+                           "only when the classic tempo runtime is installed")
 
     elif goal == "timing":
         par_ref: str | None = None

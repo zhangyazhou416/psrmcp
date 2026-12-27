@@ -6506,11 +6506,57 @@ MCP `tools/call` 返回：
 
 ---
 
+### 5.46 `presto_rfifind`
+
+- **用途**：用 `rfifind` 为搜索模式原始数据（`.fil` filterbank 或 `.fits` PSRFITS）生成时间/频率 RFI 掩膜。返回二进制 `.mask` 产物（供 `presto_prepdata`/`presto_prepfold` 的 `mask=...` 使用）、解析后的 zap 摘要（`mask`）、可选的 `.inf` 产物与 PostScript 掩膜图。伴随的 `.stats` 文件保存在 mask 同目录，供 PRESTO 计算 padding 值。
+- **输入**：`input`（.fil/.fits 路径或 artifact ID）、`root`、`time_s`、`blocks`、`clip_sigma`、`zerodm`、`threads`、`execution_mode`
+- **输出**：`mask_artifact`、`inf_artifact`、`plot_artifact`、`mask`（`PrestoMaskInfo`）、`log_artifact`、`duration_s`、`warnings`
+
+### 5.47 `presto_prepdata`
+
+- **用途**：用 `prepdata` 在给定 DM 上对搜索模式原始数据消色散，生成浮点时间序列（`.dat`，`shorts=true` 时为 `.sdat`）与元数据（`.inf`）；可应用 rfifind 掩膜、降采样、去零 DM 或经典 tempo 质心化（默认 `barycenter=false` -> `-nobary`）。
+- **输入**：`input`、`root`、`dm`（必填）、`mask`、`downsamp`、`numout`、`shorts`、`barycenter`、`zerodm`、`threads`、`output_name`、`execution_mode`
+- **输出**：`dat_artifact`、`inf_artifact`、`dm`、`n_samples`、`n_padding_samples`、`mean`、`std`、`min_value`、`max_value`、`log_artifact`、`duration_s`、`warnings`
+
+### 5.48 `presto_accelsearch`
+
+- **用途**：用 `accelsearch` 对消色散时间序列（`.dat/.sdat` + `.inf`）做傅里叶周期/加速搜索。返回按 sigma 排序的候选、JSON 候选产物、原始 ACCEL 文本表和用于折叠的二进制 `.cand` 产物（`accel_file_artifact`）。`zmax=0` 为快速周期搜索；`zmax>0` 搜索加速度（双星脉冲星）。注意 accelsearch 从输入文件名派生输出前缀（没有 `-o`）。
+- **输入**：`dat`、`inf`、`root`、`numharm`、`zmax`、`wmax`、`sigma`、`rlo`、`rhi`、`flo`、`fhi`、`threads`、`noharmpolish`、`noharmremove`、`output_name`、`execution_mode`
+- **输出**：`candidate_files`（`text_artifact`、`cand_artifact`、`candidates`）、`candidates_artifact`、`accel_file_artifact`、`accel_text_artifact`、`candidates`、`best_candidate`、`n_candidates`、`log_artifact`、`duration_s`、`warnings`
+
+### 5.49 `presto_single_pulse_search`
+
+- **用途**：用 `single_pulse_search.py -p` 对消色散时间序列（`.dat/.sdat` + `.inf`）做单脉冲搜索。返回按 sigma 排序的事件（内联最多 200 条）、原始 `.singlepulse` 表产物与 JSON 事件产物。
+- **输入**：`dat`、`inf`、`root`、`threshold`、`maxwidth_s`、`fast`、`nobadblocks`、`output_name`、`execution_mode`
+- **输出**：`singlepulse_artifact`、`events_artifact`、`events`（`dm`、`sigma`、`time_s`、`sample`、`downfactor`）、`n_events`、`max_sigma`、`log_artifact`、`duration_s`、`warnings`
+
+### 5.50 `presto_prepfold`
+
+- **用途**：用 `prepfold` 折叠搜索模式原始数据（`.fil/.fits`）或时间序列（`.dat/.sdat`），可指定已知周期（`period_s`，可选 `period_dot`/`period_dotdot`）或 accelsearch 候选（`accel_file` = 二进制 `.cand` 产物 + `accel_cand` = 从 1 开始的候选序号 + `inf` = 对应 `.inf` 元数据）。输出折叠 `.pfd` archive 产物、解析后的 `.bestprof` 统计（`best_profile`）、`.bestprof` 文本产物，以及由 PRESTO 生成的候选诊断图（`.pfd.ps` 经 Ghostscript + pdftoppm 转为 PNG，`plot_artifact` 为 kind=plot/format=png 产物；Ghostscript 不可用时回退为 `.ps` 产物）；原始 PostScript 保留为 `ps_artifact`。默认天顶心折叠（`-topo`）；`topocentric=false` 使用经典 tempo 质心化。`search=false` 添加 `-nosearch` 进行快速固定参数折叠。
+- **输入**：`input`、`root`、`dm`、`period_s`、`period_dot`、`period_dotdot`、`accel_file`、`accel_cand`、`inf`、`mask`、`nbin`、`nsub`、`npart`、`topocentric`、`zerodm`、`search`、`threads`、`output_name`、`execution_mode`
+- **输出**：`folded_artifact`、`bestprof_artifact`、`plot_artifact`（有 Ghostscript 时为 PNG 候选图，否则为 .ps）、`ps_artifact`、`best_profile`、`log_artifact`、`duration_s`、`warnings`
+- **错误码**：`E_INVALID_INPUT`（周期/候选参数缺失或冲突、accel_file 缺少 `.inf`、非 `.cand` 文件）、`E_ENV_MISSING`、`E_FORMAT_UNSUPPORTED`、`E_PROCESS_FAILED`、`E_CANCELLED`
+
+### 5.52 `presto_candidate_plot`
+
+- **用途**：从已折叠候选（`.pfd` 和/或 `.bestprof` 产物/路径）生成 PRESTO 候选诊断图。若有 PRESTO `.pfd.ps` 候选图（作为 `.pfd` 的子产物或外部文件的同目录文件），用 Ghostscript + pdftoppm 转为正向 PNG/PDF；否则用 matplotlib 绘制最佳轮廓与统计信息。返回 plot 产物。
+- **输入**：`pfd`、`bestprof`（至少提供一个）、`root`、`title`、`plot_format`（png|pdf，默认 png）、`dpi`、`output_name`、`execution_mode`
+- **输出**：`plot_artifact`、`plot_format`、`source`（`presto_ps` | `bestprof_matplotlib`）、`best_profile`、`ps_artifact`、`pfd_artifact`、`bestprof_artifact`、`warnings`
+- **错误码**：`E_INVALID_INPUT`、`E_FORMAT_UNSUPPORTED`、`E_ENV_MISSING`、`E_NOT_FOUND`
+
+### 5.51 `search_mode_process`
+
+- **用途**：一键 PRESTO 搜索模式流程。给出 `dm` 时为单 DM 定向搜索（`rfifind` -> `prepdata` -> `accelsearch` -> `single_pulse_search` -> `prepfold`）；不给出 `dm` 时为 DM 盲搜（`rfifind` -> `prepsubband` 在 `dm_min`..`dm_max` 上按 `dm_step` 生成 DM trial，`dm_step` 省略时按数据头自动 DDplan 式估算 -> 每个 DM trial 运行 accelsearch + single_pulse_search -> 按 sigma 汇总去重候选 -> 在最优候选的 DM 上 prepfold 并生成候选图）。返回每步状态；后续步骤失败时已完成步骤的产物仍保留。输入为 `.fil/.fits`。
+- **输入**：`input`、`root`、`dm`（盲搜时省略）、`dm_min`、`dm_max`、`dm_step`、`nsub`、`downsamp`、`max_dm_trials`、`use_rfifind`、`time_s`、`numharm`、`zmax`、`wmax`、`sigma`、`search_single_pulse`、`singlepulse_threshold`、`fold_best`、`top_candidate`、`nbin`、`nsub`、`npart`、`topocentric`、`fold_search`、`threads`、`output_name`、`execution_mode`
+- **输出**：`succeeded`、`input`、`dm`（盲搜时为最优候选 DM）、`blind_search`、`dm_min`、`dm_max`、`dm_step`、`n_dm_trials`、`steps`（`PipelineStepReport`）、`rfi_mask_artifact`、`mask`、`dat_artifact`、`inf_artifact`、`candidates_artifact`、`accel_file_artifact`、`candidates`、`best_candidate`、`n_candidates`、`singlepulse_artifact`、`singlepulse_events`、`n_single_pulse_events`、`folded_artifact`、`bestprof_artifact`、`plot_artifact`、`ps_artifact`、`best_profile`、`duration_s`、`warnings`
+
+---
+
 ## 6. 未来工具
 
 以下工具不进入 MVP，但预留接口方向。
 
-### 6.1 `search_mode_process`
+### 6.1 `search_mode_process`（已实现为 5.51）
 
 - **用途**：搜索模式数据处理（PRESTO / SIGPROC / heimdall）
 - **输入**：`filterbank`、`dm_range`、`algorithm`

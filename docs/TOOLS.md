@@ -447,6 +447,13 @@ The following `$defs` are referenced by all tool schemas. Implementations may ge
 | `artifact_delete` | false | true | false | false | no |
 | `job_get` | true | false | true | false | no |
 | `job_cancel` | false | false | false | false | no |
+| `presto_rfifind` | false | false | true | false | yes |
+| `presto_prepdata` | false | false | true | false | yes |
+| `presto_accelsearch` | false | false | true | false | yes |
+| `presto_single_pulse_search` | false | false | true | false | yes |
+| `presto_prepfold` | false | false | true | false | yes |
+| `presto_candidate_plot` | true | false | true | false | no |
+| `search_mode_process` | false | false | true | false | yes |
 
 Notes:
 
@@ -6504,11 +6511,57 @@ Semantic validation:
 
 ---
 
+### 5.46 `presto_rfifind`
+
+- **Purpose**: build a time/frequency RFI mask for search-mode raw data (`.fil` filterbank or `.fits` PSRFITS) with `rfifind`. Returns the binary `.mask` artifact (pass to `presto_prepdata`/`presto_prepfold` `mask=...`), its parsed zap summary (`mask`), an optional `.inf` artifact and a PostScript mask plot. The companion `.stats` file is kept beside the mask for PRESTO padding values.
+- **Input**: `input` (.fil/.fits path or artifact ID), `root`, `time_s`, `blocks`, `clip_sigma`, `zerodm`, `threads`, `execution_mode`
+- **Output**: `mask_artifact`, `inf_artifact`, `plot_artifact`, `mask` (`PrestoMaskInfo`), `log_artifact`, `duration_s`, `warnings`
+
+### 5.47 `presto_prepdata`
+
+- **Purpose**: dedisperse search-mode raw data at a DM with `prepdata` into a floating-point time series (`.dat`, or `.sdat` with `shorts=true`) plus metadata (`.inf`), optionally applying an rfifind mask, downsampling, zero-DM removal or classic-tempo barycentering (`barycenter=false` by default -> `-nobary`).
+- **Input**: `input`, `root`, `dm` (required), `mask`, `downsamp`, `numout`, `shorts`, `barycenter`, `zerodm`, `threads`, `output_name`, `execution_mode`
+- **Output**: `dat_artifact`, `inf_artifact`, `dm`, `n_samples`, `n_padding_samples`, `mean`, `std`, `min_value`, `max_value`, `log_artifact`, `duration_s`, `warnings`
+
+### 5.48 `presto_accelsearch`
+
+- **Purpose**: Fourier-domain periodic/acceleration search with `accelsearch` on a dedispersed time series (`.dat/.sdat` + `.inf`). Returns candidates sorted by sigma, a JSON candidate artifact, the raw ACCEL text tables and the binary `.cand` artifact (`accel_file_artifact`) for folding. `zmax=0` is a fast periodic search; `zmax>0` searches acceleration (binary pulsars). Note: accelsearch derives the output prefix from the input stem (no `-o`).
+- **Input**: `dat`, `inf`, `root`, `numharm`, `zmax`, `wmax`, `sigma`, `rlo`, `rhi`, `flo`, `fhi`, `threads`, `noharmpolish`, `noharmremove`, `output_name`, `execution_mode`
+- **Output**: `candidate_files` (`text_artifact`, `cand_artifact`, `candidates`), `candidates_artifact`, `accel_file_artifact`, `accel_text_artifact`, `candidates`, `best_candidate`, `n_candidates`, `log_artifact`, `duration_s`, `warnings`
+
+### 5.49 `presto_single_pulse_search`
+
+- **Purpose**: single-pulse search with `single_pulse_search.py -p` on a dedispersed time series (`.dat/.sdat` + `.inf`). Returns events sorted by sigma (top 200 inline), the raw `.singlepulse` table artifact and a JSON events artifact.
+- **Input**: `dat`, `inf`, `root`, `threshold`, `maxwidth_s`, `fast`, `nobadblocks`, `output_name`, `execution_mode`
+- **Output**: `singlepulse_artifact`, `events_artifact`, `events` (`dm`, `sigma`, `time_s`, `sample`, `downfactor`), `n_events`, `max_sigma`, `log_artifact`, `duration_s`, `warnings`
+
+### 5.50 `presto_prepfold`
+
+- **Purpose**: fold search-mode raw data (`.fil/.fits`) or a time series (`.dat/.sdat`) with `prepfold` at a known period (`period_s`, optional `period_dot`/`period_dotdot`) or an accelsearch candidate (`accel_file` = binary `.cand` artifact + `accel_cand` = 1-based candidate number + `inf` = matching `.inf` metadata). Produces a folded `.pfd` archive artifact, parsed `.bestprof` statistics (`best_profile`), the `.bestprof` text artifact, and the PRESTO candidate diagnostic plot rendered from `.pfd.ps` to PNG with Ghostscript + pdftoppm (`plot_artifact`, kind=plot/format=png; falls back to the `.ps` artifact if Ghostscript is unavailable); the original PostScript is kept as `ps_artifact`. Topocentric folding is the default (`-topo`); `topocentric=false` uses classic tempo barycentering. `search=false` adds `-nosearch` for fast fixed-parameter folding.
+- **Input**: `input`, `root`, `dm`, `period_s`, `period_dot`, `period_dotdot`, `accel_file`, `accel_cand`, `inf`, `mask`, `nbin`, `nsub`, `npart`, `topocentric`, `zerodm`, `search`, `threads`, `output_name`, `execution_mode`
+- **Output**: `folded_artifact`, `bestprof_artifact`, `plot_artifact` (PNG candidate plot when Ghostscript is available, else .ps), `ps_artifact`, `best_profile`, `log_artifact`, `duration_s`, `warnings`
+- **Errors**: `E_INVALID_INPUT` (missing/invalid period vs accel source, missing `.inf` for accel_file, non-`.cand` file), `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`, `E_CANCELLED`
+
+### 5.52 `presto_candidate_plot`
+
+- **Purpose**: generate a PRESTO candidate diagnostic image from a folded candidate (`.pfd` and/or `.bestprof` artifact/path). When a PRESTO `.pfd.ps` candidate plot is available (as a child artifact of the `.pfd` or a sibling of an external file), it is converted to an upright PNG/PDF with Ghostscript + pdftoppm; otherwise the tool renders the best profile and statistics with matplotlib. Returns a plot artifact.
+- **Input**: `pfd`, `bestprof` (at least one required), `root`, `title`, `plot_format` (png|pdf, default png), `dpi`, `output_name`, `execution_mode`
+- **Output**: `plot_artifact`, `plot_format`, `source` (`presto_ps` | `bestprof_matplotlib`), `best_profile`, `ps_artifact`, `pfd_artifact`, `bestprof_artifact`, `warnings`
+- **Errors**: `E_INVALID_INPUT`, `E_FORMAT_UNSUPPORTED`, `E_ENV_MISSING`, `E_NOT_FOUND`
+
+### 5.51 `search_mode_process`
+
+- **Purpose**: one-call PRESTO search-mode pipeline. With `dm`: single-DM targeted search (`rfifind` -> `prepdata` -> `accelsearch` -> `single_pulse_search` -> `prepfold`). Without `dm`: blind DM search (`rfifind` -> `prepsubband` over `dm_min`..`dm_max` with `dm_step`, auto DDplan-style from the data header when omitted -> per-DM accelsearch + single_pulse_search -> aggregate/dedupe candidates by sigma -> prepfold the best candidate at its DM + candidate plot). Per-step statuses are reported; completed steps survive a later failure. Input is `.fil/.fits`.
+- **Input**: `input`, `root`, `dm` (omit for blind search), `dm_min`, `dm_max`, `dm_step`, `nsub`, `downsamp`, `max_dm_trials`, `use_rfifind`, `time_s`, `numharm`, `zmax`, `wmax`, `sigma`, `search_single_pulse`, `singlepulse_threshold`, `fold_best`, `top_candidate`, `nbin`, `nsub`, `npart`, `topocentric`, `fold_search`, `threads`, `output_name`, `execution_mode`
+- **Output**: `succeeded`, `input`, `dm` (best candidate DM for blind search), `blind_search`, `dm_min`, `dm_max`, `dm_step`, `n_dm_trials`, `steps` (`PipelineStepReport`), `rfi_mask_artifact`, `mask`, `dat_artifact`, `inf_artifact`, `candidates_artifact`, `accel_file_artifact`, `candidates`, `best_candidate`, `n_candidates`, `singlepulse_artifact`, `singlepulse_events`, `n_single_pulse_events`, `folded_artifact`, `bestprof_artifact`, `plot_artifact`, `ps_artifact`, `best_profile`, `duration_s`, `warnings`
+
+---
+
 ## 6. Future Tools
 
 The following tools are out of MVP scope but reserve the interface direction.
 
-### 6.1 `search_mode_process`
+### 6.1 `search_mode_process` (implemented as 5.51)
 
 - **Purpose**: search-mode data processing (PRESTO / SIGPROC / heimdall)
 - **Input**: `filterbank`, `dm_range`, `algorithm`

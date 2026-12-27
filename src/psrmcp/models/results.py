@@ -1454,3 +1454,327 @@ class SessionSummaryResult(ToolResult):
             for s in self.suggested_next:
                 lines.append(f"  - {s}")
         return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# PRESTO search-mode pipeline results
+# ---------------------------------------------------------------------------
+
+class PrestoMaskInfo(BaseModel):
+    """Parsed rfifind binary .mask header and zap summary."""
+    model_config = FORBID
+    n_channels: int = Field(ge=0)
+    n_intervals: int = Field(ge=0)
+    mjd: float
+    time_sigma: float
+    freq_sigma: float
+    zap_channels: list[int] = Field(default_factory=list)
+    zap_intervals: list[int] = Field(default_factory=list)
+    n_channels_zapped: int = Field(ge=0)
+    n_intervals_zapped: int = Field(ge=0)
+
+
+class PrestoRfifindResult(ToolResult):
+    """PRESTO rfifind: binary RFI mask + parsed mask summary."""
+    mask_artifact: ArtifactRef
+    inf_artifact: ArtifactRef | None = None
+    plot_artifact: str | None = None
+    mask: PrestoMaskInfo | None = None
+    log_artifact: str | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"PRESTO rfifind complete: mask `{self.mask_artifact.artifact_id}`"]
+        if self.mask is not None:
+            lines.append(
+                f"- {self.mask.n_channels} channels x {self.mask.n_intervals} intervals; "
+                f"zapped channels={self.mask.n_channels_zapped}, "
+                f"zapped intervals={self.mask.n_intervals_zapped}")
+        if self.plot_artifact:
+            lines.append(f"- mask plot: `{self.plot_artifact}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PrestoPrepdataResult(ToolResult):
+    """PRESTO prepdata: time series (.dat/.sdat) + metadata (.inf)."""
+    dat_artifact: ArtifactRef
+    inf_artifact: ArtifactRef
+    dm: float = Field(ge=0)
+    n_samples: int | None = Field(default=None, ge=0)
+    n_padding_samples: int | None = Field(default=None, ge=0)
+    mean: float | None = None
+    std: float | None = None
+    min_value: float | None = None
+    max_value: float | None = None
+    log_artifact: str | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"PRESTO prepdata complete: `{self.dat_artifact.artifact_id}` (+ `{self.inf_artifact.artifact_id}`), "
+                 f"DM = {self.dm:.4f}"]
+        if self.n_samples is not None:
+            lines.append(f"- Samples written: {self.n_samples}"
+                         + (f" (+{self.n_padding_samples} padded)" if self.n_padding_samples else ""))
+        if self.std is not None:
+            lines.append(f"- Data mean={self.mean:.4g}, std={self.std:.4g}")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PrestoCandidate(BaseModel):
+    """One periodic/acceleration-search candidate from an ACCEL table."""
+    model_config = FORBID
+    candidate_number: int = Field(ge=1)
+    sigma: float
+    summed_power: float | None = None
+    coherent_power: float | None = None
+    num_harmonics: int = Field(ge=1)
+    period_ms: float | None = None
+    period_s: float | None = None
+    frequency_hz: float | None = None
+    fdot_hz_per_s: float | None = None
+    acceleration_m_s2: float | None = None
+    notes: str | None = None
+    source_file: str | None = None
+    dm: float | None = None
+
+
+class PrestoAccelFile(BaseModel):
+    """One ACCEL candidate group (text table + binary .cand for prepfold)."""
+    model_config = FORBID
+    text_artifact: ArtifactRef
+    cand_artifact: ArtifactRef | None = None
+    candidates: list[PrestoCandidate] = Field(default_factory=list)
+
+
+class PrestoAccelsearchResult(ToolResult):
+    """PRESTO accelsearch candidate search result."""
+    candidate_files: list[PrestoAccelFile] = Field(default_factory=list)
+    candidates_artifact: ArtifactRef
+    accel_file_artifact: ArtifactRef | None = None
+    accel_text_artifact: ArtifactRef | None = None
+    candidates: list[PrestoCandidate] = Field(default_factory=list)
+    best_candidate: PrestoCandidate | None = None
+    n_candidates: int = Field(ge=0)
+    log_artifact: str | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"PRESTO accelsearch complete: {self.n_candidates} candidate(s)"]
+        if self.best_candidate is not None:
+            b = self.best_candidate
+            line = f"- Best: cand {b.candidate_number}, sigma={b.sigma:.2f}"
+            if b.period_s is not None:
+                line += f", P={b.period_s:.6g}s"
+            if b.source_file:
+                line += f" (from {b.source_file})"
+            lines.append(line)
+        if self.accel_file_artifact is not None:
+            lines.append(f"- Foldable candidate file: `{self.accel_file_artifact.artifact_id}`")
+        lines.append(f"- Candidates JSON: `{self.candidates_artifact.artifact_id}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PrestoSinglePulseEvent(BaseModel):
+    """One single-pulse event from a .singlepulse table."""
+    model_config = FORBID
+    dm: float
+    sigma: float
+    time_s: float
+    sample: int = Field(ge=0)
+    downfactor: int = Field(ge=1)
+
+
+class PrestoSinglePulseSearchResult(ToolResult):
+    """PRESTO single_pulse_search.py result."""
+    singlepulse_artifact: ArtifactRef | None = None
+    events_artifact: ArtifactRef
+    events: list[PrestoSinglePulseEvent] = Field(default_factory=list)
+    n_events: int = Field(ge=0)
+    max_sigma: float | None = None
+    log_artifact: str | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"PRESTO single-pulse search complete: {self.n_events} event(s)"
+                 + (f", max sigma={self.max_sigma:.2f}" if self.max_sigma is not None else "")]
+        if self.singlepulse_artifact is not None:
+            lines.append(f"- Raw table: `{self.singlepulse_artifact.artifact_id}`")
+        lines.append(f"- Events JSON: `{self.events_artifact.artifact_id}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PrestoBestProfile(BaseModel):
+    """Parsed *.pfd.bestprof header."""
+    model_config = FORBID
+    input_file: str | None = None
+    candidate: str | None = None
+    telescope: str | None = None
+    epoch_topo_mjd: float | None = None
+    epoch_bary_mjd: float | None = None
+    t_sample_s: float | None = None
+    n_data_folded: int | None = None
+    data_avg: float | None = None
+    data_stddev: float | None = None
+    profile_bins: int | None = None
+    profile_avg: float | None = None
+    profile_stddev: float | None = None
+    reduced_chi2: float | None = None
+    prob_noise: float | None = None
+    noise_sigma: float | None = None
+    best_dm: float | None = None
+    period_topo_ms: float | None = None
+    period_dot_topo: float | None = None
+    period_dotdot_topo: float | None = None
+    period_bary_ms: float | None = None
+    period_dot_bary: float | None = None
+    period_dotdot_bary: float | None = None
+    orbital_period_s: float | None = None
+    asin_i_over_c_s: float | None = None
+    eccentricity: float | None = None
+    omega_deg: float | None = None
+    t_peri_mjd: float | None = None
+
+
+class PrestoPrefoldResult(ToolResult):
+    """PRESTO prepfold: folded .pfd archive + bestprofile stats + plots.
+    `plot_artifact` is the candidate diagnostic PNG rendered from PRESTO's
+    .pfd.ps with Ghostscript + pdftoppm (falls back to the PostScript artifact when
+    Ghostscript is unavailable); `ps_artifact` is the original PostScript."""
+    folded_artifact: ArtifactRef
+    bestprof_artifact: ArtifactRef
+    plot_artifact: str | None = None
+    ps_artifact: str | None = None
+    best_profile: PrestoBestProfile
+    log_artifact: str | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        b = self.best_profile
+        lines = [f"PRESTO prepfold complete: folded archive `{self.folded_artifact.artifact_id}`"]
+        if b.reduced_chi2 is not None:
+            lines.append(f"- Reduced chi^2 = {b.reduced_chi2:.3f}"
+                         + (f" (~{b.noise_sigma:.1f} sigma)" if b.noise_sigma is not None else ""))
+        if b.period_topo_ms is not None:
+            lines.append(f"- P_topo = {b.period_topo_ms:.6f} ms"
+                         + (f", best DM = {b.best_dm:.3f}" if b.best_dm is not None else ""))
+        if self.plot_artifact:
+            lines.append(f"- Candidate plot: `{self.plot_artifact}`")
+        if self.ps_artifact and self.ps_artifact != self.plot_artifact:
+            lines.append(f"- PostScript: `{self.ps_artifact}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class PrestoCandidatePlotResult(ToolResult):
+    """Candidate diagnostic image generated from a folded PRESTO candidate."""
+    plot_artifact: str
+    plot_format: str = "png"
+    source: Literal["presto_ps", "bestprof_matplotlib"] = "presto_ps"
+    best_profile: PrestoBestProfile | None = None
+    ps_artifact: str | None = None
+    pfd_artifact: str | None = None
+    bestprof_artifact: str | None = None
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = [f"PRESTO candidate plot generated: `{self.plot_artifact}` ({self.plot_format}, "
+                 f"source={self.source})"]
+        b = self.best_profile
+        if b is not None:
+            if b.candidate:
+                lines.append(f"- Candidate: {b.candidate}")
+            if b.reduced_chi2 is not None:
+                lines.append(f"- Reduced chi^2 = {b.reduced_chi2:.3f}"
+                             + (f" (~{b.noise_sigma:.1f} sigma)" if b.noise_sigma is not None else ""))
+            if b.period_topo_ms is not None:
+                lines.append(f"- P_topo = {b.period_topo_ms:.6f} ms"
+                             + (f", best DM = {b.best_dm:.3f}" if b.best_dm is not None else ""))
+        if self.ps_artifact and self.ps_artifact != self.plot_artifact:
+            lines.append(f"- PostScript: `{self.ps_artifact}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class SearchModeProcessResult(ToolResult):
+    """Composite PRESTO search-mode pipeline result with per-step status.
+    For blind search (dm omitted) `blind_search` is true and dm_min/dm_max/
+    dm_step/n_dm_trials describe the prepsubband grid; `dm` is the best
+    candidate DM (or dm_min when no candidate was found)."""
+    succeeded: bool
+    input: str
+    dm: float = Field(ge=0)
+    blind_search: bool = False
+    dm_min: float | None = None
+    dm_max: float | None = None
+    dm_step: float | None = None
+    n_dm_trials: int = Field(default=0, ge=0)
+    steps: list[PipelineStepReport] = Field(default_factory=list)
+    rfi_mask_artifact: ArtifactRef | None = None
+    mask: PrestoMaskInfo | None = None
+    dat_artifact: ArtifactRef | None = None
+    inf_artifact: ArtifactRef | None = None
+    candidates_artifact: ArtifactRef | None = None
+    accel_file_artifact: ArtifactRef | None = None
+    candidates: list[PrestoCandidate] = Field(default_factory=list)
+    best_candidate: PrestoCandidate | None = None
+    n_candidates: int = Field(default=0, ge=0)
+    singlepulse_artifact: ArtifactRef | None = None
+    singlepulse_events: list[PrestoSinglePulseEvent] = Field(default_factory=list)
+    n_single_pulse_events: int = Field(default=0, ge=0)
+    folded_artifact: ArtifactRef | None = None
+    bestprof_artifact: ArtifactRef | None = None
+    plot_artifact: str | None = None
+    ps_artifact: str | None = None
+    best_profile: PrestoBestProfile | None = None
+    duration_s: float = Field(default=0.0, ge=0)
+    warnings: list[WarningInfo] = Field(default_factory=list)
+
+    def summarize(self) -> str:
+        lines = ["PRESTO search-mode pipeline: "
+                 + ("complete" if self.succeeded else "STOPPED at a failed step")]
+        for s in self.steps:
+            mark = {"ok": "✓", "skipped": "-", "failed": "✗"}[s.status.value]
+            line = f"- {mark} {s.step}"
+            if s.detail:
+                line += f" ({s.detail})"
+            lines.append(line)
+        if self.blind_search:
+            lines.append(
+                f"- Blind DM search: {self.n_dm_trials} trial(s) over "
+                f"{self.dm_min:g}..{self.dm_max:g} pc cm^-3 (step {self.dm_step:g})"
+                if self.dm_step is not None else
+                f"- Blind DM search: {self.n_dm_trials} trial(s)"
+            )
+        if self.n_candidates:
+            lines.append(f"- Periodic candidates: {self.n_candidates}")
+        if self.best_candidate is not None:
+            b = self.best_candidate
+            lines.append(f"- Best candidate: sigma={b.sigma:.2f}"
+                         + (f", DM={b.dm:.3f}" if b.dm is not None else "")
+                         + (f", P={b.period_s:.6g}s" if b.period_s is not None else ""))
+        if self.n_single_pulse_events:
+            lines.append(f"- Single-pulse events: {self.n_single_pulse_events}")
+        if self.folded_artifact is not None:
+            lines.append(f"- Folded archive: `{self.folded_artifact.artifact_id}`")
+        if self.plot_artifact:
+            lines.append(f"- Candidate plot: `{self.plot_artifact}`")
+        if self.ps_artifact and self.ps_artifact != self.plot_artifact:
+            lines.append(f"- PostScript: `{self.ps_artifact}`")
+        for w in self.warnings:
+            lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)

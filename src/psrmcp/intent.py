@@ -75,6 +75,17 @@ _GOAL_KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("pca", 2), ("eigen", 2), ("stability", 3),
         ("稳不稳定", 3), ("稳定吗", 2), ("轮廓稳定", 3), ("profile稳定", 3),
     ],
+    "search_mode": [
+        ("搜索模式", 4), ("盲搜", 4), ("搜索脉冲星", 4), ("找脉冲星", 4),
+        ("搜索候选", 4), ("候选体", 3), ("候选折叠", 4), ("折叠候选", 4),
+        ("加速搜索", 4), ("周期搜索", 4), ("单脉冲搜索", 4), ("搜索信号", 3),
+        ("filterbank搜索", 4), ("fil搜索", 4), ("脉冲星搜索", 4),
+        ("searchmode", 4), ("blindsearch", 4), ("pulsarsearch", 4),
+        ("periodicitysearch", 4), ("periodsearch", 4), ("accelerationsearch", 4),
+        ("accelsearch", 4), ("prepfold", 4), ("rfifind", 3), ("prepdata", 3),
+        ("singlepulsesearch", 4), ("foldcandidate", 4), ("searchcandidate", 4),
+        ("findpulsar", 4), ("presearch", 3),
+    ],
     "fold": [
         ("折叠", 3), ("折叠成", 3), ("转轮廓", 3), ("生成轮廓", 3),
         ("出轮廓", 3), ("提取轮廓", 3), ("轮廓", 1), ("消色散", 3),
@@ -433,6 +444,30 @@ def _workflow(goal: str, features: dict[str, bool]) -> dict[str, Any]:
                 "before cleaning) say 消干扰/clean RFI, or pass goal='rfi_clean'.",
             ],
         }
+    if goal == "search_mode":
+        return {
+            "name": "presto_search_mode",
+            "multi_subband": False,
+            "recommended_tools": [
+                "presto_rfifind", "presto_prepdata", "presto_accelsearch",
+                "presto_single_pulse_search", "presto_prepfold",
+                "search_mode_process",
+            ],
+            "sequence": [
+                "presto_rfifind on the .fil/.fits search-mode data (.mask)",
+                "presto_prepdata at the target DM with the mask -> .dat/.sdat + .inf",
+                "presto_accelsearch on the time series -> candidate table + binary .cand",
+                "presto_single_pulse_search on the time series -> .singlepulse events",
+                "presto_prepfold the best candidate (accel_file=.cand, accel_cand=N) -> .pfd + .bestprof",
+            ],
+            "notes": [
+                "The composite search_mode_process runs the whole chain in one call; pass dm for "
+                "a targeted single-DM search, or omit dm (with dm_min/dm_max/dm_step) to run a "
+                "blind prepsubband DM-search grid; the fine-grained tools allow customizing "
+                "individual steps.",
+                "Barycentering is off by default (-nobary/-topo) so classic tempo is not required.",
+            ],
+        }
     if goal == "fold":
         return {
             "name": "fold_request",
@@ -508,7 +543,7 @@ def match_request(request: str) -> dict[str, Any]:
     features, feat_hits = _features(n)
 
     specialized = ["rfi_clean", "rfi_scan", "timing", "polarization",
-                   "single_pulse", "stability", "fold"]
+                   "single_pulse", "stability", "search_mode", "fold"]
     other_spec = sorted(
         ((g, scores.get(g, 0.0)) for g in specialized
          if g not in ("rfi_clean", "rfi_scan") and scores.get(g, 0.0) > 0),

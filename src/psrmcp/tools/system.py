@@ -19,7 +19,7 @@ def register(reg: ToolRegistry) -> None:
         ToolSpec(
             name="pulsar_environment",
         description=(
-            "Returns the server version, available backends (dspsr/psrchive/tempo2/psrcat/pint), "
+            "Returns the server version, available backends (dspsr/psrchive/tempo2/psrcat/presto/pint), "
             "data roots, workspace, and resource limits. Recommended as the first call of each session. "
             "Unavailable backends do not raise; they report a reason in backends."
         ),

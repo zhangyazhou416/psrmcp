@@ -1,0 +1,180 @@
+{
+  "additionalProperties": false,
+  "description": "PRESTO accelsearch: Fourier-domain periodic/acceleration search on a\ndedispersed time series (.dat/.sdat + .inf), producing candidate tables.",
+  "properties": {
+    "dat": {
+      "description": "Dedispersed time series (.dat/.sdat) artifact or path",
+      "title": "Dat",
+      "type": "string"
+    },
+    "inf": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Matching .inf artifact/path; required when dat is an artifact ID (sibling .inf is auto-used for paths)",
+      "title": "Inf"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "numharm": {
+      "default": 8,
+      "description": "Number of harmonics summed (-numharm)",
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Numharm",
+      "type": "integer"
+    },
+    "zmax": {
+      "default": 0,
+      "description": "Max |Fourier frequency derivative| search in bins (-zmax; 0 = no acceleration search)",
+      "maximum": 1200,
+      "minimum": 0,
+      "title": "Zmax",
+      "type": "integer"
+    },
+    "wmax": {
+      "default": 0,
+      "description": "Max second frequency derivative bins (-wmax)",
+      "maximum": 4000,
+      "minimum": 0,
+      "title": "Wmax",
+      "type": "integer"
+    },
+    "sigma": {
+      "default": 2.0,
+      "description": "Candidate cutoff in sigma (-sigma)",
+      "maximum": 30.0,
+      "minimum": 1.0,
+      "title": "Sigma",
+      "type": "number"
+    },
+    "rlo": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Lowest Fourier frequency bin (-rlo)",
+      "title": "Rlo"
+    },
+    "rhi": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Highest Fourier frequency bin (-rhi)",
+      "title": "Rhi"
+    },
+    "flo": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Lowest frequency in Hz (-flo)",
+      "title": "Flo"
+    },
+    "fhi": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Highest frequency in Hz (-fhi)",
+      "title": "Fhi"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OpenMP threads (-ncpus)",
+      "title": "Threads"
+    },
+    "noharmpolish": {
+      "default": false,
+      "description": "Disable harmonic polishing (-noharmpolish)",
+      "title": "Noharmpolish",
+      "type": "boolean"
+    },
+    "noharmremove": {
+      "default": false,
+      "description": "Keep harmonically related candidates (-noharmremove)",
+      "title": "Noharmremove",
+      "type": "boolean"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Stem used for staged input and output names",
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "dat"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_accelsearch.input.json"
+}

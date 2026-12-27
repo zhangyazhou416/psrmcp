@@ -1,0 +1,133 @@
+{
+  "additionalProperties": false,
+  "description": "PRESTO prepdata: dedisperse and convert search-mode raw data into a\nfloating-point time series (.dat) plus metadata (.inf) for accelsearch /\nsingle_pulse_search / prepfold.",
+  "properties": {
+    "input": {
+      "description": "Search-mode raw data: .fil or .fits file/artifact",
+      "title": "Input",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "dm": {
+      "description": "Dispersion measure for dedispersion (pc cm^-3)",
+      "exclusiveMinimum": 0,
+      "title": "Dm",
+      "type": "number"
+    },
+    "mask": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "rfifind .mask artifact/path to apply",
+      "title": "Mask"
+    },
+    "downsamp": {
+      "anyOf": [
+        {
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Average this many samples (-downsamp)",
+      "title": "Downsamp"
+    },
+    "numout": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Output length in samples (-numout; pads if the input is shorter)",
+      "title": "Numout"
+    },
+    "shorts": {
+      "default": false,
+      "description": "Write 16-bit shorts (.sdat) instead of floats (-shorts)",
+      "title": "Shorts",
+      "type": "boolean"
+    },
+    "barycenter": {
+      "default": false,
+      "description": "Barycenter with classic tempo (-nobary when false, default)",
+      "title": "Barycenter",
+      "type": "boolean"
+    },
+    "zerodm": {
+      "default": false,
+      "description": "Remove zero-DM signal (-zerodm)",
+      "title": "Zerodm",
+      "type": "boolean"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OpenMP threads (-ncpus)",
+      "title": "Threads"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "input",
+    "dm"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/presto_prepdata.input.json"
+}

@@ -1,0 +1,269 @@
+{
+  "additionalProperties": false,
+  "description": "One-call PRESTO search-mode pipeline. With `dm`: single-DM targeted search\n(rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold). Without\n`dm`: blind DM search (rfifind -> prepsubband over dm_min..dm_max/dm_step ->\nper-DM accelsearch + single_pulse_search -> aggregate candidates by sigma ->\nprepfold the best candidate at its DM). Input is .fil/.fits.",
+  "properties": {
+    "input": {
+      "description": "Search-mode raw data: .fil or .fits file/artifact",
+      "title": "Input",
+      "type": "string"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Root"
+    },
+    "dm": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Known dispersion measure for a single-DM targeted search; omit for blind DM search over dm_min..dm_max",
+      "title": "Dm"
+    },
+    "dm_min": {
+      "default": 0.0,
+      "description": "Blind DM search lower bound (pc cm^-3)",
+      "minimum": 0,
+      "title": "Dm Min",
+      "type": "number"
+    },
+    "dm_max": {
+      "default": 500.0,
+      "description": "Blind DM search upper bound (pc cm^-3)",
+      "exclusiveMinimum": 0,
+      "title": "Dm Max",
+      "type": "number"
+    },
+    "dm_step": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Blind DM trial spacing; auto from the data header (DDplan-style) when omitted",
+      "title": "Dm Step"
+    },
+    "nsub": {
+      "anyOf": [
+        {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "prepfold frequency subbands (-nsub)",
+      "title": "Nsub"
+    },
+    "downsamp": {
+      "anyOf": [
+        {
+          "maximum": 128,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "prepsubband time averaging factor (-downsamp)",
+      "title": "Downsamp"
+    },
+    "max_dm_trials": {
+      "default": 2000,
+      "description": "Safety cap on the number of DM trials (auto step is coarsened to stay under it; explicit dm_step over the cap is rejected)",
+      "maximum": 10000,
+      "minimum": 1,
+      "title": "Max Dm Trials",
+      "type": "integer"
+    },
+    "use_rfifind": {
+      "default": true,
+      "description": "Run rfifind first and pass its mask to prepdata/prepsubband/prepfold",
+      "title": "Use Rfifind",
+      "type": "boolean"
+    },
+    "time_s": {
+      "anyOf": [
+        {
+          "maximum": 60.0,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "rfifind block length in seconds (-time)",
+      "title": "Time S"
+    },
+    "numharm": {
+      "default": 8,
+      "description": "Harmonics summed in accelsearch (-numharm)",
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Numharm",
+      "type": "integer"
+    },
+    "zmax": {
+      "default": 0,
+      "description": "Max Fourier fd search bins (-zmax); 0 = no accel",
+      "maximum": 1200,
+      "minimum": 0,
+      "title": "Zmax",
+      "type": "integer"
+    },
+    "wmax": {
+      "default": 0,
+      "description": "Max Fourier fdd search bins (-wmax)",
+      "maximum": 4000,
+      "minimum": 0,
+      "title": "Wmax",
+      "type": "integer"
+    },
+    "sigma": {
+      "default": 2.0,
+      "description": "accelsearch candidate cutoff (-sigma)",
+      "maximum": 30.0,
+      "minimum": 1.0,
+      "title": "Sigma",
+      "type": "number"
+    },
+    "search_single_pulse": {
+      "default": true,
+      "description": "Also run single_pulse_search.py",
+      "title": "Search Single Pulse",
+      "type": "boolean"
+    },
+    "singlepulse_threshold": {
+      "default": 5.0,
+      "description": "Single-pulse detection threshold in sigma (-t)",
+      "maximum": 50.0,
+      "minimum": 1.0,
+      "title": "Singlepulse Threshold",
+      "type": "number"
+    },
+    "fold_best": {
+      "default": true,
+      "description": "Fold the best accelsearch candidate with prepfold",
+      "title": "Fold Best",
+      "type": "boolean"
+    },
+    "top_candidate": {
+      "default": 1,
+      "description": "1-based rank of the accelsearch candidate to fold (sorted by sigma)",
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Top Candidate",
+      "type": "integer"
+    },
+    "nbin": {
+      "anyOf": [
+        {
+          "maximum": 2048,
+          "minimum": 8,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "prepfold profile bins (-n)",
+      "title": "Nbin"
+    },
+    "npart": {
+      "anyOf": [
+        {
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "prepfold time integrations (-npart)",
+      "title": "Npart"
+    },
+    "topocentric": {
+      "default": true,
+      "description": "Fold topocentrically (-topo)",
+      "title": "Topocentric",
+      "type": "boolean"
+    },
+    "fold_search": {
+      "default": false,
+      "description": "Let prepfold optimize period/pdot/DM around the candidate; false adds -nosearch (fast, default)",
+      "title": "Fold Search",
+      "type": "boolean"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OpenMP threads",
+      "title": "Threads"
+    },
+    "output_name": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Name"
+    },
+    "execution_mode": {
+      "enum": [
+        "auto",
+        "sync",
+        "async"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "input"
+  ],
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/search_mode_process.input.json"
+}
