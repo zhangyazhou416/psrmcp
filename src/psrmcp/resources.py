@@ -207,9 +207,10 @@ Input is search-mode raw data: .fil (SIGPROC filterbank) or .fits (PSRFITS).
 Pass `dm=<pc cm^-3>` for a fast single-DM targeted search, or omit `dm` and set
 `dm_min`/`dm_max`/`dm_step` (step auto-computed DDplan-style from the data
 header when omitted) for a blind search: prepsubband builds the DM trial grid,
-each trial is searched with accelsearch + single_pulse_search, candidates are
+each trial is searched with accelsearch + single_pulse_search in parallel
+(`workers`, default limits.max_threads), candidates are
 aggregated/deduped by sigma, the best candidate is folded at its DM and the
-candidate plot is generated. `max_dm_trials` caps the grid (auto coarsens +
+candidate plot (PNG by default, PDF with plot_format='pdf'; PS only with keep_ps=true) is generated. `max_dm_trials` caps the grid (auto coarsens +
 warns; explicit dm_step over the cap is rejected).
 
 ## One-call composite
@@ -231,8 +232,8 @@ Per-step statuses are reported; completed steps survive a later failure.
   by sigma, `accel_file_artifact` (binary .cand) and `cands.best_candidate`.
 - `presto_single_pulse_search`: threshold on single pulses; events sorted by sigma.
 - `presto_prepfold`: fold a known period (period_s/period_dot) or a candidate
-  (accel_file + accel_cand + inf); returns .pfd archive, .bestprof stats and candidate PNG
-  (`.ps` kept as ps_artifact).
+  (accel_file + accel_cand + inf); returns .pfd archive, .bestprof stats and candidate PNG/PDF
+  (`plot_format`; `.ps` kept only with keep_ps=true or as fallback).
 - `presto_candidate_plot`: generate a candidate diagnostic PNG/PDF from a folded
   `.pfd` and/or `.bestprof`; reuses PRESTO's `.pfd.ps` plot or renders a matplotlib
   best-profile + statistics fallback.

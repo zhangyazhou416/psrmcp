@@ -63,9 +63,9 @@ psrmcp 把脉冲星射电天文的专业处理软件栈(**dspsr / PSRCHIVE / tem
 | `presto_prepdata` ⏱ | 按给定 DM 消色散/降采样为时间序列(.dat/.sdat + .inf),可应用 mask、降采样或去零 DM |
 | `presto_accelsearch` ⏱ | 时间序列的傅里叶/加速搜索;返回按 sigma 排序的候选、JSON 候选产物及用于折叠的二进制 .cand 文件 |
 | `presto_single_pulse_search` ⏱ | 时间序列单脉冲搜索;返回按 sigma 排序的事件与原始 .singlepulse 表 |
-| `presto_prepfold` ⏱ | 折叠原始数据或候选(accel_file + accel_cand + inf)或已知周期;返回 .pfd archive、.bestprof 统计与候选诊断图(经 Ghostscript + pdftoppm 转 PNG,另保留 .ps) |
+| `presto_prepfold` ⏱ | 折叠原始数据或候选(accel_file + accel_cand + inf)或已知周期;返回 .pfd archive、.bestprof 统计与候选诊断图(默认 PNG,可用 `plot_format=pdf`,PS 仅在 `keep_ps=true` 时保留) |
 | `presto_candidate_plot` | 从 `.pfd` 和/或 `.bestprof` 生成候选诊断 PNG/PDF:优先复用 PRESTO `.pfd.ps` 候选图,否则用 matplotlib 绘制最佳轮廓与统计信息 |
-| `search_mode_process` ⏱ | 一键组合流程:rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold 最优候选,带每步状态。省略 `dm` 为 DM 盲搜:prepsubband 扫 DM 网格(按数据头自动步长)、逐 DM 搜索、按 sigma 汇总去重、折叠最优候选并生成候选图 |
+| `search_mode_process` ⏱ | 一键组合流程:rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold 最优候选,带每步状态。省略 `dm` 为 DM 盲搜:prepsubband 扫 DM 网格(按数据头自动步长)、多 worker 并行逐 DM 搜索、按 sigma 汇总去重、折叠最优候选并生成候选图 |
 
 **射频干扰(RFI)**
 

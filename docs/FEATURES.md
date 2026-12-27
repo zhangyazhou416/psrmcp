@@ -63,9 +63,9 @@ Missing backends do not crash the server: `pulsar_environment` reports available
 | `presto_prepdata` ⏱ | dedisperse/downsample raw search-mode data at a DM into a time series (.dat/.sdat + .inf), optional mask/downsampling/zero-DM |
 | `presto_accelsearch` ⏱ | Fourier/acceleration search on a time series; structured candidates sorted by sigma, JSON candidate artifact and binary .cand file for folding |
 | `presto_single_pulse_search` ⏱ | single-pulse search on a time series; events sorted by sigma plus raw .singlepulse table |
-| `presto_prepfold` ⏱ | fold raw data or a candidate (accel_file + accel_cand + inf) or a known period; returns .pfd archive, .bestprof statistics and candidate plot (PNG via Ghostscript + pdftoppm; .ps kept) |
+| `presto_prepfold` ⏱ | fold raw data or a candidate (accel_file + accel_cand + inf) or a known period; returns .pfd archive, .bestprof statistics and candidate plot (PNG default or PDF via `plot_format`; `.ps` kept only with `keep_ps=true`) |
 | `presto_candidate_plot` | generate a candidate diagnostic PNG/PDF from a folded .pfd and/or .bestprof: reuses PRESTO's .pfd.ps candidate plot or falls back to a matplotlib best-profile + statistics figure |
-| `search_mode_process` ⏱ | one-call composite pipeline: rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold best candidate, with per-step statuses. Omit `dm` for blind DM search: prepsubband over a DM grid (auto step from the data header), per-DM search, aggregate/dedupe candidates by sigma, fold the best and render the candidate plot |
+| `search_mode_process` ⏱ | one-call composite pipeline: rfifind -> prepdata -> accelsearch -> single_pulse_search -> prepfold best candidate, with per-step statuses. Omit `dm` for blind DM search: prepsubband over a DM grid (auto step from the data header), parallel per-DM search (workers=limits.max_threads), aggregate/dedupe candidates by sigma, fold the best and render the candidate plot |
 
 **Radio-frequency interference (RFI)**
 

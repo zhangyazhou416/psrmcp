@@ -10,6 +10,7 @@ the tools work without a tempo runtime.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -135,8 +136,9 @@ def register(reg: ToolRegistry) -> None:
                     "targeted search (rfifind -> prepdata -> accelsearch -> single_pulse_search "
                     "-> prepfold best candidate). Without dm: blind DM search (rfifind -> "
                     "prepsubband over dm_min..dm_max/dm_step (auto step from the data header) -> "
-                    "per-DM accelsearch + single_pulse_search -> candidates aggregated/deduped "
-                    "by sigma -> prepfold the best candidate at its DM). Input is .fil/.fits; "
+                    "parallel per-DM accelsearch + single_pulse_search (workers default "
+                    "limits.max_threads) -> candidates aggregated/deduped by sigma -> prepfold "
+                    "the best candidate at its DM). Input is .fil/.fits; "
                     "returns per-step statuses, candidate lists, single-pulse events, folded "
                     "archive, best-profile stats and candidate PNG plot. Long task; supports "
                     "async and cancellation.",
@@ -376,12 +378,45 @@ async def _rfifind(ctx: AppContext, inp: PrestoRfifindInput, progress) -> Presto
             format_name="presto_inf", provenance=prov, parents=parents,
         )
     plot_id = None
+    ps_id = None
     ps_path = job_tmp / "rfifind_rfifind.ps"
     if ps_path.is_file():
-        plot_id = ctx.store.commit(
-            src_path=ps_path, filename=ps_path.name, kind=ArtifactKind.PLOT,
-            format_name="ps", provenance=prov, parents=parents,
-        ).artifact_id
+        out_path, conv_argv, conv_err = await _render_ps_plot(
+            ctx, ps_path, job_tmp, "rfifind_rfifind", fmt=inp.plot_format, resolution=120)
+        if out_path is not None:
+            backend = "ghostscript" if inp.plot_format == "pdf" else "ghostscript+pdftoppm"
+            plot_prov = make_provenance(
+                tool="presto_rfifind", backend=backend,
+                backend_version=presto_info.version,
+                params=inp.model_dump(mode="json"), started=started,
+                duration_s=time.monotonic() - t0, command=conv_argv,
+            )
+            plot_id = ctx.store.commit(
+                src_path=out_path, filename=f"rfifind_rfifind.{inp.plot_format}",
+                kind=ArtifactKind.PLOT, format_name=inp.plot_format,
+                provenance=plot_prov, parents=parents,
+            ).artifact_id
+            if inp.keep_ps:
+                ps_id = ctx.store.commit(
+                    src_path=ps_path, filename=ps_path.name, kind=ArtifactKind.PLOT,
+                    format_name="ps", provenance=prov, parents=parents,
+                ).artifact_id
+        else:
+            is_missing = conv_err in ("gs not found", "pdftoppm not found")
+            warnings.append(WarningInfo(
+                code="W_PRESTO_GS_MISSING" if is_missing else "W_PRESTO_PNG_CONVERSION_FAILED",
+                message=(f"{conv_err}: returning the rfifind mask PostScript plot instead of "
+                         f"{inp.plot_format.upper()}"
+                         if is_missing else
+                         f"could not convert the rfifind mask .ps plot to {inp.plot_format.upper()} "
+                         "(Ghostscript + pdftoppm); returning the PostScript artifact"),
+                severity="info",
+            ))
+            ps_id = ctx.store.commit(
+                src_path=ps_path, filename=ps_path.name, kind=ArtifactKind.PLOT,
+                format_name="ps", provenance=prov, parents=parents,
+            ).artifact_id
+            plot_id = ps_id
 
     from ..models.results import PrestoMaskInfo
     mask_model = PrestoMaskInfo(
@@ -395,7 +430,8 @@ async def _rfifind(ctx: AppContext, inp: PrestoRfifindInput, progress) -> Presto
     progress("rfifind", 1.0)
     return PrestoRfifindResult(
         mask_artifact=mask_ref, inf_artifact=inf_ref, plot_artifact=plot_id,
-        mask=mask_model, duration_s=time.monotonic() - t0, warnings=warnings,
+        ps_artifact=ps_id, mask=mask_model,
+        duration_s=time.monotonic() - t0, warnings=warnings,
     )
 
 
@@ -851,43 +887,50 @@ async def _prepfold(ctx: AppContext, inp: PrestoPrefoldInput, progress) -> Prest
     ps_id = None
     plot_id = None
     if ps_path.is_file():
-        ps_id = ctx.store.commit(
-            src_path=ps_path, filename=f"{label}.pfd.ps", kind=ArtifactKind.PLOT,
-            format_name="ps", provenance=prov,
-            parents=_parents(pfd_ref.artifact_id, *(parents or [])),
-        ).artifact_id
-        plot_id = ps_id
-        # Render PRESTO's candidate diagnostic PostScript to an upright PNG for
-        # viewing / artifact resources: gs PS->PDF (preserves page orientation)
-        # then pdftoppm -> PNG. Optional tooling: fall back to the .ps artifact.
-        ps_input = ctx.store.lookup_id(ps_id) or ps_path
-        png_path, conv_argv, conv_err = await _render_ps_plot(
-            ctx, ps_input, job_tmp, f"{label}.pfd", fmt="png", resolution=120)
-        if png_path is not None:
+        # Render PRESTO's candidate diagnostic PostScript to an upright PNG
+        # (gs PS->PDF preserves page orientation, pdftoppm -> PNG). The PS file
+        # is committed only on conversion failure or keep_ps=true.
+        out_path, conv_argv, conv_err = await _render_ps_plot(
+            ctx, ps_path, job_tmp, f"{label}.pfd", fmt=inp.plot_format, resolution=120)
+        if out_path is not None:
+            backend = "ghostscript" if inp.plot_format == "pdf" else "ghostscript+pdftoppm"
             gs_prov = make_provenance(
-                tool="presto_prepfold", backend="ghostscript+pdftoppm",
+                tool="presto_prepfold", backend=backend,
                 backend_version=presto_info.version,
                 params=inp.model_dump(mode="json"), started=started,
                 duration_s=time.monotonic() - t0, command=conv_argv,
             )
             plot_id = ctx.store.commit(
-                src_path=png_path, filename=f"{label}.pfd.png",
-                kind=ArtifactKind.PLOT, format_name="png",
+                src_path=out_path, filename=f"{label}.pfd.{inp.plot_format}",
+                kind=ArtifactKind.PLOT, format_name=inp.plot_format,
                 provenance=gs_prov,
-                parents=_parents(pfd_ref.artifact_id, ps_id, *(parents or [])),
+                parents=_parents(pfd_ref.artifact_id, *(parents or [])),
             ).artifact_id
+            if inp.keep_ps:
+                ps_id = ctx.store.commit(
+                    src_path=ps_path, filename=f"{label}.pfd.ps",
+                    kind=ArtifactKind.PLOT, format_name="ps", provenance=prov,
+                    parents=_parents(pfd_ref.artifact_id, *(parents or [])),
+                ).artifact_id
         elif conv_err:
             is_missing = conv_err in ("gs not found", "pdftoppm not found")
             warnings.append(WarningInfo(
                 code="W_PRESTO_GS_MISSING" if is_missing else "W_PRESTO_PNG_CONVERSION_FAILED",
                 message=(
-                    f"{conv_err}: returning the candidate PostScript plot instead of a PNG image"
+                    f"{conv_err}: returning the candidate PostScript plot instead of "
+                    f"{inp.plot_format.upper()}"
                     if is_missing else
-                    "could not convert the PRESTO candidate .ps plot to PNG "
+                    f"could not convert the PRESTO candidate .ps plot to {inp.plot_format.upper()} "
                     "(Ghostscript + pdftoppm); the PostScript artifact is returned as plot_artifact"
                 ),
                 severity="info",
             ))
+            ps_id = ctx.store.commit(
+                src_path=ps_path, filename=f"{label}.pfd.ps",
+                kind=ArtifactKind.PLOT, format_name="ps", provenance=prov,
+                parents=_parents(pfd_ref.artifact_id, *(parents or [])),
+            ).artifact_id
+            plot_id = ps_id
     progress("prepfold", 1.0)
     return PrestoPrefoldResult(
         folded_artifact=pfd_ref, bestprof_artifact=bp_ref, plot_artifact=plot_id,
@@ -991,6 +1034,21 @@ async def _candidate_plot(
         d = pa.parse_bestprof(bp_text)
         bp_model = PrestoBestProfile(**{k: v for k, v in d.items()
                                         if k in PrestoBestProfile.model_fields})
+
+    existing_plot_ref = None
+    for parent in (pfd_art, bp_art):
+        existing_plot_ref = _child_of(parent, fmt=inp.plot_format)
+        if existing_plot_ref is not None:
+            break
+    if ps_path is None and existing_plot_ref is not None:
+        progress("candidate_plot", 1.0)
+        return PrestoCandidatePlotResult(
+            plot_artifact=existing_plot_ref.artifact_id,
+            plot_format=inp.plot_format,
+            source="existing_png" if inp.plot_format == "png" else "existing_plot",
+            best_profile=bp_model, ps_artifact=None,
+            pfd_artifact=pfd_art, bestprof_artifact=bp_art,
+        )
 
     base_label = inp.output_name or (
         (pfd_path or bp_path or Path("candidate")).name
@@ -1153,7 +1211,8 @@ async def _search_mode_blind(
         try:
             rf = await _rfifind(ctx, PrestoRfifindInput(
                 input=inp.input, root=inp.root, time_s=inp.time_s,
-                threads=inp.threads,
+                threads=inp.threads, keep_ps=inp.keep_ps,
+                plot_format=inp.plot_format,
             ), lambda *_a: None)
             mask_ref = rf.mask_artifact
             mask_model = rf.mask
@@ -1281,19 +1340,121 @@ async def _search_mode_blind(
                 severity="warning",
             ))
 
+    max_threads = max(1, int(ctx.cfg.limits.max_threads))
+    workers = inp.workers or max_threads
+    workers = max(1, min(int(workers), 64, max(1, n_trials)))
+    prep_threads = min(inp.threads or max_threads, max_threads)
+    trial_threads = 1 if workers > 1 else (
+        min(inp.threads, max_threads) if inp.threads else None)
+
     raw_records: list[dict] = []
     all_events: list[PrestoSinglePulseEvent] = []
     best_copy: dict | None = None
-    best_sigma = float("-inf")
-    keep_tag = 0
     accel_ok = 0
     accel_fail = 0
     accel_first_err = ""
     sp_fail = 0
     done_trials = 0
-    threads = min(inp.threads, ctx.cfg.limits.max_threads) if inp.threads else None
+    sem = asyncio.Semaphore(workers)
+
+    async def process_trial(
+        task_idx: int, dm_val: float, dat_path: Path, inf_path: Path
+    ) -> dict:
+        """Search one DM trial (accelsearch + single_pulse_search) in its own
+        temp dir; bounded by the worker semaphore."""
+        nonlocal done_trials
+        async with sem:
+            tdir = job_tmp / f"trial_{task_idx:06d}"
+            tdir.mkdir(parents=True, exist_ok=True)
+            local_dat = tdir / dat_path.name
+            local_inf = tdir / inf_path.name
+            out = {"records": [], "events": [], "accel_ok": 0, "accel_fail": 0,
+                   "accel_err": "", "sp_fail": 0}
+            try:
+                os.symlink(str(dat_path.resolve()), str(local_dat))
+                os.symlink(str(inf_path.resolve()), str(local_inf))
+                acc_argv = pa.accelsearch_cmd(
+                    accel_bin, str(local_dat), numharm=inp.numharm,
+                    zmax=inp.zmax, wmax=inp.wmax, sigma=inp.sigma,
+                    threads=trial_threads,
+                )
+                acc_run = await ctx.runner.run(
+                    acc_argv, cwd=tdir, env=env,
+                    timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook(),
+                )
+                if acc_run.exit_code != 0:
+                    out["accel_fail"] = 1
+                    out["accel_err"] = (acc_run.stderr_tail(200)
+                                        or acc_run.stdout_text[-200:]).strip()
+                else:
+                    out["accel_ok"] = 1
+                    accel_texts = sorted(
+                        p for p in tdir.glob(f"{local_dat.stem}_ACCEL*")
+                        if p.is_file() and not p.name.endswith((".cand", ".ps"))
+                        and re.match(rf"^{re.escape(local_dat.stem)}_ACCEL_\d+$", p.name)
+                    )
+                    trial_records: list[dict] = []
+                    trial_best: dict | None = None
+                    for txt in accel_texts:
+                        parsed = pa.parse_accel_candidates(
+                            txt.read_text(encoding="utf-8", errors="replace"),
+                            source_file=txt.name,
+                        )
+                        cand_path = txt.with_name(txt.name + ".cand")
+                        for item in parsed:
+                            cand = PrestoCandidate(**item)
+                            cand.source_file = txt.name
+                            cand.dm = dm_val
+                            rec = {
+                                "candidate": cand, "text_name": txt.name,
+                                "cand_path": str(cand_path) if cand_path.is_file() else None,
+                                "inf_path": str(inf_path),
+                            }
+                            trial_records.append(rec)
+                            if cand_path.is_file() and (
+                                trial_best is None
+                                or cand.sigma > trial_best["candidate"].sigma
+                            ):
+                                trial_best = rec
+                    if trial_best is not None and trial_best.get("cand_path"):
+                        cp = Path(trial_best["cand_path"])
+                        dst_cand = keep_dir / f"t{task_idx:06d}_{cp.name}"
+                        dst_inf = keep_dir / f"t{task_idx:06d}_{inf_path.name}"
+                        shutil.copy2(cp, dst_cand)
+                        shutil.copy2(inf_path, dst_inf)
+                        trial_best["cand_path"] = str(dst_cand)
+                        trial_best["inf_path"] = str(dst_inf)
+                        trial_best["keep"] = {
+                            "candidate": trial_best["candidate"],
+                            "cand_path": dst_cand, "inf_path": dst_inf,
+                            "text_name": trial_best["text_name"],
+                        }
+                    out["records"] = trial_records
+                if python_exe and sp_script:
+                    sp_argv = pa.single_pulse_search_cmd(
+                        python_exe, sp_script, str(local_dat),
+                        threshold=inp.singlepulse_threshold,
+                    )
+                    sp_run = await ctx.runner.run(
+                        sp_argv, cwd=tdir, env=env,
+                        timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook(),
+                    )
+                    if sp_run.exit_code != 0:
+                        out["sp_fail"] = 1
+                    else:
+                        sp_path = tdir / f"{local_dat.stem}.singlepulse"
+                        if sp_path.is_file():
+                            rows = pa.parse_singlepulse(
+                                sp_path.read_text(encoding="utf-8", errors="replace"))
+                            out["events"] = [PrestoSinglePulseEvent(**row) for row in rows]
+            finally:
+                shutil.rmtree(tdir, ignore_errors=True)
+            done_trials += 1
+            progress("blind_search", 0.2 + 0.65 * done_trials / max(n_trials, 1))
+            return out
 
     try:
+        task_seq = 0
         for c_idx, chunk_start in enumerate(range(0, n_trials, _BLIND_DM_CHUNK)):
             chunk = dm_values[chunk_start:chunk_start + _BLIND_DM_CHUNK]
             prefix = f"dm{c_idx}"
@@ -1302,12 +1463,12 @@ async def _search_mode_blind(
                 dm_min=chunk[0], dm_step=dm_step, num_dms=len(chunk),
                 data_format=data_format, mask=mask_path, nsub=inp.nsub,
                 downsamp=inp.downsamp, barycenter=not inp.topocentric,
-                threads=threads,
+                threads=prep_threads,
             )
             progress("prepsubband", 0.1 + 0.1 * chunk_start / max(n_trials, 1))
             run = await ctx.runner.run(
                 prepsub_argv, cwd=job_tmp, env=env,
-                timeout_s=ctx.cfg.server.job_timeout_s, cancel=cancel,
+                timeout_s=ctx.cfg.server.job_timeout_s, cancel=CancelHook(),
             )
             if run.exit_code != 0:
                 log_id = _commit_log(ctx, job_key="presto_prepsubband", run=run,
@@ -1331,85 +1492,20 @@ async def _search_mode_blind(
                     ErrorCode.PROCESS_FAILED,
                     f"prepsubband produced no .dat/.inf trials for chunk starting at DM {chunk[0]:g}",
                 )
+            tasks = []
             for dm_val, dat_path, inf_path in trial_files:
-                if cancel.killed:
-                    raise PsrmcpError(ErrorCode.CANCELLED, "cancelled")
-                progress("blind_search",
-                         0.2 + 0.65 * done_trials / max(n_trials, 1))
-                # periodic search on this DM trial
-                acc_argv = pa.accelsearch_cmd(
-                    accel_bin, str(dat_path), numharm=inp.numharm,
-                    zmax=inp.zmax, wmax=inp.wmax, sigma=inp.sigma,
-                    threads=threads,
-                )
-                acc_run = await ctx.runner.run(
-                    acc_argv, cwd=job_tmp, env=env,
-                    timeout_s=ctx.cfg.server.job_timeout_s, cancel=cancel,
-                )
-                if acc_run.exit_code != 0:
-                    accel_fail += 1
-                    if not accel_first_err:
-                        accel_first_err = (acc_run.stderr_tail(200)
-                                           or acc_run.stdout_text[-200:]).strip()
-                else:
-                    accel_ok += 1
-                    accel_texts = sorted(
-                        p for p in job_tmp.glob(f"{dat_path.stem}_ACCEL*")
-                        if p.is_file() and not p.name.endswith((".cand", ".ps"))
-                        and re.match(rf"^{re.escape(dat_path.stem)}_ACCEL_\d+$", p.name)
-                    )
-                    for txt in accel_texts:
-                        parsed = pa.parse_accel_candidates(
-                            txt.read_text(encoding="utf-8", errors="replace"),
-                            source_file=txt.name,
-                        )
-                        cand_path = txt.with_name(txt.name + ".cand")
-                        for item in parsed:
-                            cand = PrestoCandidate(**item)
-                            cand.source_file = txt.name
-                            cand.dm = dm_val
-                            rec = {"candidate": cand, "text_name": txt.name,
-                                   "cand_path": cand_path if cand_path.is_file() else None,
-                                   "inf_path": inf_path}
-                            raw_records.append(rec)
-                            if cand_path.is_file() and cand.sigma > best_sigma:
-                                best_sigma = cand.sigma
-                                keep_tag += 1
-                                dst_cand = keep_dir / f"b{keep_tag:04d}_{cand_path.name}"
-                                dst_inf = keep_dir / f"b{keep_tag:04d}_{inf_path.name}"
-                                shutil.copy2(cand_path, dst_cand)
-                                shutil.copy2(inf_path, dst_inf)
-                                best_copy = {"candidate": cand, "cand_path": dst_cand,
-                                             "inf_path": dst_inf, "text_name": txt.name}
-                                rec["keep"] = best_copy
-                # single-pulse search on this DM trial
-                if python_exe and sp_script:
-                    sp_argv = pa.single_pulse_search_cmd(
-                        python_exe, sp_script, str(dat_path),
-                        threshold=inp.singlepulse_threshold,
-                    )
-                    sp_run = await ctx.runner.run(
-                        sp_argv, cwd=job_tmp, env=env,
-                        timeout_s=ctx.cfg.server.job_timeout_s, cancel=cancel,
-                    )
-                    if sp_run.exit_code != 0:
-                        sp_fail += 1
-                    else:
-                        sp_path = job_tmp / f"{dat_path.stem}.singlepulse"
-                        if sp_path.is_file():
-                            rows = pa.parse_singlepulse(
-                                sp_path.read_text(encoding="utf-8", errors="replace"))
-                            for row in rows:
-                                all_events.append(PrestoSinglePulseEvent(**row))
-                # free this trial's large temporary files (best files are copied)
-                for p in job_tmp.glob(f"{dat_path.stem}*"):
-                    try:
-                        if p.is_file():
-                            p.unlink()
-                    except OSError:
-                        pass
-                done_trials += 1
-            # remove any leftover files from this prefix before the next chunk
+                task_seq += 1
+                tasks.append(process_trial(task_seq, dm_val, dat_path, inf_path))
+            results = await asyncio.gather(*tasks)
+            for res in results:
+                raw_records.extend(res["records"])
+                all_events.extend(res["events"])
+                accel_ok += res["accel_ok"]
+                accel_fail += res["accel_fail"]
+                sp_fail += res["sp_fail"]
+                if res["accel_err"] and not accel_first_err:
+                    accel_first_err = res["accel_err"]
+            # remove the chunk's large time-series/auxiliary files
             for p in job_tmp.glob(f"{prefix}_DM*"):
                 try:
                     if p.is_file():
@@ -1465,6 +1561,10 @@ async def _search_mode_blind(
     n_candidates = len(deduped_records)
     best_candidate_model = deduped_records[0]["candidate"] if deduped_records else None
     best_rec = deduped_records[0] if deduped_records else None
+    if best_rec is not None and best_rec.get("keep") is not None:
+        best_copy = best_rec["keep"]
+    if best_copy is None:
+        best_copy = next((r["keep"] for r in deduped_records if r.get("keep")), None)
 
     prov = make_provenance(
         tool="search_mode_process", backend="presto",
@@ -1543,7 +1643,7 @@ async def _search_mode_blind(
         step="prepsubband", status=PipelineStepStatus.OK,
         duration_s=time.monotonic() - trial_started,
         detail=(f"{n_trials} DM trial(s) over {dm_min:g}..{dm_max:g} "
-                f"(step {dm_step:.4g})")))
+                f"(step {dm_step:.4g}, {workers} worker(s))")))
     steps.append(PipelineStepReport(
         step="accelsearch", status=PipelineStepStatus.OK,
         artifact_id=best_cand_ref.artifact_id if best_cand_ref else (
@@ -1587,6 +1687,7 @@ async def _search_mode_blind(
                     topocentric=inp.topocentric, search=inp.fold_search,
                     threads=inp.threads,
                     output_name=inp.output_name or "blind_best",
+                    keep_ps=inp.keep_ps, plot_format=inp.plot_format,
                 ), lambda *_a: None)
                 b = best_rec["candidate"]
                 steps.append(PipelineStepReport(
@@ -1862,6 +1963,7 @@ async def _search_mode_process(
                     nbin=inp.nbin, nsub=inp.nsub, npart=inp.npart,
                     topocentric=inp.topocentric, search=inp.fold_search,
                     threads=inp.threads, output_name=inp.output_name,
+                    keep_ps=inp.keep_ps, plot_format=inp.plot_format,
                 ), lambda *_a: None), 0.85)
                 if fd is None:
                     succeeded = False

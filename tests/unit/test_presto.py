@@ -391,25 +391,32 @@ async def test_presto_prepfold_renders_candidate_png(ctx, registry, monkeypatch)
             "execution_mode": "sync"}, with_flow=False)
         assert out.is_error is False, out.structured_content
         sc = out.structured_content
-        # presto_candidate_plot reuses the pfd's PRESTO .ps artifact via Ghostscript
+        # presto_candidate_plot reuses the pfd's existing PNG plot artifact
         out_plot = await registry.dispatch("presto_candidate_plot", {
             "pfd": sc["folded_artifact"]["artifact_id"]}, with_flow=False)
+        # PDF output (option) + keep_ps keeps the original PostScript as well
+        out_pdf = await registry.dispatch("presto_prepfold", {
+            "input": "obs.fil", "period_s": 0.1, "dm": 10.0,
+            "plot_format": "pdf", "keep_ps": True,
+            "execution_mode": "sync"}, with_flow=False)
     finally:
         ctx.runner = orig
-    assert sc["plot_artifact"] and sc["ps_artifact"]
-    assert sc["plot_artifact"] != sc["ps_artifact"]
+    # default: only the PNG artifact is kept (no .ps unless keep_ps=true)
+    assert sc["plot_artifact"] and not sc["ps_artifact"]
     png_ref = ctx.store.get(sc["plot_artifact"])
-    ps_ref = ctx.store.get(sc["ps_artifact"])
     assert png_ref.kind == "plot" and png_ref.format == "png"
-    assert ps_ref.kind == "plot" and ps_ref.format == "ps"
     assert sc["best_profile"]["reduced_chi2"] == pytest.approx(2.848)
     assert out_plot.is_error is False, out_plot.structured_content
     ps = out_plot.structured_content
-    assert ps["source"] == "presto_ps"
+    assert ps["source"] == "existing_png"
     assert ps["plot_format"] == "png"
-    ref = ctx.store.get(ps["plot_artifact"])
-    assert ref.kind == "plot" and ref.format == "png"
+    assert ps["plot_artifact"] == sc["plot_artifact"]
     assert ps["best_profile"]["candidate"] == "103.70ms_Cand"
+    assert out_pdf.is_error is False, out_pdf.structured_content
+    spdf = out_pdf.structured_content
+    pdf_ref = ctx.store.get(spdf["plot_artifact"])
+    assert pdf_ref.kind == "plot" and pdf_ref.format == "pdf"
+    assert spdf["ps_artifact"] and ctx.store.get(spdf["ps_artifact"]).format == "ps"
 
 
 async def test_presto_candidate_plot_bestprof_fallback(ctx, registry, monkeypatch):
@@ -497,7 +504,8 @@ async def test_search_mode_blind_dm_with_fake_runner(ctx, registry, monkeypatch)
     try:
         out = await registry.dispatch("search_mode_process", {
             "input": "obs.fil", "dm_min": 5.0, "dm_max": 15.0, "dm_step": 5.0,
-            "fold_search": False, "execution_mode": "sync"}, with_flow=False)
+            "workers": 2, "fold_search": False, "execution_mode": "sync"},
+            with_flow=False)
     finally:
         ctx.runner = orig
     assert out.is_error is False, out.structured_content

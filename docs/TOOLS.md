@@ -6515,7 +6515,7 @@ Semantic validation:
 
 - **Purpose**: build a time/frequency RFI mask for search-mode raw data (`.fil` filterbank or `.fits` PSRFITS) with `rfifind`. Returns the binary `.mask` artifact (pass to `presto_prepdata`/`presto_prepfold` `mask=...`), its parsed zap summary (`mask`), an optional `.inf` artifact and a PostScript mask plot. The companion `.stats` file is kept beside the mask for PRESTO padding values.
 - **Input**: `input` (.fil/.fits path or artifact ID), `root`, `time_s`, `blocks`, `clip_sigma`, `zerodm`, `threads`, `execution_mode`
-- **Output**: `mask_artifact`, `inf_artifact`, `plot_artifact`, `mask` (`PrestoMaskInfo`), `log_artifact`, `duration_s`, `warnings`
+- **Output**: `mask_artifact`, `inf_artifact`, `plot_artifact` (PNG by default, PDF with `plot_format=pdf`), `ps_artifact` (only when `keep_ps=true` or conversion failed), `mask` (`PrestoMaskInfo`), `log_artifact`, `duration_s`, `warnings`
 
 ### 5.47 `presto_prepdata`
 
@@ -6537,9 +6537,9 @@ Semantic validation:
 
 ### 5.50 `presto_prepfold`
 
-- **Purpose**: fold search-mode raw data (`.fil/.fits`) or a time series (`.dat/.sdat`) with `prepfold` at a known period (`period_s`, optional `period_dot`/`period_dotdot`) or an accelsearch candidate (`accel_file` = binary `.cand` artifact + `accel_cand` = 1-based candidate number + `inf` = matching `.inf` metadata). Produces a folded `.pfd` archive artifact, parsed `.bestprof` statistics (`best_profile`), the `.bestprof` text artifact, and the PRESTO candidate diagnostic plot rendered from `.pfd.ps` to PNG with Ghostscript + pdftoppm (`plot_artifact`, kind=plot/format=png; falls back to the `.ps` artifact if Ghostscript is unavailable); the original PostScript is kept as `ps_artifact`. Topocentric folding is the default (`-topo`); `topocentric=false` uses classic tempo barycentering. `search=false` adds `-nosearch` for fast fixed-parameter folding.
-- **Input**: `input`, `root`, `dm`, `period_s`, `period_dot`, `period_dotdot`, `accel_file`, `accel_cand`, `inf`, `mask`, `nbin`, `nsub`, `npart`, `topocentric`, `zerodm`, `search`, `threads`, `output_name`, `execution_mode`
-- **Output**: `folded_artifact`, `bestprof_artifact`, `plot_artifact` (PNG candidate plot when Ghostscript is available, else .ps), `ps_artifact`, `best_profile`, `log_artifact`, `duration_s`, `warnings`
+- **Purpose**: fold search-mode raw data (`.fil/.fits`) or a time series (`.dat/.sdat`) with `prepfold` at a known period (`period_s`, optional `period_dot`/`period_dotdot`) or an accelsearch candidate (`accel_file` = binary `.cand` artifact + `accel_cand` = 1-based candidate number + `inf` = matching `.inf` metadata). Produces a folded `.pfd` archive artifact, parsed `.bestprof` statistics (`best_profile`), the `.bestprof` text artifact, and the PRESTO candidate diagnostic plot rendered from `.pfd.ps` to PNG (default) or PDF (`plot_format=png|pdf`) with Ghostscript + pdftoppm (`plot_artifact`; falls back to `.ps` if conversion is unavailable); the original PostScript is kept as `ps_artifact` only when `keep_ps=true` or as fallback. Topocentric folding is the default (`-topo`); `topocentric=false` uses classic tempo barycentering. `search=false` adds `-nosearch` for fast fixed-parameter folding.
+- **Input**: `input`, `root`, `dm`, `period_s`, `period_dot`, `period_dotdot`, `accel_file`, `accel_cand`, `inf`, `mask`, `nbin`, `nsub`, `npart`, `topocentric`, `zerodm`, `search`, `threads`, `output_name`, `plot_format`, `keep_ps`, `execution_mode`
+- **Output**: `folded_artifact`, `bestprof_artifact`, `plot_artifact` (PNG default or PDF via `plot_format`, .ps fallback), `ps_artifact` (only with `keep_ps=true` or fallback), `best_profile`, `log_artifact`, `duration_s`, `warnings`
 - **Errors**: `E_INVALID_INPUT` (missing/invalid period vs accel source, missing `.inf` for accel_file, non-`.cand` file), `E_ENV_MISSING`, `E_FORMAT_UNSUPPORTED`, `E_PROCESS_FAILED`, `E_CANCELLED`
 
 ### 5.52 `presto_candidate_plot`
@@ -6551,8 +6551,8 @@ Semantic validation:
 
 ### 5.51 `search_mode_process`
 
-- **Purpose**: one-call PRESTO search-mode pipeline. With `dm`: single-DM targeted search (`rfifind` -> `prepdata` -> `accelsearch` -> `single_pulse_search` -> `prepfold`). Without `dm`: blind DM search (`rfifind` -> `prepsubband` over `dm_min`..`dm_max` with `dm_step`, auto DDplan-style from the data header when omitted -> per-DM accelsearch + single_pulse_search -> aggregate/dedupe candidates by sigma -> prepfold the best candidate at its DM + candidate plot). Per-step statuses are reported; completed steps survive a later failure. Input is `.fil/.fits`.
-- **Input**: `input`, `root`, `dm` (omit for blind search), `dm_min`, `dm_max`, `dm_step`, `nsub`, `downsamp`, `max_dm_trials`, `use_rfifind`, `time_s`, `numharm`, `zmax`, `wmax`, `sigma`, `search_single_pulse`, `singlepulse_threshold`, `fold_best`, `top_candidate`, `nbin`, `nsub`, `npart`, `topocentric`, `fold_search`, `threads`, `output_name`, `execution_mode`
+- **Purpose**: one-call PRESTO search-mode pipeline. With `dm`: single-DM targeted search (`rfifind` -> `prepdata` -> `accelsearch` -> `single_pulse_search` -> `prepfold`). Without `dm`: blind DM search (`rfifind` -> `prepsubband` over `dm_min`..`dm_max` with `dm_step`, auto DDplan-style from the data header when omitted -> parallel per-DM accelsearch + single_pulse_search (`workers`, default limits.max_threads) -> aggregate/dedupe candidates by sigma -> prepfold the best candidate at its DM + candidate plot). Per-step statuses are reported; completed steps survive a later failure. Input is `.fil/.fits`.
+- **Input**: `input`, `root`, `dm` (omit for blind search), `dm_min`, `dm_max`, `dm_step`, `nsub`, `downsamp`, `max_dm_trials`, `workers`, `use_rfifind`, `time_s`, `numharm`, `zmax`, `wmax`, `sigma`, `search_single_pulse`, `singlepulse_threshold`, `fold_best`, `top_candidate`, `nbin`, `nsub`, `npart`, `topocentric`, `fold_search`, `threads`, `output_name`, `execution_mode`
 - **Output**: `succeeded`, `input`, `dm` (best candidate DM for blind search), `blind_search`, `dm_min`, `dm_max`, `dm_step`, `n_dm_trials`, `steps` (`PipelineStepReport`), `rfi_mask_artifact`, `mask`, `dat_artifact`, `inf_artifact`, `candidates_artifact`, `accel_file_artifact`, `candidates`, `best_candidate`, `n_candidates`, `singlepulse_artifact`, `singlepulse_events`, `n_single_pulse_events`, `folded_artifact`, `bestprof_artifact`, `plot_artifact`, `ps_artifact`, `best_profile`, `duration_s`, `warnings`
 
 ---

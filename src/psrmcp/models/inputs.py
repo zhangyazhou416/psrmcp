@@ -1633,6 +1633,12 @@ class PrestoRfifindInput(BaseModel):
                                      description="Time-domain clipping sigma (-clip; 0 disables)")
     zerodm: bool = Field(default=False, description="Subtract the mean of all channels (zero-DM removal)")
     threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
+    plot_format: Literal["png", "pdf"] = Field(
+        default="png", description="Mask plot format: png (default) or pdf; .ps is kept only "
+                                   "when keep_ps=true or conversion is unavailable")
+    keep_ps: bool = Field(default=False, description="Also keep the original PRESTO .ps plot artifact "
+                                                     "(default: PNG/PDF only; PS is kept automatically if "
+                                                     "conversion is unavailable)")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
 
@@ -1728,6 +1734,12 @@ class PrestoPrefoldInput(BaseModel):
     search: bool = Field(default=True, description="Optimize period/pdot/DM around the starting guess; false adds -nosearch")
     threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads (-ncpus)")
     output_name: str | None = Field(default=None, max_length=128)
+    plot_format: Literal["png", "pdf"] = Field(
+        default="png", description="Candidate diagnostic plot format: png (default) or pdf; .ps is "
+                                   "kept only when keep_ps=true or conversion is unavailable")
+    keep_ps: bool = Field(default=False, description="Also keep the original PRESTO .ps candidate plot "
+                                                     "artifact (default: PNG/PDF only; PS is kept automatically "
+                                                     "if conversion is unavailable)")
     execution_mode: ExecutionMode = ExecutionMode.AUTO
 
     @model_validator(mode="after")
@@ -1794,6 +1806,9 @@ class SearchModeProcessInput(BaseModel):
                                description="Safety cap on the number of DM trials (auto step is "
                                            "coarsened to stay under it; explicit dm_step over the "
                                            "cap is rejected)")
+    workers: int | None = Field(default=None, ge=1, le=64,
+                                description="Parallel DM-trial workers for blind search "
+                                            "(default: limits.max_threads)")
     use_rfifind: bool = Field(default=True, description="Run rfifind first and pass its mask to prepdata/prepsubband/prepfold")
     time_s: float | None = Field(default=None, ge=0.05, le=60.0,
                                  description="rfifind block length in seconds (-time)")
@@ -1816,4 +1831,10 @@ class SearchModeProcessInput(BaseModel):
                                           "false adds -nosearch (fast, default)")
     threads: int | None = Field(default=None, ge=1, le=64, description="OpenMP threads")
     output_name: str | None = Field(default=None, max_length=128)
+    plot_format: Literal["png", "pdf"] = Field(
+        default="png", description="Mask/candidate plot format: png (default) or pdf; .ps is kept "
+                                   "only when keep_ps=true or conversion is unavailable")
+    keep_ps: bool = Field(default=False, description="Also keep PRESTO .ps plot artifacts; default "
+                                                     "outputs PNG/PDF only (PS kept automatically when "
+                                                     "conversion is unavailable)")
     execution_mode: ExecutionMode = ExecutionMode.AUTO

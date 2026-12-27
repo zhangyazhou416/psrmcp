@@ -1475,10 +1475,11 @@ class PrestoMaskInfo(BaseModel):
 
 
 class PrestoRfifindResult(ToolResult):
-    """PRESTO rfifind: binary RFI mask + parsed mask summary."""
+    """PRESTO rfifind: binary RFI mask + parsed mask summary + PNG mask plot."""
     mask_artifact: ArtifactRef
     inf_artifact: ArtifactRef | None = None
     plot_artifact: str | None = None
+    ps_artifact: str | None = None
     mask: PrestoMaskInfo | None = None
     log_artifact: str | None = None
     duration_s: float = Field(default=0.0, ge=0)
@@ -1683,7 +1684,7 @@ class PrestoCandidatePlotResult(ToolResult):
     """Candidate diagnostic image generated from a folded PRESTO candidate."""
     plot_artifact: str
     plot_format: str = "png"
-    source: Literal["presto_ps", "bestprof_matplotlib"] = "presto_ps"
+    source: Literal["presto_ps", "bestprof_matplotlib", "existing_png", "existing_plot"] = "presto_ps"
     best_profile: PrestoBestProfile | None = None
     ps_artifact: str | None = None
     pfd_artifact: str | None = None

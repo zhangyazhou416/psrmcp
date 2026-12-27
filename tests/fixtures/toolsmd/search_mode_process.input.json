@@ -99,6 +99,21 @@
       "title": "Max Dm Trials",
       "type": "integer"
     },
+    "workers": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Parallel DM-trial workers for blind search (default: limits.max_threads)",
+      "title": "Workers"
+    },
     "use_rfifind": {
       "default": true,
       "description": "Run rfifind first and pass its mask to prepdata/prepsubband/prepfold",
@@ -249,6 +264,22 @@
       ],
       "default": null,
       "title": "Output Name"
+    },
+    "plot_format": {
+      "default": "png",
+      "description": "Mask/candidate plot format: png (default) or pdf; .ps is kept only when keep_ps=true or conversion is unavailable",
+      "enum": [
+        "png",
+        "pdf"
+      ],
+      "title": "Plot Format",
+      "type": "string"
+    },
+    "keep_ps": {
+      "default": false,
+      "description": "Also keep PRESTO .ps plot artifacts; default outputs PNG/PDF only (PS kept automatically when conversion is unavailable)",
+      "title": "Keep Ps",
+      "type": "boolean"
     },
     "execution_mode": {
       "enum": [

@@ -42,7 +42,7 @@
 
 ## 可视化示例
 
-除 PRESTO 候选图由 PRESTO `prepfold` 生成 PostScript 后用 Ghostscript + pdftoppm 转为 PNG 外，其余绘图均在工具内部由 matplotlib 完成（无 PGPLOT 依赖）；每张图都作为带 provenance 的 workspace plot artifact 交付。支持 PNG / PDF（轮廓类图还支持 SVG）。
+除 PRESTO 候选/掩膜图由 PRESTO 生成 PostScript 后用 Ghostscript + pdftoppm 转为 PNG 或 PDF（默认 PNG，PS 仅 `keep_ps=true` 或转换失败时保留）外，其余绘图均在工具内部由 matplotlib 完成（无 PGPLOT 依赖）；每张图都作为带 provenance 的 workspace plot artifact 交付。支持 PNG / PDF（轮廓类图还支持 SVG）。
 
 ### 支持的图像类型
 

@@ -217,6 +217,22 @@
       "default": null,
       "title": "Output Name"
     },
+    "plot_format": {
+      "default": "png",
+      "description": "Candidate diagnostic plot format: png (default) or pdf; .ps is kept only when keep_ps=true or conversion is unavailable",
+      "enum": [
+        "png",
+        "pdf"
+      ],
+      "title": "Plot Format",
+      "type": "string"
+    },
+    "keep_ps": {
+      "default": false,
+      "description": "Also keep the original PRESTO .ps candidate plot artifact (default: PNG/PDF only; PS is kept automatically if conversion is unavailable)",
+      "title": "Keep Ps",
+      "type": "boolean"
+    },
     "execution_mode": {
       "enum": [
         "auto",
