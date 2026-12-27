@@ -10,7 +10,7 @@
 - 使用教程:[docs/TUTORIAL-zh.md](docs/TUTORIAL-zh.md)(安装配置、接入客户端、完整处理链实战)
 - 设计方案:[docs/DESIGN-zh.md](docs/DESIGN-zh.md)
 - 工具契约:[docs/TOOLS-zh.md](docs/TOOLS-zh.md)(45 个工具的输入/输出 Schema)
-- 一键安装脉冲星软件栈:[scripts/install_pulsar_stack.sh](scripts/install_pulsar_stack.sh)(全源码编译进 `~/.pulsar`,详见 [docs/INSTALL-zh.md](docs/INSTALL-zh.md))
+- 一键安装脉冲星软件栈(独立仓库):[pulsar-installer](https://github.com/zhangyazhou416/pulsar-installer) —— 还没安装脉冲星软件的,可以用它把整套软件(dspsr / psrchive / tempo2 / pgplot / psrcat / ...)从源码一键装进 `~/Pulsar`
 
 ## 为什么需要 psrmcp?
 
@@ -156,13 +156,17 @@ command = "psrmcp"
 
 不装也能启动:后端缺失时服务器会优雅降级,并在 `pulsar_environment` 里逐项说明原因。
 
+还没安装脉冲星软件的,可以参考 [pulsar-installer](https://github.com/zhangyazhou416/pulsar-installer) —— 一键源码编译安装整套软件(dspsr / psrchive / tempo2 / tempo / pgplot / psrcat / fftw / cfitsio,可选 presto),装进 `~/Pulsar`,支持版本锁定、断点续跑和离线安装:
+
 ```bash
-bash scripts/install_pulsar_stack.sh --dry-run   # 先看会做什么,零副作用
-bash scripts/install_pulsar_stack.sh             # 全栈源码编译进 ~/Pulsar(约 20–40 分钟)
+git clone https://github.com/zhangyazhou416/pulsar-installer.git
+cd pulsar-installer
+python3 install_pulsar_stack.py --dry-run   # 先看完整计划,零副作用
+python3 install_pulsar_stack.py --yes       # 全栈源码编译进 ~/Pulsar
 # 可选:加 --with-presto 连 PRESTO 一起装
 ```
 
-装完后把 `$PREFIX/env.sh` 与 `selfcheck.json` 里的绝对路径填进配置的 `[backends]`(无需 source env.sh)。前置条件、阶段明细与疑难排查见 [docs/INSTALL-zh.md](docs/INSTALL-zh.md)。
+装完后把 `$PREFIX/env.sh` 与 `selfcheck.json` 里的绝对路径填进配置的 `[backends]`(无需 source env.sh)。
 
 ### 从源码运行(uv)
 

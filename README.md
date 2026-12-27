@@ -10,7 +10,7 @@ Repositories: <https://github.com/zhangyazhou416/psrmcp>
 - Tutorial: [docs/TUTORIAL.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/TUTORIAL.md) (setup, MCP clients, a full processing-chain walkthrough)
 - Design: [docs/DESIGN.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/DESIGN.md)
 - Tool contracts: [docs/TOOLS.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/TOOLS.md) (input/output schemas for all 45 tools)
-- One-click software stack installer: [scripts/install_pulsar_stack.sh](https://github.com/zhangyazhou416/psrmcp/blob/main/scripts/install_pulsar_stack.sh) (builds everything into `~/.pulsar`, see [docs/INSTALL.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/INSTALL.md))
+- One-click software stack installer (separate repo): [pulsar-installer](https://github.com/zhangyazhou416/pulsar-installer) — if you have not installed the pulsar software yet, use it to build the whole stack (dspsr / psrchive / tempo2 / pgplot / psrcat / ...) from source into `~/Pulsar`
 - Chinese versions of all five docs live alongside as `docs/*-zh.md`
 
 ## Why psrmcp?
@@ -157,13 +157,17 @@ command = "psrmcp"
 
 The server starts without it: missing backends degrade gracefully and are reported one by one via `pulsar_environment`.
 
+If you have not installed the pulsar software yet, refer to [pulsar-installer](https://github.com/zhangyazhou416/pulsar-installer) — a one-command source-build installer that puts the whole stack (dspsr / psrchive / tempo2 / tempo / pgplot / psrcat / fftw / cfitsio, optional presto) into `~/Pulsar`, with pinned versions, resumable stages and an offline mode:
+
 ```bash
-bash scripts/install_pulsar_stack.sh --dry-run   # preview every command, zero side effects
-bash scripts/install_pulsar_stack.sh             # full stack built from source into ~/Pulsar (~20–40 min)
-# optional: --with-presto also builds PRESTO
+git clone https://github.com/zhangyazhou416/pulsar-installer.git
+cd pulsar-installer
+python3 install_pulsar_stack.py --dry-run   # preview the full plan, zero side effects
+python3 install_pulsar_stack.py --yes       # full stack built from source into ~/Pulsar
+# optional: add --with-presto to build PRESTO as well
 ```
 
-Afterwards, fill the absolute paths from `$PREFIX/env.sh` and `selfcheck.json` into `[backends]` — no need to `source env.sh`. Prerequisites, per-stage details and troubleshooting: [docs/INSTALL.md](https://github.com/zhangyazhou416/psrmcp/blob/main/docs/INSTALL.md).
+Afterwards, fill the absolute paths from `$PREFIX/env.sh` and `selfcheck.json` into `[backends]` — no need to `source env.sh`.
 
 ### Run from source (uv)
 
