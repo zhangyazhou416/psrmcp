@@ -1,9 +1,8 @@
-"""Human-readable process directory journal (default ./processed/ in launch dir).
+"""Human-readable process directory journal (default <workspace>/processed_<session>/).
 
 Every top-level tool call is recorded and mirrored to a process directory in
-the directory where Claude was launched (PWD/CLAUDE_PROJECT_DIR, else server
-cwd; configurable via [server] process_dir: relative resolves there, absolute is
-used as-is, empty disables it). Layout:
+the workspace root ([server] workspace; configurable via [server] process_dir:
+relative resolves there, absolute is used as-is, empty disables it). Layout:
 
     processed/
       summary.md        overall report: structure, step log, final summary,

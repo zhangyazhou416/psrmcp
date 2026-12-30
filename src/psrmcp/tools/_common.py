@@ -50,7 +50,7 @@ class AppContext:
     # the ToolRegistry itself (set by build_registry): composite tools such as
     # workflow_run dispatch other registered tools through it
     registry: Any = None
-    # human-readable process directory journal (default ./processed/ in Claude launch dir)
+    # human-readable process directory journal (default <workspace>/processed_<session>/)
     process_log: Any = None
     # server-side plan cache: plan_id -> {"steps": [...], "goal": ..., "input": ...}
     # (plan_processing returns a plan_id so workflow_run can consume the plan

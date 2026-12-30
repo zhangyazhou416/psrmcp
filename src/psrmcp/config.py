@@ -20,7 +20,7 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     workspace: Path = Path("~/.psrmcp/workspace")
-    process_dir: str = "processed"  # relative to launch dir (PWD/CLAUDE_PROJECT_DIR, else server cwd); "" disables
+    process_dir: str = "processed"  # relative to workspace root; absolute exact; "" disables
     process_dir_unique: bool = True  # relative process_dir gets a per-session suffix (processed_<time>_<sid>)
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0

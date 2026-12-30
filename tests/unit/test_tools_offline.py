@@ -3257,9 +3257,9 @@ async def test_workflow_foreach_substeps_parallel(ctx, registry, tmp_path, monke
     assert all("server" in r and "backends" in r for r in grp["result"])
 
 
-async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_path, monkeypatch):
-    """Default process_dir='processed' (relative) is created in the directory
-    where the server/Claude was launched (server cwd)."""
+async def test_process_journal_relative_dir_is_created_in_workspace(ctx, tmp_path, monkeypatch):
+    """Default process_dir='processed' (relative) is created inside the
+    configured workspace root, never in the launch/server/data directories."""
     from psrmcp._context import build_context
     from psrmcp.config import load_config
     from psrmcp.server import build_registry
@@ -3289,7 +3289,8 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     out = await reg.dispatch("profile_measure", {
         "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
-    dirs = sorted(launch_dir.glob("processed_*"))
+    ws = tmp_path / "ws"
+    dirs = sorted(ws.glob("processed_*"))
     assert len(dirs) == 1, [d.name for d in dirs]
     root = dirs[0]
     assert root.name.startswith("processed_")
@@ -3298,6 +3299,7 @@ async def test_process_journal_relative_dir_is_created_in_launch_cwd(ctx, tmp_pa
     assert not (launch_dir / "processed").exists()
     assert not (server_dir / "processed").exists()
     assert not (data / "processed").exists()
+    assert not list(launch_dir.glob("processed_*"))
 
 async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, registry, tmp_path, monkeypatch):
     """scripts/ contains only key processing steps, merged by consecutive tool

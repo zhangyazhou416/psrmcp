@@ -427,7 +427,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # 相对路径自动加每会话唯一后缀:Claude 启动目录下 processed_<YYYYMMDD-HHMMSS>_<sid>/(PWD/CLAUDE_PROJECT_DIR,否则服务 cwd);绝对路径原样使用;空字符串关闭
+process_dir = "processed"   # 相对路径自动加每会话唯一后缀:工作区(workspace)下 processed_<YYYYMMDD-HHMMSS>_<sid>/;绝对路径原样使用;空字符串关闭
 process_dir_unique = true   # 设为 false 保持相对路径原名
 long_job_threshold_s = 30
 job_timeout_s = 7200

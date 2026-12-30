@@ -208,7 +208,7 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        process_dir = "processed"   # relative -> processed_<YYYYMMDD-HHMMSS>_<sid>/ in launch dir; absolute exact; "" disables
+        process_dir = "processed"   # relative -> processed_<YYYYMMDD-HHMMSS>_<sid>/ in the workspace; absolute exact; "" disables
         process_dir_unique = true   # suffix relative process_dir per session so groups never mix
         long_job_threshold_s = 30
         job_timeout_s = 7200
