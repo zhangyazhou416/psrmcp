@@ -2,7 +2,13 @@
 
 Every top-level tool call is recorded and mirrored to a process directory in
 the workspace root ([server] workspace; configurable via [server] process_dir:
-relative resolves there, absolute is used as-is, empty disables it). Layout:
+relative resolves there, absolute is used as-is, empty disables it). A
+sibling directory written inside `[server] process_dir_reuse_s` is adopted
+instead of creating a new one, so MCP server restarts / subagents within one
+conversation keep the same directory (records continue from process.jsonl).
+When a call's inferred data directory is unrelated to everything recorded so
+far, a one-shot notice asks the agent to confirm with the user whether to
+keep writing here or start a new directory (`process_dir_new`). Layout:
 
     processed/
       summary.md        overall report: structure, step log, final summary,
@@ -92,6 +98,8 @@ _TEXTS: dict[str, dict[str, str]] = {
         "status_table": "已完成 {ok}，失败 {failed}，执行中 {running}，共 {n} 步",
         "current": "当前活动",
         "submitted_job": "已提交为后台任务 `{job}`（完成后由后续 job_get 汇报命令与结果）",
+        "data_change": "⚠️ **数据集变化**：本次调用处理的数据目录 `{current}` 与当前过程目录 `{dir}` 已记录的数据目录不同（此前：{known}）。\n"
+                       "请先向用户确认：继续写入当前过程目录，还是新建目录（用户同意后调用 `process_dir_new` 再继续处理）。",
     },
     "en": {
         "doc_title": "psrmcp process record",
@@ -148,6 +156,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "status_table": "{ok} done, {failed} failed, {running} running, {n} steps total",
         "current": "Current activity",
         "submitted_job": "Submitted as background job `{job}` (commands and result are reported by the following job_get)",
+        "data_change": "⚠️ **Dataset change**: this call's data directory `{current}` differs from what the "
+                       "process directory `{dir}` has recorded (previously: {known}).\n"
+                       "Ask the user first: keep writing to the current process directory, or start a new "
+                       "one (after confirmation call `process_dir_new`, then continue processing).",
     },
 }
 
@@ -289,16 +301,15 @@ class ProcessJournal:
     def __init__(self, configured_dir: str | Path, *, workspace_root: Path,
                  session_id: str, data_roots: list[Path] | None = None,
                  language_setting: str = "auto", store: Any = None,
-                 resolver: Any = None, unique: bool = False) -> None:
+                 resolver: Any = None, unique: bool = False,
+                 reuse_window_s: float = 0.0) -> None:
         self.configured_dir = Path(configured_dir).expanduser()
         self.root: Path | None = None
         self.unique = bool(unique)
+        self.reuse_window_s = float(reuse_window_s or 0.0)
         self._unique_dir: Path | None = None
+        self._skip_reuse = False
         self.session_id = session_id
-        if self.configured_dir.is_absolute():
-            self.root = self._maybe_unique(self.configured_dir.resolve())
-        self._relative_dir = (None if self.configured_dir.is_absolute()
-                              else self.configured_dir)
         self.data_roots = [Path(r).expanduser().resolve() for r in (data_roots or [])]
         self.workspace_root = workspace_root
         self.language_setting = language_setting
@@ -310,6 +321,16 @@ class ProcessJournal:
         self._dirs_ready = False
         self._last_progress_flush = 0.0
         self._job_records: dict[str, dict[str, Any]] = {}
+        # dataset tracking for the data-change confirmation
+        self.data_dirs: list[str] = []
+        self._pending_change: dict[str, Any] | None = None
+        self._last_asked_dir = ""
+        self._adopted = False
+        if self.configured_dir.is_absolute():
+            self.root = self._maybe_unique(self.configured_dir.resolve())
+            self._adopt_existing_dir()
+        self._relative_dir = (None if self.configured_dir.is_absolute()
+                              else self.configured_dir)
 
     def _session_marker(self) -> str:
         """Readable per-session directory suffix: YYYYMMDD-HHMMSS_<sid4>."""
@@ -323,11 +344,18 @@ class ProcessJournal:
     def _maybe_unique(self, base: Path) -> Path:
         """Relative process_dir with process_dir_unique=true becomes
         <base>_<session marker> so concurrent/multiple processing sessions do
-        not mix their reports."""
+        not mix their reports. A sibling written inside reuse_window_s is
+        adopted instead, so MCP server restarts / subagents within one
+        conversation keep the same process directory."""
         if not self.unique:
             return base
-        if self._unique_dir is not None and self._unique_dir.parent == base.parent:
+        if (not self._skip_reuse and self._unique_dir is not None
+                and self._unique_dir.parent == base.parent):
             return self._unique_dir
+        reusable = self._recent_active_sibling(base)
+        if reusable is not None:
+            self._unique_dir = reusable
+            return reusable
         marker = self._session_marker()
         candidate = base.with_name(f"{base.name}_{marker}")
         n = 2
@@ -336,6 +364,163 @@ class ProcessJournal:
             n += 1
         self._unique_dir = candidate
         return candidate
+
+    def _recent_active_sibling(self, base: Path) -> Path | None:
+        """Newest <base>_* sibling directory with activity inside the reuse
+        window, or None (disabled / everything stale)."""
+        if self.reuse_window_s <= 0 or self._skip_reuse:
+            return None
+        newest: Path | None = None
+        newest_mtime = 0.0
+        try:
+            siblings = list(base.parent.glob(base.name + "_*"))
+        except OSError:
+            return None
+        for d in siblings:
+            if not d.is_dir():
+                continue
+            mtime = self._dir_activity(d)
+            if mtime > newest_mtime:
+                newest_mtime, newest = mtime, d
+        if newest is not None and newest_mtime > 0.0 and (time.time() - newest_mtime) <= self.reuse_window_s:
+            return newest
+        return None
+
+    @staticmethod
+    def _dir_activity(d: Path) -> float:
+        """Latest mtime among the directory itself and its direct entries."""
+        try:
+            latest = d.stat().st_mtime
+            for child in d.iterdir():
+                try:
+                    latest = max(latest, child.stat().st_mtime)
+                except OSError:
+                    continue
+        except OSError:
+            return 0.0
+        return latest
+
+    def _adopt_existing_dir(self) -> None:
+        """Continuity for an adopted (reused / pre-existing) directory: reload
+        the previous process.jsonl records so step numbering and summary.md
+        continue instead of silently resetting, and restore the recorded data
+        directories for the data-change confirmation."""
+        if self._adopted or self.root is None:
+            return
+        self._adopted = True
+        jsonl = self.root / "process.jsonl"
+        if not jsonl.is_file():
+            return
+        try:
+            lines = jsonl.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        loaded: list[dict[str, Any]] = []
+        for line in lines:
+            try:
+                item = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if (isinstance(item, dict) and isinstance(item.get("step"), int)
+                    and item.get("tool")):
+                item.pop("current", None)
+                item.pop("progress", None)
+                loaded.append(item)
+        if not loaded:
+            return
+        self.records = loaded + self.records
+        try:
+            self._next_step = max(int(r["step"]) for r in loaded) + 1
+        except ValueError:
+            self._next_step = len(loaded) + 1
+        for r in loaded:
+            d = r.get("data_dir")
+            if isinstance(d, str) and d:
+                self._remember_data_dir(d)
+
+    # -- dataset-change confirmation -----------------------------------------
+
+    def _remember_data_dir(self, d: str) -> None:
+        if d not in self.data_dirs:
+            self.data_dirs.append(d)
+            del self.data_dirs[:-32]
+
+    @staticmethod
+    def _related_dirs(a: Path, b: Path) -> bool:
+        try:
+            return a.is_relative_to(b) or b.is_relative_to(a)
+        except (ValueError, OSError):
+            return False
+
+    def _check_data_change(self, arguments: dict[str, Any] | None) -> Path | None:
+        """Infer this call's data directory and compare it with what the
+        journal has recorded. An unrelated directory arms a one-shot notice
+        (take_data_change_notice) so the agent can ask the user whether to
+        keep writing to the current process directory or start a new one.
+        Returns the inferred directory (also used to tag the record)."""
+        current = self.infer_data_dir(arguments)
+        if current is None or self.root is None:
+            return current
+        cur = str(current)
+        if self._pending_change is None:
+            related = any(self._related_dirs(Path(cur), Path(k))
+                          for k in self.data_dirs)
+            if self.data_dirs and not related and cur != self._last_asked_dir:
+                self._pending_change = {
+                    "current": cur,
+                    "known": list(self.data_dirs),
+                    "dir": str(self.root),
+                }
+                return current
+            self._remember_data_dir(cur)
+        return current
+
+    def take_data_change_notice(self) -> str | None:
+        """Consume the pending dataset-change notice (one ask per dataset)."""
+        info = self._pending_change
+        if not info:
+            return None
+        self._pending_change = None
+        self._last_asked_dir = str(info.get("current") or "")
+        known = ", ".join(f"`{k}`" for k in info["known"][:3])
+        if len(info["known"]) > 3:
+            known += ", ..."
+        return self._t("data_change", current=info["current"],
+                       dir=info["dir"], known=known or "—")
+
+    def rotate(self, reason: str = "") -> dict[str, Any] | None:
+        """Start a fresh unique process directory (user-confirmed dataset
+        switch or explicit request). Journal records restart in the new
+        directory; the previous one is left untouched. Returns
+        {previous_dir, process_dir, reason} or None when the journal is
+        disabled or process_dir_unique=false keeps the exact directory."""
+        try:
+            if self.root is None or not self.unique:
+                return None
+            previous = str(self.root)
+            if self.configured_dir.is_absolute():
+                base = self.configured_dir.resolve()
+            else:
+                base = self.root.parent / str(self._relative_dir)
+            self.records = []
+            self._running = None
+            self._next_step = 1
+            self._dirs_ready = False
+            self.data_dirs = []
+            self._pending_change = None
+            self._last_asked_dir = ""
+            self._unique_dir = None
+            self._skip_reuse = True
+            try:
+                self.root = self._maybe_unique(base)
+            finally:
+                self._skip_reuse = False
+            self.flush()
+            return {"previous_dir": previous, "process_dir": str(self.root),
+                    "reason": str(reason or "")}
+        except Exception:  # noqa: BLE001
+            log.debug("process journal rotate failed", exc_info=True)
+            return None
 
     # -- language -----------------------------------------------------------
 
@@ -471,6 +656,7 @@ class ProcessJournal:
         rel = self._relative_dir if self._relative_dir is not None else Path("processed")
         self.root = self._maybe_unique((data_dir / rel).resolve())
         self._dirs_ready = False
+        self._adopt_existing_dir()
 
     # -- directory setup ----------------------------------------------------
 
@@ -492,6 +678,7 @@ class ProcessJournal:
         try:
             self._resolve_root(arguments)
             self.ensure()
+            data_dir = self._check_data_change(arguments)
             rec = {
                 "step": self._next_step,
                 "tool": tool,
@@ -500,6 +687,7 @@ class ProcessJournal:
                 "started_at": _now(),
                 "finished_at": None,
                 "description": _first_sentence(description),
+                "data_dir": str(data_dir) if data_dir is not None else None,
                 "arguments": arguments or {},
                 "summary": "",
                 "error": None,
@@ -538,6 +726,7 @@ class ProcessJournal:
                     "started_at": _now(),
                     "finished_at": None,
                     "description": _first_sentence(description),
+                    "data_dir": None,
                     "arguments": arguments or {},
                     "summary": "",
                     "error": None,

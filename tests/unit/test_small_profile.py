@@ -52,7 +52,7 @@ def test_standard_profile_keeps_all_tools(tmp_path):
     ctx = build_context(_cfg(tmp_path, profile="standard"))
     reg = build_registry(ctx)
     names = {t.name for t in reg.mcp_tools()}
-    assert len(names) == 52
+    assert len(names) == 53
     assert "workflow_run" in names and "rfi_clean" in names
     assert "run_plan" not in names
 

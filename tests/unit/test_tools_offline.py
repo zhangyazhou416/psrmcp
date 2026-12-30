@@ -1237,7 +1237,9 @@ async def test_profile_measure_psrplot_png(ctx, registry, tmp_path, monkeypatch)
     assert body["plot_artifact"].startswith("art_")
     argv = [c for c in runner.calls if c[0] == "/fake/psrplot"][0]
     assert argv[argv.index("-p") + 1] == "flux"
-    assert argv[argv.index("-D") + 1].endswith("/PNG")
+    # relative device spec + cwd=job tmp: PGPLOT truncates the -D filename at
+    # 90 chars (GRFNMX), so an absolute workspace path would silently break
+    assert argv[argv.index("-D") + 1] == "obs_profile.png/PNG"
 
     # psrplot failing degrades to a warning, not an error
     runner.responses["psrplot"] = (1, "", "boom")
@@ -1246,6 +1248,71 @@ async def test_profile_measure_psrplot_png(ctx, registry, tmp_path, monkeypatch)
     assert out.is_error is False
     codes = [w["code"] for w in out.structured_content["warnings"]]
     assert "W_PLOT_UNAVAILABLE" in codes
+
+
+async def test_profile_measure_scrunches_multi_channel(ctx, registry, tmp_path, monkeypatch):
+    """psrstat snr/width and the psrplot flux profile must see the TOTAL
+    profile: archives with nchan>1 or nsubint>1 are frequency+time-scrunched
+    (pam -f/-t) first; a single-channel archive is measured as-is."""
+    data = _archive_env(ctx, tmp_path)
+    monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _produce(name, cwd):
+        if name == "pam" and cwd:
+            (Path(cwd) / "scrunch_src.sc").write_bytes(b"fake sc")
+        if name == "psrplot" and cwd:
+            (Path(cwd) / "obs_profile.png").write_bytes(b"\x89PNG fake")
+
+    vap_out = "obs.ar 12:34 43:56 2.64 5.75e-3 1400.5 400 1024 4 1024 1 60 PKS"
+    runner = _ScriptedRunner({"vap": (0, vap_out, ""),
+                              "pam": (0, "", ""),
+                              "psrstat": (0, "snr=276.4875 width=0.5266", ""),
+                              "psrplot": (0, "", "")}, produce=_produce)
+    ctx.runner = runner
+
+    out = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr", "width"], "generate_plot": True})
+    assert out.is_error is False, out.structured_content
+    body = out.structured_content
+    assert body["metrics"]["snr"] == 276.4875
+    assert "W_PROFILE_SCRUNCHED" in [w["code"] for w in body["warnings"]]
+    pam_argv = [c for c in runner.calls if c[0] == "/fake/pam"][0]
+    assert pam_argv[pam_argv.index("-f") + 1] == "1024"
+    assert "-t" not in pam_argv  # nsubint=1: no time scrunch needed
+    stat_argv = [c for c in runner.calls if c[0] == "/fake/psrstat"][0]
+    assert stat_argv[-1].endswith("scrunch_src.sc")
+    plot_argv = [c for c in runner.calls if c[0] == "/fake/psrplot"][0]
+    assert plot_argv[-1].endswith("scrunch_src.sc")
+    assert body["plot_artifact"].startswith("art_")
+
+    # multi-subint archive: time scrunch as well
+    vap_out2 = "obs.ar 12:34 43:56 2.64 5.75e-3 1400.5 400 64 4 512 8 60 PKS"
+    runner1b = _ScriptedRunner({"vap": (0, vap_out2, ""),
+                                "pam": (0, "", ""),
+                                "psrstat": (0, "snr=9.5 width=0.1", ""),
+                                "psrplot": (0, "", "")}, produce=_produce)
+    ctx.runner = runner1b
+    out1b = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
+    assert out1b.is_error is False
+    pam1b = [c for c in runner1b.calls if c[0] == "/fake/pam"][0]
+    assert pam1b[pam1b.index("-f") + 1] == "64"
+    assert pam1b[pam1b.index("-t") + 1] == "8"
+
+    # single-channel archive: no scrunch step
+    vap_out3 = "obs.ar 12:34 43:56 2.64 5.75e-3 1400.5 400 1 4 1024 1 60 PKS"
+    runner2 = _ScriptedRunner({"vap": (0, vap_out3, ""),
+                               "psrstat": (0, "snr=42.5 width=0.25", ""),
+                               "psrplot": (0, "", "")}, produce=_produce)
+    ctx.runner = runner2
+    out2 = await registry.dispatch("profile_measure", {
+        "archive": "obs.ar", "metrics": ["snr"], "generate_plot": True})
+    assert out2.is_error is False
+    assert all(c[0] != "/fake/pam" for c in runner2.calls)
+    stat2 = [c for c in runner2.calls if c[0] == "/fake/psrstat"][0]
+    assert stat2[-1].endswith("obs.ar")
+    assert "W_PROFILE_SCRUNCHED" not in [w["code"] for w in out2.structured_content["warnings"]]
 
 
 async def test_archive_inspect_integrations_rows(ctx, registry, tmp_path, monkeypatch):
@@ -1573,6 +1640,99 @@ async def test_dedisperse_emits_full_option_set(ctx, registry, tmp_path, monkeyp
     assert argv.count("-set") == 1 and "name=test" in argv
     # -L is now the seconds flag, never the old (wrong) nsubint pass-through
     assert argv[argv.index("-L") + 1] == "30"
+
+
+def test_cuda_devices_probe(tmp_path):
+    """cuda_devices() requires -cuda in the dspsr usage text AND an NVIDIA
+    driver (nvidia-smi -L); results are cached."""
+    from psrmcp.adapters.base import BackendManager
+    from psrmcp.config import Config
+
+    class _StubResult:
+        def __init__(self, exit_code=0, out="", err=""):
+            self.exit_code = exit_code
+            self.stdout_text = out
+            self.stderr_text = err
+
+    class _StubRunner:
+        def __init__(self, dspsr_help, gpus=None):
+            self.dspsr_help = dspsr_help
+            self.gpus = gpus
+            self.calls: list[list[str]] = []
+
+        async def run(self, argv, **kwargs):
+            self.calls.append(list(argv))
+            if argv[-1] == "-h":
+                return _StubResult(out=self.dspsr_help)
+            return _StubResult(exit_code=0 if self.gpus else 1, out=self.gpus or "")
+
+    # CUDA build + driver -> devices
+    r = _StubRunner("  -cuda devices         comma-separated list of CUDA devices\n",
+                    "GPU 0: NVIDIA A\nGPU 1: NVIDIA B\n")
+    mgr = BackendManager(Config(), r)
+    mgr.resolve = lambda b: "/fake/dspsr"
+    devs = asyncio.run(mgr.cuda_devices())
+    assert devs == ["0", "1"]
+    # cached: no additional probes
+    asyncio.run(mgr.cuda_devices())
+    assert len(r.calls) == 2
+
+    # no -cuda in help -> never probes nvidia-smi
+    r2 = _StubRunner("  -F N            output channels\n")
+    mgr2 = BackendManager(Config(), r2)
+    mgr2.resolve = lambda b: "/fake/dspsr"
+    assert asyncio.run(mgr2.cuda_devices()) == []
+    assert len(r2.calls) == 1
+
+    # -cuda but no driver -> empty (CPU fallback)
+    r3 = _StubRunner("  -cuda devices         comma-separated list of CUDA devices\n")
+    mgr3 = BackendManager(Config(), r3)
+    mgr3.resolve = lambda b: "/fake/dspsr"
+    assert asyncio.run(mgr3.cuda_devices()) == []
+
+
+async def test_dedisperse_auto_cuda(ctx, registry, tmp_path, monkeypatch):
+    """Without an explicit cuda argument, a CUDA-capable dspsr + GPU is used
+    automatically (W_CUDA_AUTO info); backends.dspsr_cuda=false opts out."""
+    data = _archive_env(ctx, tmp_path)
+    ctx.backends.resolve = lambda binary: "/fake/dspsr"
+
+    async def _devices():
+        return ["0"]
+    monkeypatch.setattr(ctx.backends, "cuda_devices", _devices)
+
+    def produce(name, cwd):
+        if name == "dspsr" and cwd:
+            (Path(cwd) / "dedispersed.fits").write_bytes(b"fake")
+
+    runner = _ScriptedRunner({"dspsr": (0, "", "")}, produce=produce)
+    ctx.runner = runner
+    out = await registry.dispatch("dedisperse", {
+        "input": "obs.ar", "dm_override": 2.645, "nchan": 1024,
+        "execution_mode": "sync"})
+    assert out.is_error is False, out.structured_content
+    argv = runner.calls[0]
+    assert argv[argv.index("-cuda") + 1] == "0"
+    codes = [w.get("code") for w in out.structured_content.get("warnings", [])]
+    assert "W_CUDA_AUTO" in codes
+
+    # explicit opt-out via config
+    ctx.cfg.backends.dspsr_cuda = False
+    out2 = await registry.dispatch("dedisperse", {
+        "input": "obs.ar", "dm_override": 2.645, "nchan": 1024,
+        "execution_mode": "sync"})
+    assert out2.is_error is False, out2.structured_content
+    assert "-cuda" not in runner.calls[1]
+
+    # explicit cuda argument wins and suppresses the auto warning
+    ctx.cfg.backends.dspsr_cuda = None
+    out3 = await registry.dispatch("dedisperse", {
+        "input": "obs.ar", "dm_override": 2.645, "nchan": 1024, "cuda": "1",
+        "execution_mode": "sync"})
+    assert out3.is_error is False, out3.structured_content
+    assert runner.calls[2][runner.calls[2].index("-cuda") + 1] == "1"
+    codes3 = [w.get("code") for w in out3.structured_content.get("warnings", [])]
+    assert "W_CUDA_AUTO" not in codes3
 
 
 # ------------------------------------------------------------- workflow_run
@@ -2441,10 +2601,17 @@ async def test_profile_measure_width_and_polarization(ctx, registry, tmp_path, m
     data = _archive_env(ctx, tmp_path)
     monkeypatch.setattr("psrmcp.tools.archive._tool", lambda c, n: f"/fake/{n}")
     monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c, n: f"/fake/{n}")
+
+    def _scunch_produce(name, cwd):
+        if name == "pam" and cwd:
+            (Path(cwd) / "scrunch_src.sc").write_bytes(b"fake sc")
+
     vap4 = "J0437-4715 12:34 43:56 2.64 5.75e-3 1400.5 256 64 4 1024 16 600 PKS"
     line = ("obs.ar snr=12.5 width=0.25 sumI=(1000+-5) sumP=(200+-3) "
             "sumL=(150+-2) sumV=(30+-1)")
-    ctx.runner = _ScriptedRunner({"vap": (0, vap4, ""), "psrstat": (0, line, "")})
+    ctx.runner = _ScriptedRunner({"vap": (0, vap4, ""), "pam": (0, "", ""),
+                                  "psrstat": (0, line, "")},
+                                 produce=_scunch_produce)
 
     out = await registry.dispatch("profile_measure", {
         "archive": "obs.ar", "metrics": ["snr", "width", "polarization"],
@@ -2460,10 +2627,13 @@ async def test_profile_measure_width_and_polarization(ctx, registry, tmp_path, m
     assert pol["degree_of_polarization"] == 0.2
     assert pol["linear_fraction"] == 0.15
     assert pol["circular_fraction"] == 0.03
-    assert out.structured_content["warnings"] == []
+    # nchan=64 in the vap row: the total-profile scrunch ran (info warning)
+    assert [w["code"] for w in out.structured_content["warnings"]] == ["W_PROFILE_SCRUNCHED"]
 
     # npol=2 archive: polarization unavailable warning, no polarization dict
-    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, ""), "psrstat": (0, line, "")})
+    ctx.runner = _ScriptedRunner({"vap": (0, _VAP_DIMS, ""), "pam": (0, "", ""),
+                                  "psrstat": (0, line, "")},
+                                 produce=_scunch_produce)
     out = await registry.dispatch("profile_measure", {
         "archive": "obs.ar", "metrics": ["snr", "polarization"],
         "generate_plot": False})
@@ -3564,6 +3734,150 @@ def test_process_journal_unique_relative_suffix(tmp_path):
     j3 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
                         session_id="ses_20261227T115218_10696ad5", unique=False)
     assert j3.root == (tmp_path / "processed").resolve()
+
+
+def test_process_journal_reuses_recent_sibling_dir(tmp_path):
+    """A processed_<...> sibling written within reuse_window_s is adopted by a
+    later journal instance (server restart keeps one conversation on one
+    directory, with record continuity); stale/disabled windows create a fresh
+    directory."""
+    import os as _os
+    import time as _time
+
+    from psrmcp.process_log import ProcessJournal
+
+    base = tmp_path / "processed"
+    j1 = ProcessJournal(str(base), workspace_root=tmp_path,
+                        session_id="ses_20261227T115218_10696ad5", unique=True,
+                        reuse_window_s=3600)
+    j1.start("dedisperse", {"archive": "obs.ar"})
+    j1.finish("dedisperse", {"archive": "obs.ar"}, {}, ok=True, summary="ok",
+              commands=[], error=None)
+    first = j1.root
+    assert first is not None and first.is_dir()
+    assert j1._next_step == 2
+
+    # a later server instance adopts the recent dir and continues its records
+    j2 = ProcessJournal(str(base), workspace_root=tmp_path,
+                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
+                        reuse_window_s=3600)
+    assert j2.root == first
+    assert len(j2.records) == 1
+    assert j2._next_step == 2
+
+    # window disabled -> fresh directory
+    j3 = ProcessJournal(str(base), workspace_root=tmp_path,
+                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
+                        reuse_window_s=0)
+    assert j3.root != first
+
+    # stale activity -> fresh directory
+    past = _time.time() - 7200
+    _os.utime(first, (past, past))
+    for child in first.iterdir():
+        _os.utime(child, (past, past))
+    j4 = ProcessJournal(str(base), workspace_root=tmp_path,
+                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
+                        reuse_window_s=3600)
+    assert j4.root != first
+
+
+def test_process_journal_data_change_notice(tmp_path):
+    """An unrelated dataset arms a one-shot notice telling the agent to ask
+    the user (keep the current process dir or process_dir_new)."""
+    from psrmcp.process_log import ProcessJournal
+
+    data_a = tmp_path / "A"
+    data_a.mkdir()
+    (data_a / "a.ar").write_bytes(b"a")
+    data_b = tmp_path / "B"
+    data_b.mkdir()
+    (data_b / "b.ar").write_bytes(b"b")
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_20261227T115218_10696ad5", unique=True,
+                       reuse_window_s=3600)
+    assert j.root is not None
+    assert j.take_data_change_notice() is None
+    j.start("dedisperse", {"archive": str(data_a / "a.ar")})
+    assert j.data_dirs == [str(data_a)]
+    assert j.take_data_change_notice() is None  # first dataset: baseline only
+    j.finish("dedisperse", {"archive": str(data_a / "a.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+    j.start("dedisperse", {"archive": str(data_b / "b.ar")})
+    notice = j.take_data_change_notice()
+    assert notice is not None and "process_dir_new" in notice
+    assert j.take_data_change_notice() is None  # one-shot
+    j.finish("dedisperse", {"archive": str(data_b / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+    # same dataset again: no re-ask
+    j.start("dedisperse", {"archive": str(data_b / "b.ar")})
+    assert j.take_data_change_notice() is None
+    j.finish("dedisperse", {"archive": str(data_b / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+    # a third dataset asks again
+    data_c = tmp_path / "C"
+    data_c.mkdir()
+    (data_c / "c.ar").write_bytes(b"c")
+    j.start("dedisperse", {"archive": str(data_c / "c.ar")})
+    assert j.take_data_change_notice() is not None
+    j.finish("dedisperse", {"archive": str(data_c / "c.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+
+async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
+    """process_dir_new starts a fresh processed_<...> dir after a confirmed
+    dataset switch; the previous directory stays untouched."""
+    from psrmcp._context import build_context
+    from psrmcp.config import load_config
+    from psrmcp.server import build_registry
+
+    data_a = tmp_path / "A"
+    data_a.mkdir()
+    (data_a / "a.ar").write_bytes(b"fake")
+    data_b = tmp_path / "B"
+    data_b.mkdir()
+    (data_b / "b.ar").write_bytes(b"fake")
+    toml = tmp_path / "rot.toml"
+    toml.write_text(
+        f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
+        f'job_timeout_s = 60\n[data]\nread_roots = ["{data_a}", "{data_b}"]\n'
+        f'allow_absolute_paths = true\n',
+        encoding="utf-8",
+    )
+    c = build_context(load_config(toml))
+    reg = build_registry(c)
+    _fake_backends(c)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c2, n: f"/fake/{n}")
+    c.runner = _ScriptedRunner({"psrstat": (0, "obs.ar snr=42.5 width=0.25", "")})
+
+    out = await reg.dispatch("profile_measure", {
+        "archive": str(data_a / "a.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    first = c.process_log.root
+    assert first is not None and first.name.startswith("processed_")
+
+    rot = await reg.dispatch("process_dir_new", {"reason": "new dataset"})
+    assert rot.is_error is False, rot.structured_content
+    body = rot.structured_content
+    second = c.process_log.root
+    assert body["process_dir"] == str(second)
+    assert body["previous_dir"] == str(first)
+    assert second != first and second.name.startswith("processed_")
+    assert (second / "summary.md").is_file()
+    # the previous directory is left untouched
+    assert (first / "summary.md").is_file()
+
+    out2 = await reg.dispatch("profile_measure", {
+        "archive": str(data_b / "b.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert out2.is_error is False, out2.structured_content
+    assert c.process_log.root == second
+    tools = [r.get("tool") for r in c.process_log.records]
+    assert tools == ["profile_measure"]
+    assert str(data_b) in (c.process_log.records[0].get("data_dir") or "")
 
 
 def test_process_journal_presto_search_scripts(tmp_path):

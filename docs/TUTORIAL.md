@@ -41,6 +41,7 @@ Configuration is a single TOML file (the `PSRMCP_CONFIG` environment variable se
 workspace = "~/.psrmcp/workspace"   # where artifacts and the job store live; job_timeout_s caps each task
 process_dir = "processed"           # relative -> unique processed_<YYYYMMDD-HHMMSS>_<sid>/ inside the workspace ([server] workspace); absolute exact; "" disables
 process_dir_unique = true            # false keeps the exact relative directory name
+process_dir_reuse_s = 21600          # adopt the newest processed_* dir written within this window; 0 disables
 language = "auto"                   # flow-diagram language: auto | zh | en
 
 [data]
@@ -65,7 +66,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 Key points:
 
 - **read_roots is the only gateway to your data**: every tool's path arguments resolve inside these directories; `..`, absolute paths, and symlink escapes are all rejected (`E_PATH_DENIED`);
-- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default unique `processed_<YYYYMMDD-HHMMSS>_<sid>/` per session inside the workspace; `process_dir_unique=false` disables the suffix): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
+- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (default unique `processed_<YYYYMMDD-HHMMSS>_<sid>/` per session inside the workspace; `process_dir_unique=false` disables the suffix; a dir written within `process_dir_reuse_s` (default 6 h) is adopted across MCP server restarts/subagents, and a dataset change triggers `W_PROCESS_DATA_CHANGE` so the agent asks whether to `process_dir_new`): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
 
 ## 2. Connecting an AI client
 

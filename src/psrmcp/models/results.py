@@ -87,7 +87,7 @@ class FoundFile(BaseModel):
     relative_path: str
     size_bytes: int = Field(ge=0)
     mtime: str
-    detected_format: Literal["psrfits", "psrarchive", "sigproc", "par", "tim", "unknown"]
+    detected_format: Literal["psrfits", "psrarchive", "sigproc", "par", "tim", "dada", "unknown"]
 
 
 class DataFindResult(ToolResult):
@@ -1778,4 +1778,21 @@ class SearchModeProcessResult(ToolResult):
             lines.append(f"- PostScript: `{self.ps_artifact}`")
         for w in self.warnings:
             lines.append(f"- ⚠ {w.message}")
+        return "\n".join(lines)
+
+
+class ProcessDirNewResult(ToolResult):
+    """process_dir_new: journal rotated into a fresh per-session directory."""
+    previous_dir: str | None = None
+    process_dir: str | None = None
+    reason: str = ""
+    note: str = ""
+
+    def summarize(self) -> str:
+        if self.process_dir:
+            lines = [f"**Process directory**: `{self.process_dir}` (new; previous: `{self.previous_dir}`)"]
+        else:
+            lines = [f"**Process directory**: unchanged — {self.note}"]
+        if self.reason:
+            lines.append(f"**Reason**: {self.reason}")
         return "\n".join(lines)

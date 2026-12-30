@@ -87,6 +87,7 @@ class BackendManager:
         self._python_exe = python_exe or "python3"
         self._cache: dict[str, BackendInfo] = {}
         self._presto_python_cache: str | None = None
+        self._cuda_devices: list[str] | None = None
 
     def configured_path(self, name: str) -> str | None:
         b = self._cfg.backends
@@ -158,6 +159,31 @@ class BackendManager:
             if found:
                 return found
         return shutil.which(binary)
+
+    async def cuda_devices(self) -> list[str]:
+        """CUDA devices usable by the installed dspsr, probed once.
+
+        Requires BOTH: the dspsr usage text lists -cuda (compiled with CUDA
+        support) and an NVIDIA driver is present (nvidia-smi -L). Returns an
+        empty list when either check fails, so callers fall back to CPU."""
+        if self._cuda_devices is not None:
+            return self._cuda_devices
+        devices: list[str] = []
+        binary = self.resolve("dspsr")
+        if binary:
+            try:
+                help_run = await self._runner.run([binary, "-h"], timeout_s=20.0)
+                if "-cuda" in (help_run.stdout_text + help_run.stderr_text):
+                    gpu = await self._runner.run(["nvidia-smi", "-L"], timeout_s=15.0)
+                    if gpu.exit_code == 0:
+                        for line in gpu.stdout_text.splitlines():
+                            m = re.match(r"GPU\s+(\d+)\s*:", line.strip())
+                            if m:
+                                devices.append(m.group(1))
+            except PsrmcpError:
+                pass
+        self._cuda_devices = devices
+        return devices
 
     def resolve_psrchive_tool(self, tool: str) -> str | None:
         """Resolve a psrchive suite binary (vap, psrstat, ...)."""

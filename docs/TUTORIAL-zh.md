@@ -41,6 +41,7 @@ uv run psrmcp --init-config ~/.psrmcp.toml      # 生成带注释的默认配置
 workspace = "~/.psrmcp/workspace"   # 产物/任务库落点;job_timeout_s 控制单任务超时
 process_dir = "processed"           # 相对路径 -> 会话唯一 processed_<YYYYMMDD-HHMMSS>_<sid>/(在工作区 workspace 内);绝对路径原样;空字符串关闭
 process_dir_unique = true            # false 保持相对路径原名
+process_dir_reuse_s = 21600          # 最近该窗口内有写入的 processed_* 目录直接沿用;0 关闭
 language = "auto"                   # 流程图语言:auto | zh | en
 
 [data]
@@ -65,7 +66,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 要点:
 
 - **read_roots 是唯一的数据库入口**,所有工具的路径参数都解析到这些目录之内,`..`、绝对路径、symlink 逃逸一律被拒(`E_PATH_DENIED`);
-- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认按会话唯一 `processed_<YYYYMMDD-HHMMSS>_<sid>/`,位于工作区 workspace 内;`process_dir_unique=false` 关闭后缀):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
+- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(默认按会话唯一 `processed_<YYYYMMDD-HHMMSS>_<sid>/`,位于工作区 workspace 内;`process_dir_unique=false` 关闭后缀;`process_dir_reuse_s`(默认 6 小时)内有写入的目录会被沿用,服务重启/子代理不再新开;数据集变化会触发 `W_PROCESS_DATA_CHANGE`,由智能体询问是否 `process_dir_new` 新建目录):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
 
 ## 2. 接入 AI 客户端
 

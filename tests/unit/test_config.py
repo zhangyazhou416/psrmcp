@@ -15,6 +15,7 @@ def test_defaults(tmp_path):
     assert cfg.limits.max_threads >= 1
     assert cfg.data.allow_absolute_paths is False
     assert cfg.server.process_dir == "processed"
+    assert cfg.server.process_dir_reuse_s == 21600.0
 
 
 def test_bad_toml_raises_e_config(tmp_path):

@@ -53,9 +53,11 @@ def register(reg: ToolRegistry) -> None:
                     "archive artifact. For a plain fold request call this tool ONCE, e.g. fold X "
                     "with 1024 channels: input='X.dada', ephemeris='<pulsar name or .par path>' "
                     "(a pulsar name is auto-exported; or pass dm_override), nchan=1024 (emits "
-                    "-F 1024:D), optional nbin, optional cuda='0' for GPU. No planning or source "
-                    "inspection is needed. Every other dspsr option goes in `advanced` by its "
-                    "parameter name, e.g. advanced={\"single_pulse\": true, \"nsubint\": 4} "
+                    "-F 1024:D), optional nbin. GPU: CUDA is preferred automatically when the "
+                    "dspsr build supports -cuda and an NVIDIA driver is present (override per "
+                    "call with cuda='0', or disable with backends.dspsr_cuda=false). No planning "
+                    "or source inspection is needed. Every other dspsr option goes in `advanced` "
+                    "by its parameter name, e.g. advanced={\"single_pulse\": true, \"nsubint\": 4} "
                     "(full list: pulsar://docs/dspsr_options). Long task; supports async and "
                     "cancellation.",
         input_model=DedisperseInput,
@@ -131,6 +133,30 @@ async def _run(ctx: AppContext, inp: DedisperseInput, progress) -> DedisperseRes
             severity="warning",
         ))
 
+    # CUDA preference: explicit cuda wins; otherwise auto-detect a usable GPU
+    # unless backends.dspsr_cuda=false. dspsr_cuda=true forces the attempt and
+    # falls back to CPU with a warning when no device is usable.
+    cuda_arg = inp.cuda
+    cuda_pref = ctx.cfg.backends.dspsr_cuda
+    if cuda_arg is None and cuda_pref is not False:
+        devices = await ctx.backends.cuda_devices()
+        if devices:
+            cuda_arg = devices[0]
+            warnings.append(WarningInfo(
+                code="W_CUDA_AUTO",
+                message=f"dspsr CUDA detected (-cuda {cuda_arg}); folding on GPU "
+                        "(disable with backends.dspsr_cuda=false)",
+                severity="info",
+                details={"devices": devices},
+            ))
+        elif cuda_pref is True:
+            warnings.append(WarningInfo(
+                code="W_CUDA_UNAVAILABLE",
+                message="backends.dspsr_cuda=true but no usable CUDA device "
+                        "(dspsr without -cuda or no NVIDIA driver); folding on CPU",
+                severity="warning",
+            ))
+
     out_ext = "fits" if inp.output_format == "psrfits" else "ar"
     job_tmp = ctx.ws.new_job_tmp(f"dspsr_{time.time_ns()}")
     argv = dsa.dedisperse_cmd(
@@ -143,7 +169,7 @@ async def _run(ctx: AppContext, inp: DedisperseInput, progress) -> DedisperseRes
         out_ext=out_ext,
         threads=min(inp.threads, ctx.cfg.limits.max_threads) if inp.threads else None,
         ephemeris=str(par_path) if par_path is not None else None,
-        cuda=inp.cuda,
+        cuda=cuda_arg,
         chan_dedisperse=(inp.mode == "coherent"
                          and source.resolved.suffix.lower() != ".fil"),
         filterbank_when=inp.filterbank_when,

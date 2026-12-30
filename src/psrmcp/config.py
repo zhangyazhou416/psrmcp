@@ -22,6 +22,7 @@ class ServerConfig:
     workspace: Path = Path("~/.psrmcp/workspace")
     process_dir: str = "processed"  # relative to workspace root; absolute exact; "" disables
     process_dir_unique: bool = True  # relative process_dir gets a per-session suffix (processed_<time>_<sid>)
+    process_dir_reuse_s: float = 21600.0  # adopt the newest processed_<...> dir written within this window (server restarts/subagents keep one dir); 0 disables
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2
@@ -47,6 +48,10 @@ class BackendsConfig:
     presto_enabled: bool = True
     pint_enabled: bool = True
     tempo2_enabled: bool = True
+    # dspsr GPU folding: None = auto-detect (use CUDA when the build supports
+    # -cuda AND an NVIDIA driver is present), true = force (CPU fallback with a
+    # warning), false = never pass -cuda
+    dspsr_cuda: bool | None = None
 
 
 @dataclass
@@ -129,6 +134,7 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
             ("workspace", "workspace"),
             ("process_dir", "process_dir"),
             ("process_dir_unique", "process_dir_unique"),
+            ("process_dir_reuse_s", "process_dir_reuse_s"),
             ("long_job_threshold_s", "long_job_threshold_s"),
             ("job_timeout_s", "job_timeout_s"),
             ("max_concurrent_jobs", "max_concurrent_jobs"),
@@ -173,6 +179,12 @@ def _apply(cfg: Config, raw: dict) -> None:  # noqa: C901
                     bad(f"backends.{key} must be a string or null")
                 else:
                     setattr(cfg.backends, key, Path(v).expanduser() if v else None)
+        if "dspsr_cuda" in section:
+            v = section["dspsr_cuda"]
+            if v is not None and not isinstance(v, bool):
+                bad("backends.dspsr_cuda must be a boolean or null")
+            else:
+                cfg.backends.dspsr_cuda = v
         for key in ("presto_enabled", "pint_enabled", "tempo2_enabled"):
             if key in section:
                 _set(section, key, key, cfg.backends, bad)

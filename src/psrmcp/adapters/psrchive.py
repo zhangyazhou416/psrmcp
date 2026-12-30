@@ -1299,11 +1299,16 @@ def parse_psrstat_subints(text: str) -> list[dict[str, Any]]:
 PSRPLOT_TYPES: dict[str, str] = {"profile": "flux", "phase_frequency": "freq"}
 
 
-def psrplot_cmd(binary: str, source: str, png_path: str, plot_type: str = "profile") -> list[str]:
+def psrplot_cmd(binary: str, source: str, png_name: str, plot_type: str = "profile") -> list[str]:
+    """psrplot headless PNG render. ``png_name`` must be a RELATIVE filename
+    (the caller runs psrplot with cwd=<job tmp>): PGPLOT stores the -D device
+    spec in a CHARACTER*(90) buffer (GRFNMX in grpckg1.inc) and silently
+    truncates longer paths -- with an absolute workspace path the PNG then
+    lands at a truncated filename instead of png_name."""
     plot = PSRPLOT_TYPES.get(plot_type)
     if plot is None:
         raise ValueError(f"psrplot type must be one of {sorted(PSRPLOT_TYPES)}, got {plot_type!r}")
-    return [binary, "-D", f"{png_path}/PNG", "-p", plot, source]
+    return [binary, "-D", f"{png_name}/PNG", "-p", plot, source]
 
 
 def psrstability_cmd(binary: str, files: list[str], *, turns: int, out_dir: str,

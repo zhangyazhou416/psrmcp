@@ -274,7 +274,10 @@ every tool call: `summary.md` (structure, per-step explanations, final summary,
 reproduction commands), `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`,
 `scripts/NNN_<stage>.py` + `scripts/run_flow.py` (per-stage reproducible Python
 scripts), `artifacts/` symlinks (readable filenames), `work/` temp symlinks and
-`reproduction.sh`. Relay the summary.md
+`reproduction.sh`. When a response carries `W_PROCESS_DATA_CHANGE` (this call's data
+directory is unrelated to what the current process directory has recorded), ask the
+user whether to keep writing to the current directory or start a fresh one via
+`process_dir_new` before continuing. Relay the summary.md
 path; at the end include the final summary and reproduction commands in the
 reply. Prefer parallel execution for independent items in a plan (workflow_run
 `foreach` with `parallel=true` + `max_concurrency`, and optional per-item

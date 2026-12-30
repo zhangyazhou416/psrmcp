@@ -25,6 +25,14 @@ class PulsarEnvironmentInput(BaseModel):
     refresh: bool = False
 
 
+class ProcessDirNewInput(BaseModel):
+    """Start a fresh per-session process directory (user-confirmed dataset
+    switch or explicit request)."""
+    model_config = FORBID
+    reason: str = Field(default="", max_length=200,
+                        description="Why the directory is rotated (e.g. new dataset); recorded in the journal")
+
+
 class DataFindInput(BaseModel):
     model_config = FORBID
     pattern: str = Field(min_length=1, max_length=256)

@@ -8,8 +8,14 @@ from mcp.types import ToolAnnotations
 
 from .. import SERVER_NAME, __version__
 from ..models.common import BackendInfo, CatalogMeta, CatalogMode, WarningInfo
-from ..models.inputs import PulsarEnvironmentInput
-from ..models.results import EnvironmentResult, EnvironmentServerInfo, LimitsInfo, WorkspaceInfo
+from ..models.inputs import ProcessDirNewInput, PulsarEnvironmentInput
+from ..models.results import (
+    EnvironmentResult,
+    EnvironmentServerInfo,
+    LimitsInfo,
+    ProcessDirNewResult,
+    WorkspaceInfo,
+)
 from ._common import AppContext, disk_free_bytes
 from .registry import ToolRegistry, ToolSpec
 
@@ -26,6 +32,20 @@ def register(reg: ToolRegistry) -> None:
             input_model=PulsarEnvironmentInput,
             annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
             handler=run,
+        )
+    )
+    reg.add(
+        ToolSpec(
+            name="process_dir_new",
+            description=(
+                "Start a fresh per-session process directory (<workspace>/processed_<...>) for subsequent "
+                "tool calls, leaving the previous one untouched. Call it when the user confirms a dataset "
+                "change (responses flag W_PROCESS_DATA_CHANGE) or explicitly asks to separate the "
+                "process records."
+            ),
+            input_model=ProcessDirNewInput,
+            annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+            handler=run_process_dir_new,
         )
     )
 
@@ -86,3 +106,24 @@ def _utcnow():
     from ..execution.workspace import utcnow
 
     return utcnow()
+
+
+async def run_process_dir_new(ctx: AppContext, inp: ProcessDirNewInput, progress) -> ProcessDirNewResult:  # noqa: ANN001
+    _ = progress
+    journal = getattr(ctx, "process_log", None)
+    if journal is None:
+        return ProcessDirNewResult(
+            note="process journal disabled ([server] process_dir is empty)")
+    info = journal.rotate(inp.reason)
+    if info is None:
+        root = str(getattr(journal, "root", "") or "")
+        return ProcessDirNewResult(
+            process_dir=root or None,
+            reason=inp.reason,
+            note="process_dir_unique=false keeps one exact directory; nothing rotated",
+        )
+    return ProcessDirNewResult(
+        previous_dir=info.get("previous_dir"),
+        process_dir=info.get("process_dir"),
+        reason=inp.reason,
+    )

@@ -77,18 +77,25 @@ class ToolRegistry:
 
         journal = getattr(self.ctx, "process_log", None)
         journal_record = None
+        change_notice: str | None = None
 
         def emit(out: CallToolResult) -> CallToolResult:
             if not with_flow:
                 return out
             return self._with_flow(name, arguments, out,
                                    commands=self._commands_since(n0),
-                                   journal_record=journal_record)
+                                   journal_record=journal_record,
+                                   change_notice=change_notice)
 
         if spec is None:
             return emit(_error_result(_unknown_tool_error(name, self.names())))
         if with_flow and journal is not None:
             journal_record = journal.start(name, arguments or {}, description=spec.description)
+            if journal_record is not None:
+                try:
+                    change_notice = journal.take_data_change_notice()
+                except Exception:  # noqa: BLE001
+                    change_notice = None
 
         def report_progress(phase: str, value: float) -> None:
             if journal is not None and journal_record is not None:
@@ -163,7 +170,8 @@ class ToolRegistry:
 
     def _with_flow(self, name: str, arguments: dict[str, Any] | None,
                    out: CallToolResult, *, commands: list[dict[str, Any]] | None = None,
-                   journal_record: dict[str, Any] | None = None) -> CallToolResult:
+                   journal_record: dict[str, Any] | None = None,
+                   change_notice: str | None = None) -> CallToolResult:
         """Append the call-flow diagram and the reproduction commands to the
         response text and record the call in the session journal. Best-effort
         decoration: a reporting bug must never turn a success into an error."""
@@ -209,6 +217,24 @@ class ToolRegistry:
                     summary_path = getattr(journal, "summary_path", None)
                 except Exception:  # noqa: BLE001
                     log.debug("process journal finish failed", exc_info=True)
+
+            if change_notice:
+                # dataset change: the notice reaches the model through the
+                # response text AND structuredContent.warnings so the agent
+                # asks the user before continuing
+                text = (text + "\n\n" + change_notice) if text else change_notice
+                out.content[0].text = text
+                sc = out.structured_content
+                if isinstance(sc, dict):
+                    wl = sc.get("warnings")
+                    if isinstance(wl, list):
+                        wl.append({
+                            "code": "W_PROCESS_DATA_CHANGE",
+                            "message": "dataset change detected; ask the user whether to keep "
+                                       "the current process directory or start a new one "
+                                       "(process_dir_new)",
+                            "severity": "notice",
+                        })
 
             if text and detail == "full":
                 # full: per-call flow diagram, reproduction commands, the

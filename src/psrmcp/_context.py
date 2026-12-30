@@ -57,6 +57,7 @@ def build_context(cfg: Config) -> AppContext:
             store=store,
             resolver=resolver,
             unique=unique,
+            reuse_window_s=float(getattr(cfg.server, "process_dir_reuse_s", 0.0) or 0.0),
         )
     return AppContext(
         cfg=cfg,

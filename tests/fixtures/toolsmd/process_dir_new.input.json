@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psrmcp.local/schemas/process_dir_new.input.json",
+  "additionalProperties": false,
+  "description": "Start a fresh per-session process directory (user-confirmed dataset\nswitch or explicit request).",
+  "properties": {
+    "reason": {
+      "default": "",
+      "description": "Why the directory is rotated (e.g. new dataset); recorded in the journal",
+      "maxLength": 200,
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

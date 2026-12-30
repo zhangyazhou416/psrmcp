@@ -20,7 +20,7 @@ TOOL_NAMES = sorted(p.name.removesuffix(".input.json") for p in FIXTURES.glob("*
 
 def test_tool_count_matches_registry(registry):
     assert TOOL_NAMES == sorted(registry.names())
-    assert len(TOOL_NAMES) == 52
+    assert len(TOOL_NAMES) == 53
 
 
 def _fixture_schema(name: str) -> dict:
@@ -66,6 +66,7 @@ def test_input_schema_matches_toolsmd(registry, name):
 ANNOTATIONS_TABLE = [
     # tool, readOnly, destructive, idempotent, openWorld, long_task  (TOOLS.md 4)
     ("pulsar_environment", True, False, True, False, False),
+    ("process_dir_new", False, False, False, False, False),
     ("data_find", True, False, True, False, False),
     ("catalog_search", True, False, True, True, False),
     ("catalog_query", True, False, True, False, False),

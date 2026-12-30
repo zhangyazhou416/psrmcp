@@ -53,6 +53,9 @@ def register(reg: ToolRegistry) -> None:
     reg.add(ToolSpec(
         name="profile_measure",
         description="Measure profile metrics from an archive: S/N, width, flux, and more. Read-only. "
+                    "S/N, width and the profile plot operate on the TOTAL profile: archives with "
+                    "nchan>1 or nsubint>1 are frequency+time-scrunched (pam -F -T) first "
+                    "(W_PROFILE_SCRUNCHED); plot_type='phase_frequency' keeps the channels. "
                     "With generate_plot=true, plot_type='profile'/'phase_frequency' renders via "
                     "psrplot PNG; plot_type='subbands' renders matplotlib subband panels (profile "
                     "strip + afmhot phase-frequency image) as one combined figure or separate "
@@ -208,6 +211,55 @@ def _estimate_value(raw: object) -> float | None:
         return None
 
 
+async def _scrunched_for_stats(ctx: AppContext, path: Path, meta: dict,
+                               warnings: list[WarningInfo]) -> Path:
+    """psrstat snr/width and the psrplot -p flux profile must operate on the
+    TOTAL profile: pam frequency+time scrunch whenever nchan>1 or nsubint>1.
+
+    Verified on the installed stack (2026-12-30): the 1024-channel J0437 fold
+    reports snr=4.76/width=0, the pam -F -T copy snr=276/width=0.53. Degrades
+    to the original archive when pam fails (warning, never fatal)."""
+    try:
+        nchan = int(meta.get("nchan") or 1)
+        nsub = int(meta.get("nsubint") or 1)
+    except (TypeError, ValueError):
+        nchan = nsub = 1
+    if nchan <= 1 and nsub <= 1:
+        return path
+    try:
+        binary = _psrchive_tool(ctx, "pam")
+        job_tmp = ctx.ws.new_job_tmp(f"scrunch_{time.time_ns()}")
+        local_src = job_tmp / "scrunch_src.ar"
+        shutil.copy2(path, local_src)
+        argv = psa.pam_scrunch_cmd(
+            binary, str(local_src), "sc",
+            freq_factor=nchan if nchan > 1 else None,
+            time_factor=nsub if nsub > 1 else None,
+        )
+        run = await ctx.runner.run(argv, cwd=job_tmp, timeout_s=1800.0)
+        out_path = job_tmp / "scrunch_src.sc"
+        if run.exit_code != 0 or not out_path.exists():
+            raise PsrmcpError(
+                ErrorCode.PROCESS_FAILED,
+                f"pam scrunch failed (exit code {run.exit_code}): {run.stderr_tail(200)}",
+            )
+        warnings.append(WarningInfo(
+            code="W_PROFILE_SCRUNCHED",
+            message=f"archive has nchan={nchan}, nsubint={nsub} — S/N, width and the "
+                    "profile plot use the frequency+time-scrunched copy (pam -F -T)",
+            severity="info",
+        ))
+        return out_path
+    except PsrmcpError as exc:
+        warnings.append(WarningInfo(
+            code="W_PROFILE_SCRUNCH_FAILED",
+            message=f"time/frequency scrunch failed; measuring the original "
+                    f"multi-channel archive: {exc.message}",
+            severity="warning",
+        ))
+        return path
+
+
 async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> ProfileMeasureResult:
     started = utcnow()
     t0 = time.monotonic()
@@ -215,6 +267,40 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
     resolved = ctx.resolver.resolve(inp.archive, root=inp.root, what="archive")
     warnings: list[WarningInfo] = []
     from .dedispersion import _vap_meta
+
+    expressions: list[str] = []
+    if "snr" in inp.metrics:
+        expressions.append("snr")
+    if "width" in inp.metrics:
+        # psrstat's width attribute (turns, FWHM at 50% of the peak minus
+        # baseline); there is no "w50" attribute in this PSRCHIVE build
+        expressions.append("width")
+
+    # Metadata drives npol checks, dm/width unit conversion AND the scrunch
+    # decision, so it is always read before measuring/plotting the profile.
+    needs_meta = bool(expressions) or (inp.generate_plot and inp.plot_type == "profile")
+    meta: dict = {}
+    npol = 0
+    want_pol = "polarization" in inp.metrics
+    if needs_meta:
+        meta = await _vap_meta(ctx, resolved.resolved)
+        npol = int(meta.get("npol") or 0) if meta else 0
+        if want_pol and npol != 4:
+            warnings.append(WarningInfo(
+                code="W_POLARIZATION_UNAVAILABLE",
+                message=f"polarization metrics need 4 Stokes parameters (npol=4); "
+                        f"this archive has npol={npol or 'unknown'}",
+                severity="warning",
+            ))
+            want_pol = False
+    if want_pol:
+        expressions.extend(["sumI", "sumP", "sumL", "sumV"])
+
+    # psrstat snr/width (and the psrplot -p flux profile) see the TOTAL
+    # profile: scrunch time+frequency first when nchan>1 or nsubint>1.
+    stats_path = resolved.resolved
+    if needs_meta:
+        stats_path = await _scrunched_for_stats(ctx, resolved.resolved, meta, warnings)
 
     # Plot rendering is independent of the numeric measurements: start it now
     # and await it at the end (headless psrplot takes ~0.5 s).
@@ -226,41 +312,18 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         elif inp.plot_type == "polarization":
             plot_tasks.append(asyncio.create_task(
                 _plot_polarization(ctx, inp, resolved, warnings)))
+        elif inp.plot_type == "phase_frequency":
+            # phase-vs-frequency NEEDS the channels: never scrunch
+            plot_tasks.append(asyncio.create_task(
+                _plot_profile(ctx, resolved.resolved, inp.plot_type,
+                              psr_info.version, warnings)))
         else:
             plot_tasks.append(asyncio.create_task(
-                _plot_profile(ctx, resolved.resolved, inp.plot_type, psr_info.version, warnings)))
+                _plot_profile(ctx, stats_path, inp.plot_type, psr_info.version,
+                              warnings, name=f"{resolved.resolved.stem}_profile.png")))
         if inp.compare_archive is not None:
             plot_tasks.append(asyncio.create_task(
                 _plot_compare_archives(ctx, inp, resolved, warnings)))
-
-    # archive metadata used for dm + width unit conversion + npol
-    needs_meta = any(m in inp.metrics for m in ("dm", "width", "polarization", "flux"))
-    meta: dict = {}
-    npol = 0
-    want_pol = "polarization" in inp.metrics
-    if want_pol:
-        # npol decides whether the Stokes-sum expressions can run, so metadata
-        # must be read first when polarization was requested.
-        meta = await _vap_meta(ctx, resolved.resolved) if needs_meta else {}
-        npol = int(meta.get("npol") or 0) if meta else 0
-        if npol != 4:
-            warnings.append(WarningInfo(
-                code="W_POLARIZATION_UNAVAILABLE",
-                message=f"polarization metrics need 4 Stokes parameters (npol=4); "
-                        f"this archive has npol={npol or 'unknown'}",
-                severity="warning",
-            ))
-            want_pol = False
-
-    expressions: list[str] = []
-    if "snr" in inp.metrics:
-        expressions.append("snr")
-    if "width" in inp.metrics:
-        # psrstat's width attribute (turns, FWHM at 50% of the peak minus
-        # baseline); there is no "w50" attribute in this PSRCHIVE build
-        expressions.append("width")
-    if want_pol:
-        expressions.extend(["sumI", "sumP", "sumL", "sumV"])
 
     stats_binary = _psrchive_tool(ctx, "psrstat")
 
@@ -270,28 +333,14 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
         progress("measuring", 0.4)
         try:
             run = await ctx.runner.run(
-                psa.psrstat_cmd(stats_binary, str(resolved.resolved), expressions), timeout_s=120.0
+                psa.psrstat_cmd(stats_binary, str(stats_path), expressions), timeout_s=120.0
             )
             return psa.parse_psrstat(run.stdout_text)
         except PsrmcpError as exc:
             warnings.append(WarningInfo(code="W_MEASURE_FAILED", message=str(exc.message), severity="warning"))
             return {}
 
-    if want_pol:
-        parsed = await run_psrstat()
-    else:
-        # vap metadata and psrstat expressions are independent reads: run
-        # them together (skip vap when only S/N was requested).
-        coros = []
-        if needs_meta:
-            coros.append(_vap_meta(ctx, resolved.resolved))
-        coros.append(run_psrstat())
-        results = await asyncio.gather(*coros)
-        if needs_meta:
-            meta = results[0]
-            parsed = results[1]
-        else:
-            parsed = results[0]
+    parsed = await run_psrstat()
 
     snr = _optf(parsed.get("snr")) if "snr" in inp.metrics else None
 
@@ -385,11 +434,14 @@ async def _measure(ctx: AppContext, inp: ProfileMeasureInput, progress) -> Profi
 
 
 async def _plot_profile(ctx: AppContext, path, plot_type: str, backend_version: str | None,
-                        warnings: list[WarningInfo]) -> str | None:
+                        warnings: list[WarningInfo], *,
+                        name: str | None = None) -> str | None:
     """Render the archive with psrplot's headless PNG device (-D <path>/PNG;
     contract verified 2026-11-15). PGPLOT file devices need no display, so
     this stays server-safe; computed charts (residuals, masks) keep using
-    matplotlib. Degrades to a warning when rendering fails."""
+    matplotlib. Degrades to a warning when rendering fails. ``path`` is the
+    (already time/frequency-scrunched) archive for the flux profile plot;
+    ``name`` overrides the output PNG stem."""
     import time as _time
     from pathlib import Path as _Path
 
@@ -398,9 +450,11 @@ async def _plot_profile(ctx: AppContext, path, plot_type: str, backend_version: 
     try:
         binary = _psrchive_tool(ctx, "psrplot")
         job_tmp = ctx.ws.new_job_tmp(f"psrplot_{_time.time_ns()}")
-        plot_name = f"{_Path(str(path)).stem}_profile.png"
+        plot_name = name or f"{_Path(str(path)).stem}_profile.png"
         png_path = job_tmp / plot_name
-        argv = psa.psrplot_cmd(binary, str(path), str(png_path), plot_type)
+        # relative device spec + cwd=job_tmp: PGPLOT truncates the -D filename
+        # at 90 chars (GRFNMX), which breaks absolute workspace paths
+        argv = psa.psrplot_cmd(binary, str(path), plot_name, plot_type)
         run = await ctx.runner.run(argv, cwd=job_tmp, timeout_s=300.0)
         if run.exit_code != 0 or not png_path.exists():
             raise RuntimeError(
