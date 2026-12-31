@@ -268,15 +268,17 @@ narrate each step: before every tool call give the step number/total, purpose
 and expected output; after the response summarize what happened and what is
 next. Do not run several state-changing tools in a silent batch. psrmcp
 automatically writes a human-readable process directory keyed by dataset
-(`processed/<dataset-code>_<name>/<session>/` in the workspace
+(`processed/<dataset-code>_<dataset>/<session>/` in the workspace
 (`[server] workspace`); config
 `[server] process_dir`: relative resolves there, absolute is the base dir, empty disables) after
 every tool call: `summary.md` (structure, per-step explanations, final summary,
 reproduction commands), `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`,
 `scripts/NNN_<stage>.py` + `scripts/run_flow.py` (per-stage reproducible Python
 scripts), `artifacts/` symlinks (readable filenames), `work/` temp symlinks and
-`reproduction.sh`. Each dataset gets its own `<dataset-code>_<name>/` tree
-(siblings AND nested sub-directories are separate datasets); when a call
+`reproduction.sh`. Each dataset gets its own `<dataset-code>_<dataset>/` tree — the dataset
+is the named data file (different files in one directory, e.g.
+J0437-4715.dada vs uwl_190415_081128_20.sf, are separate datasets) or the
+directory for batch/directory/glob references; when a call
 references a different dataset the journal switches automatically and the
 response carries `W_PROCESS_DATA_CHANGE` (informational: relay it, no user
 confirmation needed). Calls that only reference artifacts inherit the

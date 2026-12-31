@@ -39,7 +39,7 @@ Configuration is a single TOML file (the `PSRMCP_CONFIG` environment variable se
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # where artifacts and the job store live; job_timeout_s caps each task
-process_dir = "processed"           # process records root: processed/<dataset-code>_<name>/<session>/ (one tree per dataset); "" disables
+process_dir = "processed"           # process records root: processed/<dataset-code>_<dataset>/<session>/ (one tree per dataset file or directory); "" disables
 process_dir_unique = true            # dataset-keyed dirs + auto-switch on dataset change; false = one exact shared dir
 process_dir_reuse_s = 21600          # adopt the newest session sub-layer of the same dataset written within this window; 0 disables
 language = "auto"                   # flow-diagram language: auto | zh | en
@@ -66,7 +66,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 Key points:
 
 - **read_roots is the only gateway to your data**: every tool's path arguments resolve inside these directories; `..`, absolute paths, and symlink escapes are all rejected (`E_PATH_DENIED`);
-- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (dataset-keyed tree `processed/<dataset-code>_<name>/<session>/` inside the workspace — each dataset owns one tree, siblings AND nested sub-directories are separate datasets, and a call referencing another dataset switches automatically with an informational `W_PROCESS_DATA_CHANGE`; processing an `art_*` product returns to the producing dataset's tree; `process_dir_unique=false` keeps one exact shared dir instead; a session sub-layer written within `process_dir_reuse_s` (default 6 h) is adopted across MCP server restarts/subagents): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
+- workspace stores immutable artifacts under `art_` IDs, so your data directories stay unpolluted; reports/process files go to `process_dir` (dataset-keyed tree `processed/<dataset-code>_<dataset>/<session>/` inside the workspace — the dataset is the data file a call names (so different files in one directory, e.g. J0437-4715.dada vs uwl_190415_081128_20.sf, never mix), or the directory for batch/directory/glob references; each dataset owns one tree and a call referencing another dataset switches automatically with an informational `W_PROCESS_DATA_CHANGE`; processing an `art_*` product returns to the producing dataset's tree; `process_dir_unique=false` keeps one exact shared dir instead; a session sub-layer written within `process_dir_reuse_s` (default 6 h) is adopted across MCP server restarts/subagents): `summary.md`, `structure.md`, `process.jsonl`, `steps/`, `scripts/` (per-stage reproducible Python scripts + `run_flow.py`, `--skip-verify` skips metadata checks), `artifacts/` symlinks and `reproduction.sh` are updated after every tool call; set `process_dir = ""` to disable.
 
 ## 2. Connecting an AI client
 

@@ -6558,7 +6558,7 @@ Semantic validation:
 
 ### 5.53 `process_dir_new`
 
-- **Purpose**: start a fresh session sub-layer inside the current dataset's process directory (`processed/<dataset-code>_<name>/<session>_<n>`) for subsequent tool calls, leaving the previous one untouched. Dataset switches are automatic (responses flag `W_PROCESS_DATA_CHANGE`); call this only when the user explicitly asks to separate the process records of a rerun.
+- **Purpose**: start a fresh session sub-layer inside the current dataset's process directory (`processed/<dataset-code>_<dataset>/<session>_<n>`) for subsequent tool calls, leaving the previous one untouched. Dataset switches are automatic (responses flag `W_PROCESS_DATA_CHANGE`); call this only when the user explicitly asks to separate the process records of a rerun.
 - **Input**: `reason` (optional, recorded in the journal)
 - **Output**: `previous_dir`, `process_dir`, `reason`, `note`, `duration_s`, `warnings`
 - **Note**: no-op when the journal is disabled (`process_dir = ""`) or `process_dir_unique=false` keeps one exact directory; the `reason` travels into `previous_dir`'s journal as context.

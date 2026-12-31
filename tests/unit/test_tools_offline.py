@@ -3430,7 +3430,7 @@ async def test_workflow_foreach_substeps_parallel(ctx, registry, tmp_path, monke
 
 async def test_process_journal_relative_dir_is_created_in_workspace(ctx, tmp_path, monkeypatch):
     """Default process_dir='processed' (relative, keyed) is created inside the
-    configured workspace root as processed/<dataset-code>_<name>/<session>/,
+    configured workspace root as processed/<dataset-code>_<dataset>/<session>/,
     never in the launch/server/data directories."""
     from psrmcp._context import build_context
     from psrmcp.config import load_config
@@ -3466,9 +3466,9 @@ async def test_process_journal_relative_dir_is_created_in_workspace(ctx, tmp_pat
     assert processed.is_dir()
     dataset_dirs = [p for p in processed.iterdir() if p.is_dir()]
     assert len(dataset_dirs) == 1, [p.name for p in dataset_dirs]
-    # dataset dir name: <6-hex code>_<sanitized name>, here the read root itself
+    # dataset dir name: <6-hex code>_<dataset name>, here the named data file
     dname = dataset_dirs[0].name
-    assert re.fullmatch(r"[0-9a-f]{6}_data", dname), dname
+    assert re.fullmatch(r"[0-9a-f]{6}_obs\.ar", dname), dname
     sessions = [p for p in dataset_dirs[0].iterdir() if p.is_dir()]
     assert len(sessions) == 1, [p.name for p in sessions]
     root = sessions[0]
@@ -3736,9 +3736,10 @@ def _journal(tmp_path, sid="ses_20261227T115218_10696ad5", reuse=3600, roots=Non
 
 
 def test_process_journal_keyed_layout_per_dataset_and_session(tmp_path):
-    """unique=True keys the process directory by dataset:
-    <base>/<sha256-code>_<name>/<session-marker>/ — same dataset, same tree;
-    re-entry in one session reuses the session's sub-layer."""
+    """unique=True keys the process directory by dataset (the named data
+    file): <base>/<sha256-code>_<file>/<session-marker>/ — same dataset, same
+    tree; re-entry in one session reuses the session's sub-layer.
+    Directory datasets (batch/directory refs) keep keying on the directory."""
     data = tmp_path / "data" / "J0332+5434"
     data.mkdir(parents=True)
     (data / "a.ar").write_bytes(b"a")
@@ -3748,7 +3749,7 @@ def test_process_journal_keyed_layout_per_dataset_and_session(tmp_path):
     first = j1.root
     assert first is not None
     assert first.parent.parent == (tmp_path / "processed")
-    assert re.fullmatch(r"[0-9a-f]{6}_J0332\+5434", first.parent.name)
+    assert re.fullmatch(r"[0-9a-f]{6}_a\.ar", first.parent.name)
     assert first.name == "20261227-115218_1069"
     assert (first / "process.jsonl").is_file()
 
@@ -3757,7 +3758,7 @@ def test_process_journal_keyed_layout_per_dataset_and_session(tmp_path):
     assert j1.root == first
     assert j1._next_step == 3
 
-    # a new session with the same dataset dir: own marker sub-layer
+    # a new session with the same dataset file: own marker sub-layer
     j2 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=0,
                   roots=[tmp_path / "data"])
     j2.start("dedisperse", {"archive": str(data / "a.ar")})
@@ -3766,10 +3767,13 @@ def test_process_journal_keyed_layout_per_dataset_and_session(tmp_path):
     assert j2.root.name == "20261227-130000_9f2e"
 
     # deterministic code: derived from the path relative to the read root
-    key = j2._dataset_key(data)
-    assert key is not None
-    assert re.fullmatch(r"[0-9a-f]{6}", key[0]) and key[1] == "J0332+5434"
-    assert key == j2._dataset_key(tmp_path / "data" / "J0332+5434")
+    file_key = j2._dataset_key(data / "a.ar")
+    assert file_key is not None
+    assert re.fullmatch(r"[0-9a-f]{6}", file_key[0]) and file_key[1] == "a.ar"
+    assert file_key == j2._dataset_key(tmp_path / "data" / "J0332+5434" / "a.ar")
+    dir_key = j2._dataset_key(data)
+    assert dir_key is not None and dir_key[1] == "J0332+5434"
+    assert dir_key[0] != file_key[0]  # file and directory are distinct datasets
 
 
 def test_process_journal_keyed_code_moves_with_read_root(tmp_path):
@@ -3837,14 +3841,16 @@ def test_process_journal_reuses_recent_session_sublayer(tmp_path):
 
 
 def test_process_journal_auto_switches_dataset_with_notice(tmp_path):
-    """A call referencing a different dataset — sibling or nested — switches
-    the journal to that dataset's own directory automatically and arms a
-    one-shot notice; returning to the previous dataset switches back into
-    its session sub-layer. No ask, no mixing."""
+    """A call referencing a different dataset — a different file in the same
+    directory, or a sibling / nested directory — switches the journal to that
+    dataset's own directory automatically and arms a one-shot notice;
+    returning to the previous dataset switches back into its session
+    sub-layer. No ask, no mixing."""
     root = tmp_path / "data"
     ds1 = root / "J0332+5434"
     ds1.mkdir(parents=True)
     (ds1 / "a.ar").write_bytes(b"a")
+    (ds1 / "dada.sf").write_bytes(b"d")  # second dataset file, same directory
     ds2 = root / "J0437-4715"
     ds2.mkdir(parents=True)
     (ds2 / "b.ar").write_bytes(b"b")
@@ -3857,14 +3863,23 @@ def test_process_journal_auto_switches_dataset_with_notice(tmp_path):
     j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
              summary="ok", commands=[], error=None)
     dir1 = j.root
-    assert dir1 is not None and dir1.parent.name.endswith("_J0332+5434")
+    assert dir1 is not None and dir1.parent.name.endswith("_a.ar")
     assert j.take_data_change_notice() is None  # first dataset: baseline
     assert len(j.records) == 1
+
+    # a different file in the same directory is its own dataset: switch
+    j.start("dedisperse", {"archive": str(ds1 / "dada.sf")})
+    dir_same = j.root
+    assert dir_same is not None and dir_same.parent.name.endswith("_dada.sf")
+    assert dir_same.parent != dir1.parent
+    assert j.take_data_change_notice() is not None
+    j.finish("dedisperse", {"archive": str(ds1 / "dada.sf")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
 
     # sibling dataset: auto-switch + one-shot notice (own dataset tree)
     j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
     dir2 = j.root
-    assert dir2 is not None and dir2.parent.name.endswith("_J0437-4715")
+    assert dir2 is not None and dir2.parent.name.endswith("_b.ar")
     assert dir2 != dir1 and dir2.parent != dir1.parent
     assert dir2.parent.parent == dir1.parent.parent
     notice = j.take_data_change_notice()
@@ -3882,7 +3897,7 @@ def test_process_journal_auto_switches_dataset_with_notice(tmp_path):
     # nested sub-directory is its own dataset: switches again
     j.start("dedisperse", {"archive": str(sub / "c.ar")})
     dir3 = j.root
-    assert dir3 is not None and dir3.parent.name.endswith("_2026-06-25")
+    assert dir3 is not None and dir3.parent.name.endswith("_c.ar")
     assert j.take_data_change_notice() is not None
 
     # back to ds1: re-enters ds1's session sub-layer, records continue there
@@ -3890,6 +3905,48 @@ def test_process_journal_auto_switches_dataset_with_notice(tmp_path):
     assert j.root == dir1
     assert [r["tool"] for r in j.records] == ["dedisperse", "dedisperse"]
     assert j._next_step == 3
+
+
+def test_process_journal_same_dir_different_files_are_separate_datasets(tmp_path):
+    """Two single data files in the same directory (J0437-4715.dada and
+    uwl_190415_081128_20.sf) are separate datasets with separate trees; a
+    support path (standard_profile) never overrides the primary data file,
+    while batch references (several files, a directory, a glob) key on the
+    directory."""
+    root = tmp_path / "mydata"
+    root.mkdir(parents=True)
+    dada = root / "J0437-4715.dada"
+    sf = root / "uwl_190415_081128_20.sf"
+    std = root / "std.ar"
+    dada.write_bytes(b"dada")
+    sf.write_bytes(b"sf")
+    std.write_bytes(b"std")
+
+    j = _journal(tmp_path, reuse=0, roots=[root])
+    j.start("dedisperse", {"input": str(dada)})
+    d_dada = j.root
+    assert d_dada is not None and d_dada.parent.name.endswith("_J0437-4715.dada")
+
+    j.start("dedisperse", {"input": str(sf)})
+    d_sf = j.root
+    assert d_sf is not None and d_sf.parent.name.endswith("_uwl_190415_081128_20.sf")
+    assert d_sf.parent != d_dada.parent
+    assert d_sf.parent.parent == d_dada.parent.parent
+
+    # standard_profile is supporting context: the primary archive file decides
+    j.start("profile_measure", {"archive": str(dada), "standard_profile": str(std)})
+    assert j.root == d_dada
+
+    # a directory reference keys on the directory
+    j.start("plan_processing", {"input": str(root), "goal": "auto"})
+    d_dir = j.root
+    assert d_dir is not None and d_dir.parent.name.endswith("_mydata")
+    # several files in one directory: the directory dataset (batch)
+    j.start("archive_merge", {"archives": [str(dada), str(sf)]})
+    assert j.root == d_dir
+    # a glob reference: the directory dataset
+    j.start("rfi_scan", {"archive": "*.ar"})
+    assert j.root == d_dir
 
 
 def test_rotate_excludes_previous_segment_artifacts(tmp_path):
@@ -3996,11 +4053,11 @@ def test_process_journal_artifact_dataset_inheritance(tmp_path):
                               "format": "fits", "path": "sessions/x/artifacts/art_prod1/out.ar",
                               "size_bytes": 1, "sha256": "", "parents": []}]},
               ok=True, summary="ok", commands=[], error=None)
-    # sidecar records the mapping
+    # sidecar records the mapping (dataset = the named data file a.ar)
     sidecar = tmp_path / "processed" / ".dataset_map.json"
     import json as _json
     m = _json.loads(sidecar.read_text(encoding="utf-8"))
-    assert m["art_prod1"]["name"] == "J0332+5434"
+    assert m["art_prod1"]["name"] == "a.ar"
 
     # conversation 2: process the product (art-only input) -> same dataset dir
     j2 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
@@ -4056,7 +4113,7 @@ async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
         "archive": str(data_a / "a.ar"), "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
     first = c.process_log.root
-    assert first is not None and first.parent.name.endswith("_A")
+    assert first is not None and first.parent.name.endswith("_a.ar")
     assert (first / "summary.md").is_file()
 
     # dataset B: automatic switch + notice on the first B call
@@ -4067,7 +4124,7 @@ async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
     assert "process_dir_new" in out_b.content[0].text
     second = c.process_log.root
     assert second is not None and second != first
-    assert second.parent.name.endswith("_B")
+    assert second.parent.name.endswith("_b.ar")
     assert second.parent.parent == first.parent.parent
     tools = [r.get("tool") for r in c.process_log.records]
     assert tools == ["profile_measure"]
@@ -4181,7 +4238,7 @@ async def test_dataset_change_ask_fires_at_plan_time(tmp_path, monkeypatch):
             or any("process_dir_new" in (c.text or "") for c in out2.content))
 
     # proceeding with the same dataset in the same conversation: no re-ask
-    out3 = await reg.dispatch("plan_processing", {"input": str(ds2), "goal": "fold"})
+    out3 = await reg.dispatch("plan_processing", {"input": str(ds2 / "b.ar"), "goal": "fold"})
     assert ("W_PROCESS_DATA_CHANGE" not in _notice_codes(out3)
             and not any("process_dir_new" in (c.text or "") for c in out3.content))
     out4 = await reg.dispatch("profile_measure", {

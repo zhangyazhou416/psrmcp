@@ -427,7 +427,7 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # 过程记录根目录:工作区(workspace)下 processed/<数据集编码>_<名称>/<会话>/;空字符串关闭
+process_dir = "processed"   # 过程记录根目录:工作区(workspace)下 processed/<数据集编码>_<数据集>/<会话>/——数据集=本次调用的数据文件(同目录不同文件各自独立)或批处理/目录/glob 引用时的目录;空字符串关闭
 process_dir_unique = true   # 按数据集分目录 + 数据集变化自动切换;设为 false 保持单一固定目录
 process_dir_reuse_s = 21600 # 同一数据集最近该窗口内有写入的会话子层直接沿用(服务重启/子代理不再新开);0 关闭
 long_job_threshold_s = 30

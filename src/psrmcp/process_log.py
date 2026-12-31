@@ -7,10 +7,14 @@ absolute is used as-is, empty disables it). With `process_dir_unique=true`
 one conversation can never mix:
 
     <process_dir>/                     e.g. <workspace>/processed/
-      <code>_<dataset_name>/           one tree per dataset (code = sha256 of
-        |                              the dataset's path relative to its read
-        |                              root, first 6 hex chars — derived, not
-        |                              stored, stable across conversations)
+      <code>_<dataset_name>/           one tree per dataset; the dataset is
+        |                              the data file a call names (e.g.
+        |                              J0437-4715.dada) or, for batch /
+        |                              directory / glob references, the
+        |                              directory (code = sha256 of the dataset
+        |                              path relative to its read root, first 6
+        |                              hex chars — derived, not stored, stable
+        |                              across conversations)
         <session_marker>/              one sub-layer per server session
           summary.md      overall report: structure, step log, final summary,
                           reproduction commands
@@ -27,12 +31,13 @@ instead of creating a new one, so MCP server restarts / subagents within one
 conversation keep the same sub-layer (records continue from process.jsonl).
 Re-entering a dataset inside one session reuses that session's sub-layer.
 
-When a call references a different dataset — siblings AND nested
-sub-directories are separate datasets — the journal switches automatically
-to that dataset's directory and attaches a one-shot notice to the response.
-Calls that only reference artifacts (`art_*`) inherit the dataset of the
-conversation that produced them (sidecar `<process_dir>/.dataset_map.json`),
-so re-processing a product lands in the producing dataset's directory.
+When a call references a different dataset — different files in the same
+directory, siblings AND nested sub-directories are all separate datasets —
+the journal switches automatically to that dataset's directory and attaches
+a one-shot notice to the response. Calls that only reference artifacts
+(`art_*`) inherit the dataset of the conversation that produced them
+(sidecar `<process_dir>/.dataset_map.json`), so re-processing a product
+lands in the producing dataset's directory.
 
 With `process_dir_unique=false` (or an absolute `process_dir`) keying is
 disabled: one exact directory is used (legacy behaviour).
@@ -376,11 +381,13 @@ class ProcessJournal:
         return cleaned or time.strftime("%Y%m%d-%H%M%S")
 
     def _dataset_key(self, data_dir: Path | None) -> tuple[str, str] | None:
-        """(code, name) for an inferred data directory: code = first 6 hex of
-        sha256 over the dataset's position relative to its containing read
-        root (absolute path when outside every root). Derived, never stored:
-        deterministic across conversations, restarts and parallel servers.
-        Every inferred directory — sibling or nested — is its own dataset."""
+        """(code, name) for a dataset unit — a data file or, for batch /
+        directory references, a directory: code = first 6 hex of sha256 over
+        the unit's position relative to its containing read root (absolute
+        path when outside every root). Derived, never stored: deterministic
+        across conversations, restarts and parallel servers. Every inferred
+        file or directory (same-directory siblings and nested ones included)
+        is its own dataset."""
         if data_dir is None:
             return None
         d = Path(data_dir)
@@ -543,14 +550,15 @@ class ProcessJournal:
     def _sync_dataset(self, arguments: dict[str, Any] | None, *,
                       allow_switch: bool = True) -> Path | None:
         """Route this call to the right process directory and return the
-        inferred data directory (used to tag the record).
+        inferred dataset unit (the data file or directory, used to tag the
+        record).
 
-        Keyed mode (unique=true): paths decide — every inferred data
-        directory is a dataset (nested ones included) —, art_*-only calls
-        inherit the producing dataset, calls without any reference stay in
-        the open dataset's directory. Legacy mode (unique=false): one exact
-        directory for everything."""
-        data_dir = self.infer_data_dir(arguments)
+        Keyed mode (unique=true): paths decide — a named data file is its own
+        dataset, a directory / batch / glob reference keys on that directory
+        —, art_*-only calls inherit the producing dataset, calls without any
+        reference stay in the open dataset's directory. Legacy mode
+        (unique=false): one exact directory for everything."""
+        data_dir = self.infer_dataset(arguments)
         if not self.unique:
             self._resolve_root(arguments)
             return data_dir
@@ -684,7 +692,12 @@ class ProcessJournal:
             for item in value.values():
                 yield from ProcessJournal._flatten_strings(item)
 
-    def _data_dir_for_ref(self, ref: str, roots: list[Path], root_arg: str | None) -> Path | None:
+    def _data_unit_for_ref(self, ref: str, roots: list[Path], root_arg: str | None) -> Path | None:
+        """Resolve one argument reference to the dataset unit it names: the
+        file itself when the path is a file (keyed per file, so J0437-4715.dada
+        and uwl_190415_081128_20.sf in one directory get separate trees), the
+        directory when it is a directory; a glob pattern resolves to the
+        common directory of its matches (one batch dataset)."""
         if not ref or ref.startswith(("art_", "job_", "http://", "https://")):
             return None
         if any(ord(c) < 32 for c in ref) or len(ref) > 4096:
@@ -695,10 +708,10 @@ class ProcessJournal:
                 rp = path.resolve()
             except OSError:
                 return None
+            if rp.is_file():
+                return rp
             if rp.is_dir():
                 return rp
-            if rp.is_file():
-                return rp.parent
             return None
         if any(ch in ref for ch in "*?["):
             if ".." in Path(ref).parts:
@@ -730,21 +743,24 @@ class ProcessJournal:
                     continue
             except OSError:
                 continue
+            if cand.is_file():
+                return cand
             if cand.is_dir():
                 return cand
-            if cand.is_file():
-                return cand.parent
         if self.resolver is not None:
             try:
                 resolved = self.resolver.resolve(ref, root=root_arg, what="input")
-                rp = Path(resolved.resolved)
-                return rp if rp.is_dir() else rp.parent
+                return Path(resolved.resolved)
             except Exception:  # noqa: BLE001
                 return None
         return None
 
-    _PATH_KEYS = ("archive", "archives", "input", "tims", "standard_profile", "par",
-                  "tim", "calibrators", "model", "files", "paths")
+    # primary keys name the data being processed; support keys only accompany
+    # it (ephemeris, standard profile, calibrators ...) and never override it
+    _PRIMARY_PATH_KEYS = ("input", "archive", "archives", "files", "paths")
+    _SUPPORT_PATH_KEYS = ("standard_profile", "par", "tim", "tims",
+                          "calibrators", "model")
+    _PATH_KEYS = _PRIMARY_PATH_KEYS + _SUPPORT_PATH_KEYS
 
     def _collect_path_values(self, node: Any, out: list[Any]) -> None:
         if isinstance(node, dict):
@@ -757,25 +773,54 @@ class ProcessJournal:
             for item in node:
                 self._collect_path_values(item, out)
 
-    def infer_data_dir(self, arguments: dict[str, Any] | None) -> Path | None:
+    def _collect_keyed_paths(self, node: Any, out: list[tuple[str, Any]]) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in self._PATH_KEYS:
+                    out.append((k, v))
+                else:
+                    self._collect_keyed_paths(v, out)
+        elif isinstance(node, list):
+            for item in node:
+                self._collect_keyed_paths(item, out)
+
+    def infer_dataset(self, arguments: dict[str, Any] | None) -> Path | None:
+        """Dataset unit referenced by this call. Primary path arguments
+        (input / archive / archives / files / paths) decide when present; the
+        single named data file is the dataset (per-file keying), a directory
+        or glob is the directory, several files in one directory are that
+        directory (batch), and files from different directories fall back to
+        their common ancestor. Support paths (standard_profile / par / tim /
+        calibrators / model) are only used when no primary path is given.
+        Artifact-only calls return None (they inherit the producing dataset)."""
         if not isinstance(arguments, dict):
             return None
         root_arg = arguments.get("root") if isinstance(arguments.get("root"), str) else None
         roots = list(self.data_roots)
         if root_arg:
             roots = [r for r in roots if r.name == root_arg or str(r) == root_arg]
-        values: list[Any] = []
-        self._collect_path_values(arguments, values)
-        dirs: list[Path] = []
-        for value in values:
+        keyed: list[tuple[str, Any]] = []
+        self._collect_keyed_paths(arguments, keyed)
+        primary: list[Path] = []
+        support: list[Path] = []
+        for key, value in keyed:
+            target = support if key in self._SUPPORT_PATH_KEYS else primary
             for ref in self._flatten_strings(value):
                 if "${" in ref:
                     continue
-                d = self._data_dir_for_ref(ref, roots, root_arg)
-                if d is not None and d not in dirs:
-                    dirs.append(d)
-        if not dirs:
+                unit = self._data_unit_for_ref(ref, roots, root_arg)
+                if unit is not None and unit not in target:
+                    target.append(unit)
+        units = primary or support
+        if not units:
             return None
+        if len(units) == 1:
+            return units[0]
+        if all(u.is_file() for u in units):
+            parents = {u.parent for u in units}
+            if len(parents) == 1:
+                return next(iter(parents))
+        dirs = [u.parent if u.is_file() else u for u in units]
         try:
             return Path(os.path.commonpath([str(d) for d in dirs]))
         except ValueError:
@@ -792,8 +837,8 @@ class ProcessJournal:
             self._dirs_ready = False
             self._adopt_existing_dir()
             return
-        data_dir = self.infer_data_dir(arguments)
-        if data_dir is None:
+        dataset = self.infer_dataset(arguments)
+        if dataset is None:
             return
         rel = self._relative_dir if self._relative_dir is not None else Path("processed")
         self.root = (self.workspace_root / rel).resolve()

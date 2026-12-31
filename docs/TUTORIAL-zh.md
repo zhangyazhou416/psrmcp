@@ -39,7 +39,7 @@ uv run psrmcp --init-config ~/.psrmcp.toml      # 生成带注释的默认配置
 ```toml
 [server]
 workspace = "~/.psrmcp/workspace"   # 产物/任务库落点;job_timeout_s 控制单任务超时
-process_dir = "processed"           # 过程记录根目录:processed/<数据集编码>_<名称>/<会话>/(每个数据集一棵树);空字符串关闭
+process_dir = "processed"           # 过程记录根目录:processed/<数据集编码>_<数据集>/<会话>/(每个数据文件或目录一棵树);空字符串关闭
 process_dir_unique = true            # 按数据集分目录 + 数据集变化自动切换;false = 单一固定目录
 process_dir_reuse_s = 21600          # 同一数据集最近该窗口内有写入的会话子层直接沿用;0 关闭
 language = "auto"                   # 流程图语言:auto | zh | en
@@ -66,7 +66,7 @@ database = "~/.pulsar/psrcat/psrcat.db"
 要点:
 
 - **read_roots 是唯一的数据库入口**,所有工具的路径参数都解析到这些目录之内,`..`、绝对路径、symlink 逃逸一律被拒(`E_PATH_DENIED`);
-- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(按数据集分目录的树 `processed/<数据集编码>_<名称>/<会话>/`,位于工作区 workspace 内——每个数据集独占一棵树,同级与嵌套子目录都是独立数据集,调用引用其他数据集时自动切换并附带提示 `W_PROCESS_DATA_CHANGE`;处理 `art_*` 产物会回到产生它的数据集目录;`process_dir_unique=false` 改为单一固定目录;`process_dir_reuse_s`(默认 6 小时)内有写入的会话子层会被沿用,服务重启/子代理不再新开):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
+- workspace 以 `art_` ID 管理不可变产物,不污染数据目录;报告与过程文件写入 `process_dir`(按数据集分目录的树 `processed/<数据集编码>_<数据集>/<会话>/`,位于工作区 workspace 内——数据集为本次调用的数据文件(同一目录下的不同文件,如 J0437-4715.dada 与 uwl_190415_081128_20.sf,各自独立),批处理/目录/glob 引用则以目录为数据集;每个数据集独占一棵树,调用引用其他数据集时自动切换并附带提示 `W_PROCESS_DATA_CHANGE`;处理 `art_*` 产物会回到产生它的数据集目录;`process_dir_unique=false` 改为单一固定目录;`process_dir_reuse_s`(默认 6 小时)内有写入的会话子层会被沿用,服务重启/子代理不再新开):每次工具调用后自动更新 `summary.md`、`structure.md`、`process.jsonl`、`steps/`、`scripts/`(按流水线阶段拆分的 Python 脚本 + `run_flow.py`,`--skip-verify` 跳过元数据校验)、`artifacts/` 软链接与 `reproduction.sh`;设 `process_dir = ""` 可关闭。
 
 ## 2. 接入 AI 客户端
 
