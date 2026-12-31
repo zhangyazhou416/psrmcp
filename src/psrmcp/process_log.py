@@ -323,6 +323,10 @@ class ProcessJournal:
         self._job_records: dict[str, dict[str, Any]] = {}
         # dataset tracking for the data-change confirmation
         self.data_dirs: list[str] = []
+        # artifact ids committed before this journal segment began (rotate /
+        # process_dir_new): excluded so every processed_xxx dir mirrors only
+        # its own segment's outputs
+        self._foreign_artifacts: set[str] = set()
         self._pending_change: dict[str, Any] | None = None
         self._last_asked_dir = ""
         self._adopted = False
@@ -489,8 +493,14 @@ class ProcessJournal:
             return current
         cur = str(current)
         if self._pending_change is None:
-            related = any(self._related_dirs(Path(cur), Path(k))
-                          for k in self.data_dirs)
+            # Same dataset = this call's directory equals a known leaf, or
+            # spans one (batch over a parent). A directory strictly INSIDE a
+            # known leaf is a NEW (sub-)dataset: loose files in the data root
+            # followed by a fresh per-source subdirectory is exactly the
+            # switch this check must catch, so it fires the ask.
+            related = any(
+                Path(cur) == Path(k) or self._strict_inside(Path(k), Path(cur))
+                for k in self.data_dirs)
             if self.data_dirs and not related and cur != self._last_asked_dir:
                 self._pending_change = {
                     "current": cur,
@@ -523,6 +533,11 @@ class ProcessJournal:
         try:
             if self.root is None or not self.unique:
                 return None
+            # everything committed so far belongs to the previous segment:
+            # the new directory must not mirror it
+            self._foreign_artifacts |= {
+                a["artifact_id"] for a in self._all_artifacts()
+                if a.get("artifact_id")}
             previous = str(self.root)
             if self.configured_dir.is_absolute():
                 base = self.configured_dir.resolve()
@@ -868,7 +883,8 @@ class ProcessJournal:
                 aid = a.get("artifact_id")
                 if aid and aid not in seen:
                     seen[aid] = dict(a)
-        return list(seen.values())
+        return [a for a in seen.values()
+                if a.get("artifact_id") not in self._foreign_artifacts]
 
     def _artifact_tree(self) -> list[str]:
         arts = self._all_artifacts()
@@ -950,6 +966,20 @@ class ProcessJournal:
             lines.extend(self._commands_block(rec.get("commands") or []))
             lines.append("")
         return lines
+
+    def humanize_commands(self, commands: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """Rewrite workspace artifact/work paths in recorded commands to this
+        process directory's readable symlinks (absolute) — the response-side
+        counterpart of reproduction.sh's $PROC_DIR rewrite, so the 复现命令
+        block references processed_xxx instead of internal store/tmp paths.
+        The journal keeps the raw paths; only the returned copy is rewritten."""
+        if self.root is None or not commands:
+            return commands
+        aliases, paths = self._artifact_aliases()
+        return self._humanize_obj(
+            commands, aliases, paths,
+            artifact_prefix=str(self.root / "artifacts") + "/",
+            work_prefix=str(self.root / "work") + "/")
 
     def _write_reproduction(self) -> None:
         # Human-readable repro: artifact/work paths point at processed/ symlinks

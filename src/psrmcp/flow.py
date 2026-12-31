@@ -53,7 +53,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_resource_heading": "处理流程（逐步）",
         "params_paren": "（{p}）",
         "process_files": "📁 过程文件：`{path}`（步骤见 `steps/`，产物软链接见 `artifacts/`，复现脚本见 `reproduction.sh`）",
-        "process_dir_note": "📁 处理目录：`{path}`（本次处理的全部步骤与产物都在这个编号目录下：`summary.md` 总览 · `artifacts/` 产物 · `reproduction.sh` 复现命令）",
+        "process_dir_note": "📁 处理目录：`{path}`（本次处理的全部步骤与产物都在这个编号目录下：`summary.md` 总览 · `artifacts/` 产物软链接 · `reproduction.sh` 复现命令；软链接指向会话存储的原件，过程目录被删也可从 `session_summary` 找回原件路径）",
     },
     "en": {
         "call_heading": "Call flow",
@@ -75,7 +75,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_resource_heading": "Processing flow (step by step)",
         "params_paren": " ({p})",
         "process_files": "📁 Process files: `{path}` (`steps/` for step details, `artifacts/` for symlinks, `reproduction.sh` for commands)",
-        "process_dir_note": "📁 Process directory: `{path}` (all steps and artifacts of this run live in this numbered dir: `summary.md` overview · `artifacts/` products · `reproduction.sh` commands)",
+        "process_dir_note": "📁 Process directory: `{path}` (all steps and artifacts of this run live in this numbered dir: `summary.md` overview · `artifacts/` symlinks to the products · `reproduction.sh` commands; the symlinks point into the session store, which keeps the originals even if this dir is deleted — recover paths via `session_summary`)",
     },
 }
 

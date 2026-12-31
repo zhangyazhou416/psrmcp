@@ -277,6 +277,8 @@ class ArtifactStore:
             "artifact_id": ref.artifact_id,
             "kind": str(ref.kind),
             "format": ref.format,
+            "path": ref.path,
+            "filename": (str(ref.path).rsplit("/", 1)[-1] if ref.path else None),
             "sha256": ref.sha256,
             "size_bytes": ref.size_bytes,
             "created_at": ref.created_at.isoformat(),

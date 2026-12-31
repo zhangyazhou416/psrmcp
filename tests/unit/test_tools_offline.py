@@ -3828,6 +3828,64 @@ def test_process_journal_data_change_notice(tmp_path):
              summary="ok", commands=[], error=None)
 
 
+def test_rotate_excludes_previous_segment_artifacts(tmp_path):
+    """A rotated process directory must not mirror artifacts committed before
+    the rotation: every processed_xxx dir holds only its own segment's
+    outputs (index.md, artifact symlinks, tree, repro aliases)."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from psrmcp.process_log import ProcessJournal
+
+    def _ref(aid: str):
+        return SimpleNamespace(
+            artifact_id=aid, kind="archive", format="fits",
+            path=f"sessions/s/artifacts/{aid}/{aid}.fits", size_bytes=1,
+            sha256="x", parents=[], provenance=None,
+            created_at=datetime.now(timezone.utc))
+
+    class _Store:
+        def __init__(self, refs):
+            self.refs = list(refs)
+
+        def iter_index(self):
+            return list(self.refs)
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_test", unique=True, reuse_window_s=3600)
+    assert j.root is not None
+    store = _Store([_ref("art_a")])
+    j.store = store
+    assert [a["artifact_id"] for a in j._all_artifacts()] == ["art_a"]
+
+    j.rotate("new dataset")
+    store.refs.append(_ref("art_b"))
+    # art_a belongs to the previous segment and is no longer mirrored
+    assert [a["artifact_id"] for a in j._all_artifacts()] == ["art_b"]
+
+
+def test_response_repro_commands_use_process_dir_paths(tmp_path):
+    """The 复现命令 block rewrites workspace artifact paths to the process
+    directory's readable symlinks; the journal record keeps the raw path."""
+    from psrmcp.process_log import ProcessJournal
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_test", unique=True, reuse_window_s=3600)
+    assert j.root is not None
+    art_rel = "sessions/ses_test/artifacts/art_1/out.fits"
+    art_abs = str(tmp_path / art_rel)
+    rec = {"step": 1, "tool": "profile_measure",
+           "artifacts": [{"artifact_id": "art_1", "filename": "out.fits",
+                          "path": art_rel}],
+           "commands": [{"argv": ["/bin/psrstat", "-Q", art_abs], "exit_code": 0}]}
+    j.records.append(rec)
+
+    out = j.humanize_commands(rec["commands"])
+    assert out[0]["argv"][-1] == str(j.root / "artifacts" / "out.fits")
+    # the journal record itself keeps the raw workspace path
+    assert rec["commands"][0]["argv"][-1] == art_abs
+
+
 def test_process_journal_sibling_dataset_under_same_root(tmp_path):
     """Two datasets sharing one data root must still be told apart: the
     common ancestor (data root) is never recorded, so starting a second
@@ -3876,14 +3934,22 @@ def test_process_journal_sibling_dataset_under_same_root(tmp_path):
              summary="ok", commands=[], error=None)
     assert j.data_dirs == [str(ds1), str(ds2)]
 
-    # deeper file of a known dataset: still no ask
+    # a directory strictly INSIDE a known leaf is a new (sub-)dataset: asks
+    # once (loose files in the root followed by a fresh per-source subdir is
+    # exactly a dataset switch), then proceeding learns it
     sub = ds2 / "sub"
     sub.mkdir()
     (sub / "c.ar").write_bytes(b"c")
     j.start("dedisperse", {"archive": str(sub / "c.ar")})
-    assert j.take_data_change_notice() is None
+    assert j.take_data_change_notice() is not None
     j.finish("dedisperse", {"archive": str(sub / "c.ar")}, {}, ok=True,
              summary="ok", commands=[], error=None)
+    j.start("dedisperse", {"archive": str(sub / "c.ar")})
+    assert j.take_data_change_notice() is None  # proceeding: no re-ask
+    j.finish("dedisperse", {"archive": str(sub / "c.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    # the sub leaf replaced its ancestor (ds2) in the leaf set
+    assert j.data_dirs == [str(ds1), str(sub)]
 
 
 def test_process_journal_ask_surfaces_on_first_new_dataset_call(tmp_path):
@@ -4019,6 +4085,9 @@ async def test_response_names_process_directory(tmp_path, monkeypatch):
     assert c.process_log.root is not None
     assert str(c.process_log.root) in text
     assert "reproduction.sh" in text
+    # machine-readable process directory for agent summaries
+    sc = out.structured_content
+    assert isinstance(sc, dict) and sc.get("process_dir") == str(c.process_log.root)
 
 
 async def test_dataset_change_ask_fires_at_plan_time(tmp_path, monkeypatch):

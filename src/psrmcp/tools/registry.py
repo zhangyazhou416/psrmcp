@@ -236,12 +236,33 @@ class ToolRegistry:
                             "severity": "notice",
                         })
 
+            # machine-readable process directory: agents quote structured
+            # fields far more reliably than a text note at the response tail
+            sc = out.structured_content
+            if isinstance(sc, dict) and "process_dir" not in sc:
+                plog = getattr(self.ctx, "process_log", None)
+                proot = getattr(plog, "root", None)
+                if proot is not None:
+                    sc["process_dir"] = str(proot)
+
+            # response-facing repro: rewrite workspace store/tmp paths to the
+            # process directory's readable symlinks (process.jsonl and
+            # reproduction.sh keep their own forms; only this text is rewritten)
+            repro_cmds = cmds
+            plog = getattr(self.ctx, "process_log", None)
+            hum = getattr(plog, "humanize_commands", None) if plog is not None else None
+            if repro_cmds and callable(hum):
+                try:
+                    repro_cmds = hum(repro_cmds)
+                except Exception:  # noqa: BLE001
+                    log.debug("repro path rewrite failed", exc_info=True)
+
             if text and detail == "full":
                 # full: per-call flow diagram, reproduction commands, the
                 # cumulative step list and the process-files note
                 text = (text + f"\n\n**{flow.get_text('call_heading', lang)}**\n\n" + diagram
                         + "\n\n" + flow.reproduction_block(
-                            cmds, self.ctx.ws.root, tool=name, accepted=accepted, lang=lang))
+                            repro_cmds, self.ctx.ws.root, tool=name, accepted=accepted, lang=lang))
                 steps = flow.steps_diagram(self.ctx.flow_log, lang=lang)
                 if steps:
                     text += f"\n\n**{flow.get_text('steps_heading', lang)}**\n\n" + steps
@@ -252,7 +273,7 @@ class ToolRegistry:
                 # compact (default): payload + the exact commands that ran.
                 # The diagrams and the cumulative step list stay available in
                 # pulsar://calls and the process directory (path: session_summary).
-                repro = flow.reproduction_block(cmds, self.ctx.ws.root, tool=name,
+                repro = flow.reproduction_block(repro_cmds, self.ctx.ws.root, tool=name,
                                                  accepted=accepted, lang=lang)
                 if repro:
                     out.content[0].text = text + "\n\n" + repro
