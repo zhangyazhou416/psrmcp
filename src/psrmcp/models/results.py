@@ -1782,7 +1782,8 @@ class SearchModeProcessResult(ToolResult):
 
 
 class ProcessDirNewResult(ToolResult):
-    """process_dir_new: journal rotated into a fresh per-session directory."""
+    """process_dir_new: journal rotated into a fresh session sub-layer inside
+    the current dataset's process directory."""
     previous_dir: str | None = None
     process_dir: str | None = None
     reason: str = ""

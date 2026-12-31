@@ -230,9 +230,10 @@ class ToolRegistry:
                     if isinstance(wl, list):
                         wl.append({
                             "code": "W_PROCESS_DATA_CHANGE",
-                            "message": "dataset change detected; ask the user whether to keep "
-                                       "the current process directory or start a new one "
-                                       "(process_dir_new)",
+                            "message": "dataset switch detected; process records moved to the new "
+                                       "dataset's directory automatically (informational — relay "
+                                       "it; process_dir_new starts a fresh sub-directory for the "
+                                       "same dataset)",
                             "severity": "notice",
                         })
 

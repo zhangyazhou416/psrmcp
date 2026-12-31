@@ -217,9 +217,9 @@ def _init_config_template() -> str:
         [server]
         transport = "stdio"
         workspace = "~/.psrmcp/workspace"
-        process_dir = "processed"   # relative -> processed_<YYYYMMDD-HHMMSS>_<sid>/ in the workspace; absolute exact; "" disables
-        process_dir_unique = true   # suffix relative process_dir per session so groups never mix
-        process_dir_reuse_s = 21600 # adopt the newest processed_* dir written within this window (MCP restarts/subagents keep one dir); 0 disables
+        process_dir = "processed"   # process records root: processed/<dataset-code>_<name>/<session>/ (one tree per dataset); "" disables
+        process_dir_unique = true   # dataset-keyed dirs + auto-switch on dataset change; false = one exact shared dir
+        process_dir_reuse_s = 21600 # adopt the newest session sub-layer of the same dataset within this window (MCP restarts/subagents keep one dir); 0 disables
         long_job_threshold_s = 30
         job_timeout_s = 7200
         max_concurrent_jobs = 2

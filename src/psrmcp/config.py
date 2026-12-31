@@ -20,9 +20,9 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     workspace: Path = Path("~/.psrmcp/workspace")
-    process_dir: str = "processed"  # relative to workspace root; absolute exact; "" disables
-    process_dir_unique: bool = True  # relative process_dir gets a per-session suffix (processed_<time>_<sid>)
-    process_dir_reuse_s: float = 21600.0  # adopt the newest processed_<...> dir written within this window (server restarts/subagents keep one dir); 0 disables
+    process_dir: str = "processed"  # relative to workspace root: keyed tree processed/<dataset-code>_<name>/<session>/; absolute: base dir for the same tree; "" disables
+    process_dir_unique: bool = True  # dataset-keyed process dirs (one tree per dataset, auto-switch on dataset change); false = one exact shared dir
+    process_dir_reuse_s: float = 21600.0  # adopt the newest session sub-layer of the SAME dataset written within this window (server restarts/subagents keep one dir); 0 disables
     long_job_threshold_s: float = 30.0
     job_timeout_s: float = 7200.0
     max_concurrent_jobs: int = 2

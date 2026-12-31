@@ -458,9 +458,9 @@ $WORKSPACE/
 [server]
 transport = "stdio"          # stdio | streamable-http
 workspace = "~/.psrmcp/workspace"
-process_dir = "processed"   # relative gets a per-session suffix: processed_<YYYYMMDD-HHMMSS>_<sid>/ inside the workspace ([server] workspace); absolute exact; "" disables
-process_dir_unique = true   # set false to keep the exact relative directory name
-process_dir_reuse_s = 21600 # adopt the newest processed_* dir written within this window (MCP restarts/subagents keep one dir); 0 disables
+process_dir = "processed"   # process records root: processed/<dataset-code>_<name>/<session>/ inside the workspace ([server] workspace); "" disables
+process_dir_unique = true   # dataset-keyed dirs + auto-switch on dataset change; false keeps one exact shared dir
+process_dir_reuse_s = 21600 # adopt the newest session sub-layer of the same dataset written within this window (MCP restarts/subagents keep one dir); 0 disables
 long_job_threshold_s = 30
 job_timeout_s = 7200
 max_concurrent_jobs = 2

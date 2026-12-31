@@ -6553,7 +6553,7 @@ MCP `tools/call` 返回：
 
 ### 5.53 `process_dir_new`
 
-- **用途**：为后续工具调用新建一个全新的会话过程目录（`<workspace>/processed_<...>`），原目录保持不动。在用户确认数据集变化（响应标记 `W_PROCESS_DATA_CHANGE`）或明确要求分开记录时调用。
+- **用途**：在当前数据集的过程目录（`processed/<数据集编码>_<名称>/<会话>_<n>`）内为后续工具调用新建一个全新的会话子层，原子层保持不动。数据集切换是自动的（响应标记 `W_PROCESS_DATA_CHANGE`）；仅在用户明确要求为重跑分开记录时调用。
 - **输入**：`reason`（可选，记录到过程日志）
 - **输出**：`previous_dir`、`process_dir`、`reason`、`note`、`duration_s`、`warnings`
 - **说明**：过程日志关闭（`process_dir = ""`）或 `process_dir_unique=false` 保持固定目录时为空操作；`reason` 会作为上下文写入原目录的日志。

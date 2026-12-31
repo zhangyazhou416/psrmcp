@@ -38,10 +38,11 @@ def register(reg: ToolRegistry) -> None:
         ToolSpec(
             name="process_dir_new",
             description=(
-                "Start a fresh per-session process directory (<workspace>/processed_<...>) for subsequent "
-                "tool calls, leaving the previous one untouched. Call it when the user confirms a dataset "
-                "change (responses flag W_PROCESS_DATA_CHANGE) or explicitly asks to separate the "
-                "process records."
+                "Start a fresh session sub-layer inside the current dataset's process directory "
+                "(processed/<dataset-code>_<name>/<session>_<n>) for subsequent tool calls, leaving "
+                "the previous one untouched. Dataset switches are automatic (responses flag "
+                "W_PROCESS_DATA_CHANGE); call this only when the user explicitly asks to separate "
+                "the process records of a rerun."
             ),
             input_model=ProcessDirNewInput,
             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),

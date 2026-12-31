@@ -267,17 +267,22 @@ one metadata/RFI scan) execute directly without planning.
 narrate each step: before every tool call give the step number/total, purpose
 and expected output; after the response summarize what happened and what is
 next. Do not run several state-changing tools in a silent batch. psrmcp
-automatically writes a human-readable process directory (default unique `processed_<timestamp>_<sid>/` in
-the workspace (`[server] workspace`); config
-`[server] process_dir`: relative resolves there, absolute overrides, empty disables) after
+automatically writes a human-readable process directory keyed by dataset
+(`processed/<dataset-code>_<name>/<session>/` in the workspace
+(`[server] workspace`); config
+`[server] process_dir`: relative resolves there, absolute is the base dir, empty disables) after
 every tool call: `summary.md` (structure, per-step explanations, final summary,
 reproduction commands), `structure.md`, `process.jsonl`, `steps/NNN_<tool>.md`,
 `scripts/NNN_<stage>.py` + `scripts/run_flow.py` (per-stage reproducible Python
 scripts), `artifacts/` symlinks (readable filenames), `work/` temp symlinks and
-`reproduction.sh`. When a response carries `W_PROCESS_DATA_CHANGE` (this call's data
-directory is unrelated to what the current process directory has recorded), ask the
-user whether to keep writing to the current directory or start a fresh one via
-`process_dir_new` before continuing. Relay the summary.md
+`reproduction.sh`. Each dataset gets its own `<dataset-code>_<name>/` tree
+(siblings AND nested sub-directories are separate datasets); when a call
+references a different dataset the journal switches automatically and the
+response carries `W_PROCESS_DATA_CHANGE` (informational: relay it, no user
+confirmation needed). Calls that only reference artifacts inherit the
+producing dataset's directory. `process_dir_new` starts a fresh session
+sub-layer inside the current dataset's directory (manual, for a clean rerun).
+Relay the summary.md
 path; at the end include the final summary and reproduction commands in the
 reply. Prefer parallel execution for independent items in a plan (workflow_run
 `foreach` with `parallel=true` + `max_concurrency`, and optional per-item

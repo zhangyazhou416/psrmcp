@@ -1,25 +1,41 @@
-"""Human-readable process directory journal (default <workspace>/processed_<session>/).
+"""Human-readable process directory journal (dataset-keyed).
 
-Every top-level tool call is recorded and mirrored to a process directory in
-the workspace root ([server] workspace; configurable via [server] process_dir:
-relative resolves there, absolute is used as-is, empty disables it). A
-sibling directory written inside `[server] process_dir_reuse_s` is adopted
+Every top-level tool call is recorded and mirrored to a process directory
+under `[server] process_dir` (relative resolves inside `[server] workspace`,
+absolute is used as-is, empty disables it). With `process_dir_unique=true`
+(the default) the layout is keyed by dataset, so two datasets processed in
+one conversation can never mix:
+
+    <process_dir>/                     e.g. <workspace>/processed/
+      <code>_<dataset_name>/           one tree per dataset (code = sha256 of
+        |                              the dataset's path relative to its read
+        |                              root, first 6 hex chars — derived, not
+        |                              stored, stable across conversations)
+        <session_marker>/              one sub-layer per server session
+          summary.md      overall report: structure, step log, final summary,
+                          reproduction commands
+          structure.md    data/product structure: artifact parent-child tree
+                          and output symlinks
+          process.jsonl   one machine-readable JSON object per tool call
+          reproduction.sh accumulated executable shell commands
+          scripts/        per-stage reproducible Python scripts + run_flow.py
+          steps/01_<tool>.md per-step explanation, parameters, commands, outputs
+          artifacts/      symlinks to produced workspace artifacts + index.md
+
+A session sub-layer written inside `[server] process_dir_reuse_s` is adopted
 instead of creating a new one, so MCP server restarts / subagents within one
-conversation keep the same directory (records continue from process.jsonl).
-When a call's inferred data directory is unrelated to everything recorded so
-far, a one-shot notice asks the agent to confirm with the user whether to
-keep writing here or start a new directory (`process_dir_new`). Layout:
+conversation keep the same sub-layer (records continue from process.jsonl).
+Re-entering a dataset inside one session reuses that session's sub-layer.
 
-    processed/
-      summary.md        overall report: structure, step log, final summary,
-                        reproduction commands
-      structure.md      data/product structure: artifact parent-child tree
-                        and output symlinks
-      process.jsonl     one machine-readable JSON object per tool call
-      reproduction.sh   accumulated executable shell commands
-      scripts/          per-stage reproducible Python scripts + run_flow.py
-      steps/01_<tool>.md per-step explanation, parameters, commands, outputs
-      artifacts/        symlinks to produced workspace artifacts + index.md
+When a call references a different dataset — siblings AND nested
+sub-directories are separate datasets — the journal switches automatically
+to that dataset's directory and attaches a one-shot notice to the response.
+Calls that only reference artifacts (`art_*`) inherit the dataset of the
+conversation that produced them (sidecar `<process_dir>/.dataset_map.json`),
+so re-processing a product lands in the producing dataset's directory.
+
+With `process_dir_unique=false` (or an absolute `process_dir`) keying is
+disabled: one exact directory is used (legacy behaviour).
 
 The journal is best-effort decoration for visibility/auditing; a write error
 must never fail a tool call.
@@ -28,6 +44,7 @@ must never fail a tool call.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -98,8 +115,8 @@ _TEXTS: dict[str, dict[str, str]] = {
         "status_table": "已完成 {ok}，失败 {failed}，执行中 {running}，共 {n} 步",
         "current": "当前活动",
         "submitted_job": "已提交为后台任务 `{job}`（完成后由后续 job_get 汇报命令与结果）",
-        "data_change": "⚠️ **数据集变化**：本次调用处理的数据目录 `{current}` 与当前过程目录 `{dir}` 已记录的数据目录不同（此前：{known}）。\n"
-                       "请先向用户确认：继续写入当前过程目录，还是新建目录（用户同意后调用 `process_dir_new` 再继续处理）。",
+        "dataset_switch": "🔄 **数据集已切换**：本次调用的数据属于数据集 `{name}`，处理记录已自动写入新目录 `{dir}`（此前：`{previous}`）。\n"
+                          "如需为同一数据集另起一份独立记录，可调用 `process_dir_new`。",
     },
     "en": {
         "doc_title": "psrmcp process record",
@@ -156,10 +173,9 @@ _TEXTS: dict[str, dict[str, str]] = {
         "status_table": "{ok} done, {failed} failed, {running} running, {n} steps total",
         "current": "Current activity",
         "submitted_job": "Submitted as background job `{job}` (commands and result are reported by the following job_get)",
-        "data_change": "⚠️ **Dataset change**: this call's data directory `{current}` differs from what the "
-                       "process directory `{dir}` has recorded (previously: {known}).\n"
-                       "Ask the user first: keep writing to the current process directory, or start a new "
-                       "one (after confirmation call `process_dir_new`, then continue processing).",
+        "dataset_switch": "🔄 **Dataset switched**: this call's data belongs to dataset `{name}`; process records "
+                          "now go to `{dir}` (previously: `{previous}`).\n"
+                          "To start a separate record directory for the same dataset, call `process_dir_new`.",
     },
 }
 
@@ -296,7 +312,8 @@ def _first_sentence(text: str, limit: int = 220) -> str:
 
 
 class ProcessJournal:
-    """Maintains ./processed/ files for the current server session."""
+    """Maintains the human-readable process directory tree for the current
+    server session (dataset-keyed when unique=true, one exact dir otherwise)."""
 
     def __init__(self, configured_dir: str | Path, *, workspace_root: Path,
                  session_id: str, data_roots: list[Path] | None = None,
@@ -307,8 +324,6 @@ class ProcessJournal:
         self.root: Path | None = None
         self.unique = bool(unique)
         self.reuse_window_s = float(reuse_window_s or 0.0)
-        self._unique_dir: Path | None = None
-        self._skip_reuse = False
         self.session_id = session_id
         self.data_roots = [Path(r).expanduser().resolve() for r in (data_roots or [])]
         self.workspace_root = workspace_root
@@ -321,23 +336,38 @@ class ProcessJournal:
         self._dirs_ready = False
         self._last_progress_flush = 0.0
         self._job_records: dict[str, dict[str, Any]] = {}
-        # dataset tracking for the data-change confirmation
-        self.data_dirs: list[str] = []
-        # artifact ids committed before this journal segment began (rotate /
-        # process_dir_new): excluded so every processed_xxx dir mirrors only
-        # its own segment's outputs
-        self._foreign_artifacts: set[str] = set()
+        # keyed mode state (unique=true): dataset routing
+        self._dataset: tuple[str, str] | None = None        # (code, name) open now
+        self._sublayers: dict[tuple[str, str], Path] = {}   # dataset key -> session sub-layer
+        # artifact id -> process dir that produced it: a directory mirrors
+        # only artifacts born in it (survives dataset switches in both
+        # directions, unlike a per-rotation "foreign" blacklist)
+        self._art_homes: dict[str, str] = {}
+        # artifact id -> {"code","name"} sidecar across server sessions:
+        # lets art_*-only calls inherit the producing dataset's directory
+        self._dataset_map: dict[str, dict[str, str]] | None = None
         self._pending_change: dict[str, Any] | None = None
-        self._last_asked_dir = ""
         self._adopted = False
-        if self.configured_dir.is_absolute():
-            self.root = self._maybe_unique(self.configured_dir.resolve())
+        if self.configured_dir.is_absolute() and not self.unique:
+            # legacy exact-directory mode: eager, shared by every session
+            self.root = self.configured_dir.resolve()
             self._adopt_existing_dir()
         self._relative_dir = (None if self.configured_dir.is_absolute()
                               else self.configured_dir)
 
+    # -- dataset keying (unique=true) -----------------------------------------
+
+    _DATASET_NAME_MAX = 40
+
+    def _keyed_base(self) -> Path:
+        """Base directory holding the per-dataset trees: configured_dir,
+        resolved against the workspace when given relative."""
+        if self.configured_dir.is_absolute():
+            return self.configured_dir
+        return (self.workspace_root / self.configured_dir).resolve()
+
     def _session_marker(self) -> str:
-        """Readable per-session directory suffix: YYYYMMDD-HHMMSS_<sid4>."""
+        """Readable per-session sub-layer name: YYYYMMDD-HHMMSS_<sid4>."""
         sid = str(self.session_id or "")
         m = re.match(r"^ses_(\d{8})T(\d{6})_([0-9A-Za-z]+)$", sid)
         if m:
@@ -345,50 +375,195 @@ class ProcessJournal:
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", sid).strip("-")
         return cleaned or time.strftime("%Y%m%d-%H%M%S")
 
-    def _maybe_unique(self, base: Path) -> Path:
-        """Relative process_dir with process_dir_unique=true becomes
-        <base>_<session marker> so concurrent/multiple processing sessions do
-        not mix their reports. A sibling written inside reuse_window_s is
-        adopted instead, so MCP server restarts / subagents within one
-        conversation keep the same process directory."""
-        if not self.unique:
-            return base
-        if (not self._skip_reuse and self._unique_dir is not None
-                and self._unique_dir.parent == base.parent):
-            return self._unique_dir
-        reusable = self._recent_active_sibling(base)
-        if reusable is not None:
-            self._unique_dir = reusable
-            return reusable
-        marker = self._session_marker()
-        candidate = base.with_name(f"{base.name}_{marker}")
-        n = 2
-        while candidate.exists():
-            candidate = base.with_name(f"{base.name}_{marker}_{n}")
-            n += 1
-        self._unique_dir = candidate
-        return candidate
+    def _dataset_key(self, data_dir: Path | None) -> tuple[str, str] | None:
+        """(code, name) for an inferred data directory: code = first 6 hex of
+        sha256 over the dataset's position relative to its containing read
+        root (absolute path when outside every root). Derived, never stored:
+        deterministic across conversations, restarts and parallel servers.
+        Every inferred directory — sibling or nested — is its own dataset."""
+        if data_dir is None:
+            return None
+        d = Path(data_dir)
+        anchor = str(d)
+        name = d.name or "dataset"
+        for root in self.data_roots:
+            try:
+                if d == root:
+                    rel = "."
+                elif d.is_relative_to(root):
+                    rel = d.relative_to(root).as_posix()
+                else:
+                    continue
+            except (ValueError, OSError):
+                continue
+            anchor = f"{root.name}:{rel}"
+            name = root.name if rel == "." else d.name
+            break
+        code = hashlib.sha256(anchor.encode("utf-8", "surrogatepass")).hexdigest()[:6]
+        clean = re.sub(r"[^A-Za-z0-9._+-]+", "_", name).strip("._") or "dataset"
+        return code, clean[: self._DATASET_NAME_MAX]
 
-    def _recent_active_sibling(self, base: Path) -> Path | None:
-        """Newest <base>_* sibling directory with activity inside the reuse
-        window, or None (disabled / everything stale)."""
-        if self.reuse_window_s <= 0 or self._skip_reuse:
+    # -- artifact dataset inheritance (art_* inputs) ---------------------------
+
+    def _dataset_map_path(self) -> Path:
+        return self._keyed_base() / ".dataset_map.json"
+
+    def _load_dataset_map(self) -> dict[str, dict[str, str]]:
+        if self._dataset_map is None:
+            self._dataset_map = {}
+            try:
+                data = json.loads(
+                    self._dataset_map_path().read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self._dataset_map = {
+                        k: v for k, v in data.items()
+                        if isinstance(v, dict) and v.get("code") and v.get("name")}
+            except (OSError, ValueError):
+                pass
+        return self._dataset_map
+
+    def _remember_artifact_dataset(self, aids: list[str]) -> None:
+        """Record which dataset the artifacts produced by this call belong to,
+        so later art_*-only calls (this or any future conversation) route back
+        to the same dataset directory."""
+        if not self.unique or self._dataset is None or not aids:
+            return
+        entry = {"code": self._dataset[0], "name": self._dataset[1]}
+        m = self._load_dataset_map()
+        changed = any(m.get(a) != entry for a in aids)
+        if not changed:
+            return
+        for a in aids:
+            m[a] = entry
+        if len(m) > 20000:  # cap: drop oldest entries first
+            for k in list(m)[: len(m) - 20000]:
+                m.pop(k, None)
+        # merge with concurrent writers before replacing the file
+        merged: dict[str, dict[str, str]] = {}
+        try:
+            data = json.loads(self._dataset_map_path().read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                merged = data
+        except (OSError, ValueError):
+            pass
+        merged.update(m)
+        try:
+            self._dataset_map_path().parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._dataset_map_path().with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._dataset_map_path())
+        except OSError:
+            return
+
+    def _key_from_artifacts(self, arguments: dict[str, Any] | None) -> tuple[str, str] | None:
+        """Dataset key inherited from art_* references in this call's
+        arguments (sidecar lookup). Used only when the call names no path;
+        ambiguous (several datasets) or unknown artifacts return None and the
+        call stays in the current directory."""
+        if not self.unique:
+            return None
+        refs: list[Any] = []
+        self._collect_path_values(arguments or {}, refs)
+        keys: set[tuple[str, str]] = set()
+        for value in refs:
+            for ref in self._flatten_strings(value):
+                if isinstance(ref, str) and ref.startswith("art_"):
+                    entry = self._load_dataset_map().get(ref)
+                    if entry:
+                        keys.add((str(entry["code"]), str(entry["name"])))
+        if len(keys) == 1:
+            return next(iter(keys))
+        return None
+
+    # -- dataset directory opening / switching ---------------------------------
+
+    def _recent_sublayer(self, dataset_dir: Path) -> Path | None:
+        """Newest session sub-layer of this dataset directory with activity
+        inside the reuse window (server restarts / subagents adopt it), or
+        None (disabled / everything stale)."""
+        if self.reuse_window_s <= 0:
             return None
         newest: Path | None = None
         newest_mtime = 0.0
         try:
-            siblings = list(base.parent.glob(base.name + "_*"))
+            subs = [p for p in dataset_dir.iterdir() if p.is_dir()]
         except OSError:
             return None
-        for d in siblings:
-            if not d.is_dir():
-                continue
+        for d in subs:
             mtime = self._dir_activity(d)
             if mtime > newest_mtime:
                 newest_mtime, newest = mtime, d
         if newest is not None and newest_mtime > 0.0 and (time.time() - newest_mtime) <= self.reuse_window_s:
             return newest
         return None
+
+    def _sublayer_for(self, key: tuple[str, str]) -> Path:
+        """Session sub-layer directory for a dataset: this session's marker
+        dir when it exists (re-entry), else the newest active sub-layer
+        (restart adoption), else a fresh one."""
+        cached = self._sublayers.get(key)
+        if cached is not None:
+            return cached
+        dataset_dir = self._keyed_base() / f"{key[0]}_{key[1]}"
+        candidate = dataset_dir / self._session_marker()
+        if not candidate.is_dir():
+            adopted = self._recent_sublayer(dataset_dir)
+            if adopted is not None:
+                candidate = adopted
+        self._sublayers[key] = candidate
+        return candidate
+
+    def _open_dataset(self, key: tuple[str, str], *, reason: str = "") -> None:
+        """Enter (first reference) or switch to a dataset's directory:
+        records restart there (continuing from its process.jsonl when the
+        sub-layer already exists) and artifacts stay home in their own
+        directory."""
+        previous = str(self.root) if self.root is not None else ""
+        if self.root is not None:
+            for a in self._all_artifacts():
+                if a.get("artifact_id"):
+                    self._art_homes.setdefault(a["artifact_id"], previous)
+            self.flush()
+        self.records = []
+        self._running = None
+        self._next_step = 1
+        self._dirs_ready = False
+        self._dataset = key
+        self._adopted = False
+        self.root = self._sublayer_for(key)
+        self._adopt_existing_dir()
+        self.flush()
+        if previous and reason:
+            self._pending_change = {
+                "previous": previous,
+                "dir": str(self.root),
+                "name": key[1],
+            }
+
+    def _sync_dataset(self, arguments: dict[str, Any] | None, *,
+                      allow_switch: bool = True) -> Path | None:
+        """Route this call to the right process directory and return the
+        inferred data directory (used to tag the record).
+
+        Keyed mode (unique=true): paths decide — every inferred data
+        directory is a dataset (nested ones included) —, art_*-only calls
+        inherit the producing dataset, calls without any reference stay in
+        the open dataset's directory. Legacy mode (unique=false): one exact
+        directory for everything."""
+        data_dir = self.infer_data_dir(arguments)
+        if not self.unique:
+            self._resolve_root(arguments)
+            return data_dir
+        key = self._dataset_key(data_dir)
+        if key is None:
+            key = self._key_from_artifacts(arguments)
+        if key is None:
+            return data_dir
+        if self._dataset is None or self.root is None:
+            self._open_dataset(key)
+        elif allow_switch and key != self._dataset:
+            self._open_dataset(key, reason="dataset change")
+        return data_dir
 
     @staticmethod
     def _dir_activity(d: Path) -> float:
@@ -407,8 +582,7 @@ class ProcessJournal:
     def _adopt_existing_dir(self) -> None:
         """Continuity for an adopted (reused / pre-existing) directory: reload
         the previous process.jsonl records so step numbering and summary.md
-        continue instead of silently resetting, and restore the recorded data
-        directories for the data-change confirmation."""
+        continue instead of silently resetting."""
         if self._adopted or self.root is None:
             return
         self._adopted = True
@@ -437,125 +611,44 @@ class ProcessJournal:
             self._next_step = max(int(r["step"]) for r in loaded) + 1
         except ValueError:
             self._next_step = len(loaded) + 1
-        for r in loaded:
-            d = r.get("data_dir")
-            if isinstance(d, str) and d:
-                self._remember_data_dir(d)
 
-    # -- dataset-change confirmation -----------------------------------------
-
-    def _remember_data_dir(self, d: str) -> None:
-        """Track the most specific (leaf) data directories seen.
-
-        Ancestor directories are never recorded and strict ancestors of a
-        new directory are pruned: ``infer_data_dir`` often returns a common
-        parent (e.g. the data root), and once that was recorded every
-        sibling dataset under the same root would look "related" — exactly
-        the switch this check must catch."""
-        cur = Path(d)
-        for k in self.data_dirs:
-            try:
-                if Path(k).is_relative_to(cur):
-                    return  # known dir is inside cur: keep the specific leaf
-            except (ValueError, OSError):
-                continue
-        kept = [k for k in self.data_dirs
-                if not self._strict_inside(cur, Path(k))]
-        kept.append(d)
-        self.data_dirs = kept[-32:]
-
-    @staticmethod
-    def _strict_inside(a: Path, b: Path) -> bool:
-        """True when a is strictly inside b (not equal)."""
-        try:
-            return a != b and a.is_relative_to(b)
-        except (ValueError, OSError):
-            return False
-
-    @staticmethod
-    def _related_dirs(a: Path, b: Path) -> bool:
-        try:
-            return a.is_relative_to(b) or b.is_relative_to(a)
-        except (ValueError, OSError):
-            return False
-
-    def _check_data_change(self, arguments: dict[str, Any] | None) -> Path | None:
-        """Infer this call's data directory and compare it with what the
-        journal has recorded. An unrelated directory arms a one-shot notice
-        (take_data_change_notice) so the agent can ask the user whether to
-        keep writing to the current process directory or start a new one.
-        The ask fires on the first call that references the new dataset —
-        read-only analysis included, so switching datasets inside one
-        conversation is noticed at plan/inspect time, before any run.
-        Returns the inferred directory (also used to tag the record)."""
-        current = self.infer_data_dir(arguments)
-        if current is None or self.root is None:
-            return current
-        cur = str(current)
-        if self._pending_change is None:
-            # Same dataset = this call's directory equals a known leaf, or
-            # spans one (batch over a parent). A directory strictly INSIDE a
-            # known leaf is a NEW (sub-)dataset: loose files in the data root
-            # followed by a fresh per-source subdirectory is exactly the
-            # switch this check must catch, so it fires the ask.
-            related = any(
-                Path(cur) == Path(k) or self._strict_inside(Path(k), Path(cur))
-                for k in self.data_dirs)
-            if self.data_dirs and not related and cur != self._last_asked_dir:
-                self._pending_change = {
-                    "current": cur,
-                    "known": list(self.data_dirs),
-                    "dir": str(self.root),
-                }
-                return current
-            self._remember_data_dir(cur)
-        return current
+    # -- dataset-switch notice -------------------------------------------------
 
     def take_data_change_notice(self) -> str | None:
-        """Consume the pending dataset-change notice (one ask per dataset)."""
+        """Consume the pending dataset-switch notice (one notice per switch)."""
         info = self._pending_change
         if not info:
             return None
         self._pending_change = None
-        self._last_asked_dir = str(info.get("current") or "")
-        known = ", ".join(f"`{k}`" for k in info["known"][:3])
-        if len(info["known"]) > 3:
-            known += ", ..."
-        return self._t("data_change", current=info["current"],
-                       dir=info["dir"], known=known or "—")
+        return self._t("dataset_switch", name=info.get("name") or "dataset",
+                       dir=info.get("dir") or "", previous=info.get("previous") or "")
 
     def rotate(self, reason: str = "") -> dict[str, Any] | None:
-        """Start a fresh unique process directory (user-confirmed dataset
-        switch or explicit request). Journal records restart in the new
-        directory; the previous one is left untouched. Returns
-        {previous_dir, process_dir, reason} or None when the journal is
-        disabled or process_dir_unique=false keeps the exact directory."""
+        """Manual process_dir_new: start a fresh session sub-layer inside the
+        current dataset's directory (records restart; the previous sub-layer
+        is left untouched). Returns {previous_dir, process_dir, reason} or
+        None when the journal is disabled, not keyed, or no dataset is open."""
         try:
-            if self.root is None or not self.unique:
+            if self.root is None or not self.unique or self._dataset is None:
                 return None
-            # everything committed so far belongs to the previous segment:
-            # the new directory must not mirror it
-            self._foreign_artifacts |= {
-                a["artifact_id"] for a in self._all_artifacts()
-                if a.get("artifact_id")}
             previous = str(self.root)
-            if self.configured_dir.is_absolute():
-                base = self.configured_dir.resolve()
-            else:
-                base = self.root.parent / str(self._relative_dir)
+            for a in self._all_artifacts():
+                if a.get("artifact_id"):
+                    self._art_homes.setdefault(a["artifact_id"], previous)
             self.records = []
             self._running = None
             self._next_step = 1
             self._dirs_ready = False
-            self.data_dirs = []
-            self._pending_change = None
-            self._last_asked_dir = ""
-            self._unique_dir = None
-            self._skip_reuse = True
-            try:
-                self.root = self._maybe_unique(base)
-            finally:
-                self._skip_reuse = False
+            self._adopted = False
+            dataset_dir = self._keyed_base() / f"{self._dataset[0]}_{self._dataset[1]}"
+            marker = self._session_marker()
+            candidate = dataset_dir / f"{marker}_2"
+            n = 2
+            while candidate.exists():
+                n += 1
+                candidate = dataset_dir / f"{marker}_{n}"
+            self.root = candidate
+            self._sublayers[self._dataset] = candidate
             self.flush()
             return {"previous_dir": previous, "process_dir": str(self.root),
                     "reason": str(reason or "")}
@@ -689,13 +782,21 @@ class ProcessJournal:
             return dirs[0]
 
     def _resolve_root(self, arguments: dict[str, Any] | None) -> None:
+        """Legacy mode (unique=false): one exact directory. Absolute
+        configured dir is eager (records every call); relative resolves
+        against the workspace root on the first call that names data."""
         if self.root is not None:
+            return
+        if self.configured_dir.is_absolute():
+            self.root = self.configured_dir.resolve()
+            self._dirs_ready = False
+            self._adopt_existing_dir()
             return
         data_dir = self.infer_data_dir(arguments)
         if data_dir is None:
             return
         rel = self._relative_dir if self._relative_dir is not None else Path("processed")
-        self.root = self._maybe_unique((data_dir / rel).resolve())
+        self.root = (self.workspace_root / rel).resolve()
         self._dirs_ready = False
         self._adopt_existing_dir()
 
@@ -717,9 +818,8 @@ class ProcessJournal:
     def start(self, tool: str, arguments: dict[str, Any] | None, *,
               description: str = "") -> dict[str, Any] | None:
         try:
-            self._resolve_root(arguments)
+            data_dir = self._sync_dataset(arguments)
             self.ensure()
-            data_dir = self._check_data_change(arguments)
             rec = {
                 "step": self._next_step,
                 "tool": tool,
@@ -753,7 +853,7 @@ class ProcessJournal:
                error: dict[str, Any] | None, description: str = "",
                record: dict[str, Any] | None = None) -> None:
         try:
-            self._resolve_root(arguments)
+            data_dir = self._sync_dataset(arguments, allow_switch=False)
             self.ensure()
             rec = record if (record is not None and record.get("tool") == tool) else None
             if rec is None:
@@ -767,7 +867,7 @@ class ProcessJournal:
                     "started_at": _now(),
                     "finished_at": None,
                     "description": _first_sentence(description),
-                    "data_dir": None,
+                    "data_dir": str(data_dir) if data_dir is not None else None,
                     "arguments": arguments or {},
                     "summary": "",
                     "error": None,
@@ -827,6 +927,12 @@ class ProcessJournal:
                     rec["substeps"] = simple
             arts = flow.collect_artifacts(structured)
             rec["artifacts"] = [self._artifact_entry(a) for a in arts]
+            aids = [str(a["artifact_id"]) for a in rec["artifacts"]
+                    if a.get("artifact_id")]
+            if aids and self.root is not None:
+                for aid in aids:
+                    self._art_homes.setdefault(aid, str(self.root))
+            self._remember_artifact_dataset(aids)
             if self.root is not None:
                 self.flush()
         except Exception:  # noqa: BLE001
@@ -883,8 +989,13 @@ class ProcessJournal:
                 aid = a.get("artifact_id")
                 if aid and aid not in seen:
                     seen[aid] = dict(a)
+        # mirror only artifacts born in the open directory (or with unknown
+        # home, e.g. produced before the first dataset was opened)
+        if self.root is None:
+            return list(seen.values())
+        cur = str(self.root)
         return [a for a in seen.values()
-                if a.get("artifact_id") not in self._foreign_artifacts]
+                if self._art_homes.get(str(a.get("artifact_id") or ""), cur) == cur]
 
     def _artifact_tree(self) -> list[str]:
         arts = self._all_artifacts()

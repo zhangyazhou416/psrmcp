@@ -44,8 +44,9 @@ def build_context(cfg: Config) -> AppContext:
         pdir = Path(str(raw_process_dir)).expanduser()
         relative = not pdir.is_absolute()
         if relative:
-            # relative to the workspace root so every processed_<session> dir
-            # lives in one place instead of scattering across launch directories
+            # relative to the workspace root so the dataset-keyed
+            # processed/<code>_<name>/<session>/ tree lives in one place
+            # instead of scattering across launch directories
             pdir = (ws.root / pdir).resolve()
         unique = relative and bool(getattr(cfg.server, "process_dir_unique", True))
         process_log = ProcessJournal(

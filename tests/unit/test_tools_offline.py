@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -3428,8 +3429,9 @@ async def test_workflow_foreach_substeps_parallel(ctx, registry, tmp_path, monke
 
 
 async def test_process_journal_relative_dir_is_created_in_workspace(ctx, tmp_path, monkeypatch):
-    """Default process_dir='processed' (relative) is created inside the
-    configured workspace root, never in the launch/server/data directories."""
+    """Default process_dir='processed' (relative, keyed) is created inside the
+    configured workspace root as processed/<dataset-code>_<name>/<session>/,
+    never in the launch/server/data directories."""
     from psrmcp._context import build_context
     from psrmcp.config import load_config
     from psrmcp.server import build_registry
@@ -3460,16 +3462,23 @@ async def test_process_journal_relative_dir_is_created_in_workspace(ctx, tmp_pat
         "archive": "obs.ar", "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
     ws = tmp_path / "ws"
-    dirs = sorted(ws.glob("processed_*"))
-    assert len(dirs) == 1, [d.name for d in dirs]
-    root = dirs[0]
-    assert root.name.startswith("processed_")
+    processed = ws / "processed"
+    assert processed.is_dir()
+    dataset_dirs = [p for p in processed.iterdir() if p.is_dir()]
+    assert len(dataset_dirs) == 1, [p.name for p in dataset_dirs]
+    # dataset dir name: <6-hex code>_<sanitized name>, here the read root itself
+    dname = dataset_dirs[0].name
+    assert re.fullmatch(r"[0-9a-f]{6}_data", dname), dname
+    sessions = [p for p in dataset_dirs[0].iterdir() if p.is_dir()]
+    assert len(sessions) == 1, [p.name for p in sessions]
+    root = sessions[0]
     assert (root / "summary.md").is_file()
     assert str(root / "summary.md") in out.content[0].text
     assert not (launch_dir / "processed").exists()
     assert not (server_dir / "processed").exists()
     assert not (data / "processed").exists()
     assert not list(launch_dir.glob("processed_*"))
+    assert not list(ws.glob("processed_*"))
 
 async def test_process_journal_scripts_merge_key_steps_and_skip_read_only(ctx, registry, tmp_path, monkeypatch):
     """scripts/ contains only key processing steps, merged by consecutive tool
@@ -3717,125 +3726,179 @@ def test_process_journal_script_compresses_long_file_lists(tmp_path):
     assert not changed3 and out3[-3:] == files[:3]
 
 
-def test_process_journal_unique_relative_suffix(tmp_path):
-    """Relative process_dir with unique=True gets a per-session suffix marker
-    (processed_<YYYYMMDD-HHMMSS>_<sid4>) and never collides."""
+def _journal(tmp_path, sid="ses_20261227T115218_10696ad5", reuse=3600, roots=None):
     from psrmcp.process_log import ProcessJournal
 
-    j1 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                        session_id="ses_20261227T115218_10696ad5", unique=True)
-    assert j1.root is not None
-    assert j1.root.name == "processed_20261227-115218_1069"
-    j1.root.mkdir()
-    j2 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                        session_id="ses_20261227T115218_10696ad5", unique=True)
-    assert j2.root is not None
-    assert j2.root.name == "processed_20261227-115218_1069_2"
-    j3 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                        session_id="ses_20261227T115218_10696ad5", unique=False)
-    assert j3.root == (tmp_path / "processed").resolve()
+    return ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                          session_id=sid, unique=True,
+                          data_roots=roots or [],
+                          reuse_window_s=reuse)
 
 
-def test_process_journal_reuses_recent_sibling_dir(tmp_path):
-    """A processed_<...> sibling written within reuse_window_s is adopted by a
-    later journal instance (server restart keeps one conversation on one
-    directory, with record continuity); stale/disabled windows create a fresh
-    directory."""
+def test_process_journal_keyed_layout_per_dataset_and_session(tmp_path):
+    """unique=True keys the process directory by dataset:
+    <base>/<sha256-code>_<name>/<session-marker>/ — same dataset, same tree;
+    re-entry in one session reuses the session's sub-layer."""
+    data = tmp_path / "data" / "J0332+5434"
+    data.mkdir(parents=True)
+    (data / "a.ar").write_bytes(b"a")
+    j1 = _journal(tmp_path, roots=[tmp_path / "data"])
+    assert j1.root is None  # dormant until the first dataset reference
+    j1.start("dedisperse", {"archive": str(data / "a.ar")})
+    first = j1.root
+    assert first is not None
+    assert first.parent.parent == (tmp_path / "processed")
+    assert re.fullmatch(r"[0-9a-f]{6}_J0332\+5434", first.parent.name)
+    assert first.name == "20261227-115218_1069"
+    assert (first / "process.jsonl").is_file()
+
+    # same session re-enters the dataset: same sub-layer, records continue
+    j1.start("dedisperse", {"archive": str(data / "a.ar")})
+    assert j1.root == first
+    assert j1._next_step == 3
+
+    # a new session with the same dataset dir: own marker sub-layer
+    j2 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=0,
+                  roots=[tmp_path / "data"])
+    j2.start("dedisperse", {"archive": str(data / "a.ar")})
+    assert j2.root is not None and j2.root != first
+    assert j2.root.parent == first.parent
+    assert j2.root.name == "20261227-130000_9f2e"
+
+    # deterministic code: derived from the path relative to the read root
+    key = j2._dataset_key(data)
+    assert key is not None
+    assert re.fullmatch(r"[0-9a-f]{6}", key[0]) and key[1] == "J0332+5434"
+    assert key == j2._dataset_key(tmp_path / "data" / "J0332+5434")
+
+
+def test_process_journal_keyed_code_moves_with_read_root(tmp_path):
+    """The dataset code keys on the path relative to the read root, so a
+    data root that moves (same dir name) keeps the same dataset tree."""
+    j = _journal(tmp_path, reuse=0, roots=[tmp_path / "roots1" / "survey"])
+    d1 = tmp_path / "roots1" / "survey" / "J0437-4715"
+    d1.mkdir(parents=True)
+    (d1 / "a.ar").write_bytes(b"a")
+    d2 = tmp_path / "roots2" / "survey" / "J0437-4715"
+    d2.mkdir(parents=True)
+    (d2 / "a.ar").write_bytes(b"a")
+    j.start("dedisperse", {"archive": str(d1 / "a.ar")})
+    first = j.root
+    j2 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=0,
+                  roots=[tmp_path / "roots2" / "survey"])
+    j2.start("dedisperse", {"archive": str(d2 / "a.ar")})
+    assert j2.root is not None and first is not None
+    # same name+code (relative position "survey:J0437-4715"), different sub-layer
+    assert j2.root.parent.name == first.parent.name
+
+
+def test_process_journal_reuses_recent_session_sublayer(tmp_path):
+    """A session sub-layer written within reuse_window_s is adopted by a
+    later journal instance for the SAME dataset (server restart keeps one
+    conversation on one sub-layer, with record continuity); stale/disabled
+    windows create a fresh sub-layer."""
     import os as _os
     import time as _time
 
-    from psrmcp.process_log import ProcessJournal
-
-    base = tmp_path / "processed"
-    j1 = ProcessJournal(str(base), workspace_root=tmp_path,
-                        session_id="ses_20261227T115218_10696ad5", unique=True,
-                        reuse_window_s=3600)
-    j1.start("dedisperse", {"archive": "obs.ar"})
-    j1.finish("dedisperse", {"archive": "obs.ar"}, {}, ok=True, summary="ok",
-              commands=[], error=None)
+    data = tmp_path / "data" / "J0332+5434"
+    data.mkdir(parents=True)
+    (data / "a.ar").write_bytes(b"a")
+    j1 = _journal(tmp_path, reuse=3600, roots=[tmp_path / "data"])
+    j1.start("dedisperse", {"archive": str(data / "a.ar")})
+    j1.finish("dedisperse", {"archive": str(data / "a.ar")}, {}, ok=True,
+              summary="ok", commands=[], error=None)
     first = j1.root
     assert first is not None and first.is_dir()
     assert j1._next_step == 2
 
-    # a later server instance adopts the recent dir and continues its records
-    j2 = ProcessJournal(str(base), workspace_root=tmp_path,
-                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
-                        reuse_window_s=3600)
+    # a later server instance adopts the recent sub-layer of the same dataset
+    j2 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=3600,
+                  roots=[tmp_path / "data"])
+    j2.start("dedisperse", {"archive": str(data / "a.ar")})
     assert j2.root == first
-    assert len(j2.records) == 1
-    assert j2._next_step == 2
+    assert len(j2.records) == 2  # adopted record + the new running step
+    assert j2._next_step == 3
 
-    # window disabled -> fresh directory
-    j3 = ProcessJournal(str(base), workspace_root=tmp_path,
-                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
-                        reuse_window_s=0)
+    # window disabled -> fresh sub-layer
+    j3 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=0,
+                  roots=[tmp_path / "data"])
+    j3.start("dedisperse", {"archive": str(data / "a.ar")})
     assert j3.root != first
 
-    # stale activity -> fresh directory
+    # stale activity -> fresh sub-layer
     past = _time.time() - 7200
     _os.utime(first, (past, past))
     for child in first.iterdir():
         _os.utime(child, (past, past))
-    j4 = ProcessJournal(str(base), workspace_root=tmp_path,
-                        session_id="ses_20261227T130000_9f2e1a3b", unique=True,
-                        reuse_window_s=3600)
+    j4 = _journal(tmp_path, sid="ses_20261227T130000_9f2e1a3b", reuse=3600,
+                  roots=[tmp_path / "data"])
+    j4.start("dedisperse", {"archive": str(data / "a.ar")})
     assert j4.root != first
 
 
-def test_process_journal_data_change_notice(tmp_path):
-    """An unrelated dataset arms a one-shot notice telling the agent to ask
-    the user (keep the current process dir or process_dir_new)."""
-    from psrmcp.process_log import ProcessJournal
+def test_process_journal_auto_switches_dataset_with_notice(tmp_path):
+    """A call referencing a different dataset — sibling or nested — switches
+    the journal to that dataset's own directory automatically and arms a
+    one-shot notice; returning to the previous dataset switches back into
+    its session sub-layer. No ask, no mixing."""
+    root = tmp_path / "data"
+    ds1 = root / "J0332+5434"
+    ds1.mkdir(parents=True)
+    (ds1 / "a.ar").write_bytes(b"a")
+    ds2 = root / "J0437-4715"
+    ds2.mkdir(parents=True)
+    (ds2 / "b.ar").write_bytes(b"b")
+    sub = ds2 / "2026-06-25"
+    sub.mkdir()
+    (sub / "c.ar").write_bytes(b"c")
 
-    data_a = tmp_path / "A"
-    data_a.mkdir()
-    (data_a / "a.ar").write_bytes(b"a")
-    data_b = tmp_path / "B"
-    data_b.mkdir()
-    (data_b / "b.ar").write_bytes(b"b")
-
-    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                       session_id="ses_20261227T115218_10696ad5", unique=True,
-                       reuse_window_s=3600)
-    assert j.root is not None
-    assert j.take_data_change_notice() is None
-    j.start("dedisperse", {"archive": str(data_a / "a.ar")})
-    assert j.data_dirs == [str(data_a)]
-    assert j.take_data_change_notice() is None  # first dataset: baseline only
-    j.finish("dedisperse", {"archive": str(data_a / "a.ar")}, {}, ok=True,
+    j = _journal(tmp_path, reuse=0, roots=[root])
+    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
+    j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
              summary="ok", commands=[], error=None)
+    dir1 = j.root
+    assert dir1 is not None and dir1.parent.name.endswith("_J0332+5434")
+    assert j.take_data_change_notice() is None  # first dataset: baseline
+    assert len(j.records) == 1
 
-    j.start("dedisperse", {"archive": str(data_b / "b.ar")})
+    # sibling dataset: auto-switch + one-shot notice (own dataset tree)
+    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
+    dir2 = j.root
+    assert dir2 is not None and dir2.parent.name.endswith("_J0437-4715")
+    assert dir2 != dir1 and dir2.parent != dir1.parent
+    assert dir2.parent.parent == dir1.parent.parent
     notice = j.take_data_change_notice()
     assert notice is not None and "process_dir_new" in notice
-    assert j.take_data_change_notice() is None  # one-shot
-    j.finish("dedisperse", {"archive": str(data_b / "b.ar")}, {}, ok=True,
+    assert j.take_data_change_notice() is None  # one-shot per switch
+    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
              summary="ok", commands=[], error=None)
+    assert [r["tool"] for r in j.records] == ["dedisperse"]
 
-    # same dataset again: no re-ask
-    j.start("dedisperse", {"archive": str(data_b / "b.ar")})
+    # same dataset again: no re-notice
+    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
+    assert j.root == dir2
     assert j.take_data_change_notice() is None
-    j.finish("dedisperse", {"archive": str(data_b / "b.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
 
-    # a third dataset asks again
-    data_c = tmp_path / "C"
-    data_c.mkdir()
-    (data_c / "c.ar").write_bytes(b"c")
-    j.start("dedisperse", {"archive": str(data_c / "c.ar")})
+    # nested sub-directory is its own dataset: switches again
+    j.start("dedisperse", {"archive": str(sub / "c.ar")})
+    dir3 = j.root
+    assert dir3 is not None and dir3.parent.name.endswith("_2026-06-25")
     assert j.take_data_change_notice() is not None
-    j.finish("dedisperse", {"archive": str(data_c / "c.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
+
+    # back to ds1: re-enters ds1's session sub-layer, records continue there
+    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
+    assert j.root == dir1
+    assert [r["tool"] for r in j.records] == ["dedisperse", "dedisperse"]
+    assert j._next_step == 3
 
 
 def test_rotate_excludes_previous_segment_artifacts(tmp_path):
-    """A rotated process directory must not mirror artifacts committed before
-    the rotation: every processed_xxx dir holds only its own segment's
-    outputs (index.md, artifact symlinks, tree, repro aliases)."""
+    """A rotated (manual process_dir_new) process directory must not mirror
+    artifacts committed before the rotation; re-entering the original
+    sub-layer mirrors them again. Every sub-layer holds only its own
+    segment's outputs."""
     from datetime import datetime, timezone
     from types import SimpleNamespace
-
-    from psrmcp.process_log import ProcessJournal
 
     def _ref(aid: str):
         return SimpleNamespace(
@@ -3851,26 +3914,42 @@ def test_rotate_excludes_previous_segment_artifacts(tmp_path):
         def iter_index(self):
             return list(self.refs)
 
-    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                       session_id="ses_test", unique=True, reuse_window_s=3600)
+    data = tmp_path / "data" / "J0332+5434"
+    data.mkdir(parents=True)
+    (data / "a.ar").write_bytes(b"a")
+    j = _journal(tmp_path, reuse=0, roots=[tmp_path / "data"])
+    j.store = _Store([_ref("art_a")])
+    j.start("dedisperse", {"archive": str(data / "a.ar")})
     assert j.root is not None
-    store = _Store([_ref("art_a")])
-    j.store = store
     assert [a["artifact_id"] for a in j._all_artifacts()] == ["art_a"]
 
-    j.rotate("new dataset")
+    first = j.root
+    rot = j.rotate("fresh run")
+    assert rot is not None and rot["previous_dir"] == str(first)
+    assert j.root != first and j.root.parent == first.parent
+    store = j.store
     store.refs.append(_ref("art_b"))
     # art_a belongs to the previous segment and is no longer mirrored
     assert [a["artifact_id"] for a in j._all_artifacts()] == ["art_b"]
+    # the fresh sub-layer is now this session's home for the dataset
+    j._open_dataset(j._dataset)
+    assert j.root == Path(rot["process_dir"]) != first
+    assert [a["artifact_id"] for a in j._all_artifacts()] == ["art_b"]
+    # the previous sub-layer is left untouched (its step record survives)
+    import json as _json
+    recs = [_json.loads(line) for line in
+            (first / "process.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    assert [r["tool"] for r in recs] == ["dedisperse"]
 
 
 def test_response_repro_commands_use_process_dir_paths(tmp_path):
     """The 复现命令 block rewrites workspace artifact paths to the process
     directory's readable symlinks; the journal record keeps the raw path."""
-    from psrmcp.process_log import ProcessJournal
-
-    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                       session_id="ses_test", unique=True, reuse_window_s=3600)
+    data = tmp_path / "data" / "J0332+5434"
+    data.mkdir(parents=True)
+    (data / "a.ar").write_bytes(b"a")
+    j = _journal(tmp_path, reuse=0, roots=[tmp_path / "data"])
+    j.start("dedisperse", {"archive": str(data / "a.ar")})
     assert j.root is not None
     art_rel = "sessions/ses_test/artifacts/art_1/out.fits"
     art_abs = str(tmp_path / art_rel)
@@ -3886,118 +3965,70 @@ def test_response_repro_commands_use_process_dir_paths(tmp_path):
     assert rec["commands"][0]["argv"][-1] == art_abs
 
 
-def test_process_journal_sibling_dataset_under_same_root(tmp_path):
-    """Two datasets sharing one data root must still be told apart: the
-    common ancestor (data root) is never recorded, so starting a second
-    dataset in the same conversation arms the one-shot ask instead of
-    silently merging into the current process directory."""
+def test_process_journal_artifact_dataset_inheritance(tmp_path):
+    """art_*-only calls inherit the dataset of the conversation that produced
+    the artifact (sidecar .dataset_map.json), even in a brand-new journal
+    instance — processing a product lands in the producing dataset's
+    directory; ambiguous references stay put."""
     from psrmcp.process_log import ProcessJournal
 
-    root = tmp_path / "data"
-    ds1 = root / "J0332+5434"
-    ds1.mkdir(parents=True)
-    (ds1 / "a.ar").write_bytes(b"a")
-    ds2 = root / "J0437-4715"
-    ds2.mkdir(parents=True)
-    (ds2 / "b.ar").write_bytes(b"b")
-    (root / "root.ar").write_bytes(b"r")
+    data = tmp_path / "data" / "J0332+5434"
+    data.mkdir(parents=True)
+    (data / "a.ar").write_bytes(b"a")
 
-    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                       session_id="ses_20261227T115218_10696ad5", unique=True,
-                       reuse_window_s=3600)
-    assert j.root is not None
-    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
-    j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    assert j.data_dirs == [str(ds1)]
-    assert j.take_data_change_notice() is None
+    class _Store:
+        def __init__(self):
+            self.refs = {}
 
-    # a call whose inputs collapse to the common ancestor must not record
-    # the ancestor (it would make every sibling dataset look "related")
-    j.start("dedisperse", {"archive": str(root)})
-    j.finish("dedisperse", {"archive": str(root)}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    assert j.data_dirs == [str(ds1)]
-    assert j.take_data_change_notice() is None
+        def iter_index(self):
+            return list(self.refs.values())
 
-    # sibling dataset in the SAME root -> asks (previously silently merged)
-    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
-    notice = j.take_data_change_notice()
-    assert notice is not None and "process_dir_new" in notice
-    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
+    store = _Store()
 
-    # continuing in the same dir: one-shot passes, ds2 becomes a leaf too
-    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
-    assert j.take_data_change_notice() is None
-    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    assert j.data_dirs == [str(ds1), str(ds2)]
+    # conversation 1: fold dataset A, producing art_prod1
+    j1 = _journal(tmp_path, reuse=0, roots=[tmp_path / "data"])
+    j1.store = store
+    j1.start("dedisperse", {"archive": str(data / "a.ar")})
+    dir1 = j1.root
+    assert dir1 is not None
+    j1.finish("dedisperse", {"archive": str(data / "a.ar")},
+              {"artifacts": [{"artifact_id": "art_prod1", "kind": "archive",
+                              "format": "fits", "path": "sessions/x/artifacts/art_prod1/out.ar",
+                              "size_bytes": 1, "sha256": "", "parents": []}]},
+              ok=True, summary="ok", commands=[], error=None)
+    # sidecar records the mapping
+    sidecar = tmp_path / "processed" / ".dataset_map.json"
+    import json as _json
+    m = _json.loads(sidecar.read_text(encoding="utf-8"))
+    assert m["art_prod1"]["name"] == "J0332+5434"
 
-    # a directory strictly INSIDE a known leaf is a new (sub-)dataset: asks
-    # once (loose files in the root followed by a fresh per-source subdir is
-    # exactly a dataset switch), then proceeding learns it
-    sub = ds2 / "sub"
-    sub.mkdir()
-    (sub / "c.ar").write_bytes(b"c")
-    j.start("dedisperse", {"archive": str(sub / "c.ar")})
-    assert j.take_data_change_notice() is not None
-    j.finish("dedisperse", {"archive": str(sub / "c.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    j.start("dedisperse", {"archive": str(sub / "c.ar")})
-    assert j.take_data_change_notice() is None  # proceeding: no re-ask
-    j.finish("dedisperse", {"archive": str(sub / "c.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    # the sub leaf replaced its ancestor (ds2) in the leaf set
-    assert j.data_dirs == [str(ds1), str(sub)]
+    # conversation 2: process the product (art-only input) -> same dataset dir
+    j2 = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                        session_id="ses_20261228T090000_abcdef01", unique=True,
+                        data_roots=[tmp_path / "data"], reuse_window_s=0)
+    j2.start("rfi_zap", {"archive": "art_prod1"})
+    assert j2.root is not None and j2.root.parent == dir1.parent
+    # products of the product inherit again (tagged in the sidecar at finish)
+    j2.finish("rfi_zap", {"archive": "art_prod1"},
+              {"artifacts": [{"artifact_id": "art_prod2", "kind": "archive",
+                              "format": "fits", "path": "sessions/y/artifacts/art_prod2/z.ar",
+                              "size_bytes": 1, "sha256": "", "parents": ["art_prod1"]}]},
+              ok=True, summary="ok", commands=[], error=None)
+    m = _json.loads(sidecar.read_text(encoding="utf-8"))
+    assert m["art_prod2"]["code"] == m["art_prod1"]["code"]
 
-
-def test_process_journal_ask_surfaces_on_first_new_dataset_call(tmp_path):
-    """The one-shot ask fires on the FIRST call that references a new
-    dataset — read-only analysis included — and never re-asks for the
-    same dataset afterwards (proceeding implies 'keep this directory')."""
-    from psrmcp.process_log import ProcessJournal
-
-    root = tmp_path / "data"
-    ds1 = root / "J0332+5434"
-    ds1.mkdir(parents=True)
-    (ds1 / "a.ar").write_bytes(b"a")
-    ds2 = root / "J0437-4715"
-    ds2.mkdir(parents=True)
-    (ds2 / "b.ar").write_bytes(b"b")
-
-    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
-                       session_id="ses_20261227T115218_10696ad5", unique=True,
-                       reuse_window_s=3600)
-    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
-    j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    assert j.data_dirs == [str(ds1)]
-
-    # even a read-only call on the NEW dataset surfaces the ask once
-    j.start("archive_inspect", {"archive": str(ds2 / "b.ar")})
-    notice = j.take_data_change_notice()
-    assert notice is not None and "process_dir_new" in notice
-    assert j.take_data_change_notice() is None  # one-shot
-    j.finish("archive_inspect", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-
-    # proceeding with the same dataset: no re-ask, ds2 is learned
-    j.start("plan_processing", {"input": str(ds2)})
-    assert j.take_data_change_notice() is None
-    j.finish("plan_processing", {"input": str(ds2)}, {}, ok=True,
-             summary="ok", commands=[], error=None)
-    assert j.data_dirs == [str(ds1), str(ds2)]
-
-    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
-    assert j.take_data_change_notice() is None
-    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
-             summary="ok", commands=[], error=None)
+    # unknown artifact + no paths: journal stays where it is
+    j2.start("artifact_list", {})
+    assert j2.root.parent == dir1.parent
+    j2.finish("artifact_list", {}, {}, ok=True, summary="ok",
+              commands=[], error=None)
 
 
 async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
-    """process_dir_new starts a fresh processed_<...> dir after a confirmed
-    dataset switch; the previous directory stays untouched."""
+    """Datasets processed in one conversation never mix: the journal switches
+    to each dataset's own directory automatically (with a relayed notice),
+    and process_dir_new starts a fresh session sub-layer for the current
+    dataset. Previous directories stay untouched."""
     from psrmcp._context import build_context
     from psrmcp.config import load_config
     from psrmcp.server import build_registry
@@ -4025,26 +4056,43 @@ async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
         "archive": str(data_a / "a.ar"), "metrics": ["snr"], "generate_plot": False})
     assert out.is_error is False, out.structured_content
     first = c.process_log.root
-    assert first is not None and first.name.startswith("processed_")
-
-    rot = await reg.dispatch("process_dir_new", {"reason": "new dataset"})
-    assert rot.is_error is False, rot.structured_content
-    body = rot.structured_content
-    second = c.process_log.root
-    assert body["process_dir"] == str(second)
-    assert body["previous_dir"] == str(first)
-    assert second != first and second.name.startswith("processed_")
-    assert (second / "summary.md").is_file()
-    # the previous directory is left untouched
+    assert first is not None and first.parent.name.endswith("_A")
     assert (first / "summary.md").is_file()
 
-    out2 = await reg.dispatch("profile_measure", {
+    # dataset B: automatic switch + notice on the first B call
+    out_b = await reg.dispatch("profile_measure", {
         "archive": str(data_b / "b.ar"), "metrics": ["snr"], "generate_plot": False})
-    assert out2.is_error is False, out2.structured_content
-    assert c.process_log.root == second
+    assert out_b.is_error is False, out_b.structured_content
+    assert _notice_codes(out_b) == ["W_PROCESS_DATA_CHANGE"]
+    assert "process_dir_new" in out_b.content[0].text
+    second = c.process_log.root
+    assert second is not None and second != first
+    assert second.parent.name.endswith("_B")
+    assert second.parent.parent == first.parent.parent
     tools = [r.get("tool") for r in c.process_log.records]
     assert tools == ["profile_measure"]
     assert str(data_b) in (c.process_log.records[0].get("data_dir") or "")
+    assert (second / "summary.md").is_file()
+    # the previous dataset's directory is untouched and keeps its record
+    assert (first / "summary.md").is_file()
+
+    # manual process_dir_new: fresh sub-layer inside the CURRENT dataset dir
+    rot = await reg.dispatch("process_dir_new", {"reason": "fresh run"})
+    assert rot.is_error is False, rot.structured_content
+    body = rot.structured_content
+    third = c.process_log.root
+    assert body["process_dir"] == str(third)
+    assert body["previous_dir"] == str(second)
+    assert third != second and third.parent == second.parent
+    assert (third / "summary.md").is_file()
+
+    # next B call continues in the fresh sub-layer, no switch
+    out2 = await reg.dispatch("profile_measure", {
+        "archive": str(data_b / "b.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert out2.is_error is False, out2.structured_content
+    assert _notice_codes(out2) == []
+    assert c.process_log.root == third
+    assert [r.get("tool") for r in c.process_log.records] == ["profile_measure"]
 
 
 def _notice_codes(out) -> list:
