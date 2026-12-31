@@ -810,6 +810,7 @@ async def _compare(ctx: AppContext, inp: ArchiveCompareInput, progress) -> Archi
                 title="Archive comparison",
                 normalize=True, difference=True,
                 subtitle=f"reduced chi^2 = {chisq:.4g}",
+                top="b",  # the user's archive (panel_b) stays the focus on top
             )
             plot_artifact = commit_plot(
                 ctx, out_png, out_png.name, tool="archive_compare",

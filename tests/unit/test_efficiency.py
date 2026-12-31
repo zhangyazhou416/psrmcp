@@ -635,7 +635,9 @@ async def test_dspsr_options_doc_lists_every_advanced_option(ctx, registry):
 async def test_compact_response_has_payload_and_commands_only(ctx, registry, tmp_path, monkeypatch):
     """Default response_detail=compact: the payload summary plus the exact
     reproduction commands; the flow diagrams and the cumulative step list are
-    not appended (they stay in pulsar://calls and the process directory)."""
+    not appended (they stay in pulsar://calls and the process directory).
+    The process directory itself IS named on every response so the numbered
+    processed_<YYYYMMDD-HHMMSS>_<sid> dirs stay findable."""
     _fake_backends(ctx)
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
@@ -649,12 +651,14 @@ async def test_compact_response_has_payload_and_commands_only(ctx, registry, tmp
     assert "S/N = 42.5" in text
     assert "**复现命令**" in text and "/fake/psrstat" in text
     assert "**调用流程**" not in text and "**处理流程**" not in text
-    assert "📁" not in text  # no process-files note on every response
+    root = ctx.process_log.root
+    assert root is not None and str(root) in text and "📁" in text
 
-    # an internal call with no commands appends nothing
+    # an internal call with no commands still names the process directory
     out = await registry.dispatch("artifact_list", {})
     text = out.content[0].text
     assert "**调用流程**" not in text and "**处理流程**" not in text and "**复现命令**" not in text
+    assert root is not None and str(root) in text
 
     # the diagrams are still available as a resource
     from psrmcp.resources import read_resource

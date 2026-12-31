@@ -53,6 +53,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_resource_heading": "处理流程（逐步）",
         "params_paren": "（{p}）",
         "process_files": "📁 过程文件：`{path}`（步骤见 `steps/`，产物软链接见 `artifacts/`，复现脚本见 `reproduction.sh`）",
+        "process_dir_note": "📁 处理目录：`{path}`（本次处理的全部步骤与产物都在这个编号目录下：`summary.md` 总览 · `artifacts/` 产物 · `reproduction.sh` 复现命令）",
     },
     "en": {
         "call_heading": "Call flow",
@@ -74,6 +75,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "steps_resource_heading": "Processing flow (step by step)",
         "params_paren": " ({p})",
         "process_files": "📁 Process files: `{path}` (`steps/` for step details, `artifacts/` for symlinks, `reproduction.sh` for commands)",
+        "process_dir_note": "📁 Process directory: `{path}` (all steps and artifacts of this run live in this numbered dir: `summary.md` overview · `artifacts/` products · `reproduction.sh` commands)",
     },
 }
 

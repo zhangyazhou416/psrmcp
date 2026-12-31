@@ -71,8 +71,18 @@ def plot_profile_compare(
     normalize: bool = True,
     difference: bool = True,
     subtitle: str | None = None,
+    top: str = "a",
 ) -> None:
-    """Overlay two pulse profiles and optionally show their difference."""
+    """Overlay two pulse profiles and optionally show their difference.
+
+    `top` ("a" or "b") picks the visual focus: that profile is drawn last
+    as the solid line so it stays readable when the other profile is
+    noise dominated (e.g. an uncleaned comparison archive full of RFI
+    drawn behind a cleaned archive). The other profile is drawn behind
+    as a dashed line.
+    """
+    if top not in ("a", "b"):
+        raise ValueError(f"top must be 'a' or 'b', got {top!r}")
     prof_a = _panel_profile(panel_a, normalize=normalize)
     prof_b = _panel_profile(panel_b, normalize=normalize)
     if prof_a.size != prof_b.size:
@@ -86,8 +96,19 @@ def plot_profile_compare(
     else:
         fig, ax = plt.subplots(figsize=(8.5, 4.8))
         ax_d = None
-    ax.plot(phase, prof_a, color="#1f77b4", ls="--", lw=1.1, label=label_a)
-    ax.plot(phase, prof_b, color="#d62728", lw=1.2, label=label_b)
+    # Draw the focus profile last (higher zorder) so it cannot be hidden
+    # by a noise-dominated reference profile; keep each panel's colour
+    # fixed so the legend still maps unambiguously to A (blue) / B (red).
+    if top == "a":
+        ax.plot(phase, prof_b, color="#d62728", ls="--", lw=1.1,
+                label=label_b, zorder=2)
+        ax.plot(phase, prof_a, color="#1f77b4", ls="-", lw=1.4,
+                label=label_a, zorder=3)
+    else:
+        ax.plot(phase, prof_a, color="#1f77b4", ls="--", lw=1.1,
+                label=label_a, zorder=2)
+        ax.plot(phase, prof_b, color="#d62728", ls="-", lw=1.4,
+                label=label_b, zorder=3)
     ax.axhline(0.0, color="k", lw=0.4, alpha=0.5)
     ax.set_ylabel("Normalized intensity" if normalize else "Intensity")
     ax.legend(loc="best", fontsize=8)

@@ -441,9 +441,32 @@ class ProcessJournal:
     # -- dataset-change confirmation -----------------------------------------
 
     def _remember_data_dir(self, d: str) -> None:
-        if d not in self.data_dirs:
-            self.data_dirs.append(d)
-            del self.data_dirs[:-32]
+        """Track the most specific (leaf) data directories seen.
+
+        Ancestor directories are never recorded and strict ancestors of a
+        new directory are pruned: ``infer_data_dir`` often returns a common
+        parent (e.g. the data root), and once that was recorded every
+        sibling dataset under the same root would look "related" — exactly
+        the switch this check must catch."""
+        cur = Path(d)
+        for k in self.data_dirs:
+            try:
+                if Path(k).is_relative_to(cur):
+                    return  # known dir is inside cur: keep the specific leaf
+            except (ValueError, OSError):
+                continue
+        kept = [k for k in self.data_dirs
+                if not self._strict_inside(cur, Path(k))]
+        kept.append(d)
+        self.data_dirs = kept[-32:]
+
+    @staticmethod
+    def _strict_inside(a: Path, b: Path) -> bool:
+        """True when a is strictly inside b (not equal)."""
+        try:
+            return a != b and a.is_relative_to(b)
+        except (ValueError, OSError):
+            return False
 
     @staticmethod
     def _related_dirs(a: Path, b: Path) -> bool:
@@ -457,6 +480,9 @@ class ProcessJournal:
         journal has recorded. An unrelated directory arms a one-shot notice
         (take_data_change_notice) so the agent can ask the user whether to
         keep writing to the current process directory or start a new one.
+        The ask fires on the first call that references the new dataset —
+        read-only analysis included, so switching datasets inside one
+        conversation is noticed at plan/inspect time, before any run.
         Returns the inferred directory (also used to tag the record)."""
         current = self.infer_data_dir(arguments)
         if current is None or self.root is None:

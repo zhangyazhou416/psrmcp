@@ -3828,6 +3828,107 @@ def test_process_journal_data_change_notice(tmp_path):
              summary="ok", commands=[], error=None)
 
 
+def test_process_journal_sibling_dataset_under_same_root(tmp_path):
+    """Two datasets sharing one data root must still be told apart: the
+    common ancestor (data root) is never recorded, so starting a second
+    dataset in the same conversation arms the one-shot ask instead of
+    silently merging into the current process directory."""
+    from psrmcp.process_log import ProcessJournal
+
+    root = tmp_path / "data"
+    ds1 = root / "J0332+5434"
+    ds1.mkdir(parents=True)
+    (ds1 / "a.ar").write_bytes(b"a")
+    ds2 = root / "J0437-4715"
+    ds2.mkdir(parents=True)
+    (ds2 / "b.ar").write_bytes(b"b")
+    (root / "root.ar").write_bytes(b"r")
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_20261227T115218_10696ad5", unique=True,
+                       reuse_window_s=3600)
+    assert j.root is not None
+    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
+    j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    assert j.data_dirs == [str(ds1)]
+    assert j.take_data_change_notice() is None
+
+    # a call whose inputs collapse to the common ancestor must not record
+    # the ancestor (it would make every sibling dataset look "related")
+    j.start("dedisperse", {"archive": str(root)})
+    j.finish("dedisperse", {"archive": str(root)}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    assert j.data_dirs == [str(ds1)]
+    assert j.take_data_change_notice() is None
+
+    # sibling dataset in the SAME root -> asks (previously silently merged)
+    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
+    notice = j.take_data_change_notice()
+    assert notice is not None and "process_dir_new" in notice
+    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+    # continuing in the same dir: one-shot passes, ds2 becomes a leaf too
+    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
+    assert j.take_data_change_notice() is None
+    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    assert j.data_dirs == [str(ds1), str(ds2)]
+
+    # deeper file of a known dataset: still no ask
+    sub = ds2 / "sub"
+    sub.mkdir()
+    (sub / "c.ar").write_bytes(b"c")
+    j.start("dedisperse", {"archive": str(sub / "c.ar")})
+    assert j.take_data_change_notice() is None
+    j.finish("dedisperse", {"archive": str(sub / "c.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+
+def test_process_journal_ask_surfaces_on_first_new_dataset_call(tmp_path):
+    """The one-shot ask fires on the FIRST call that references a new
+    dataset — read-only analysis included — and never re-asks for the
+    same dataset afterwards (proceeding implies 'keep this directory')."""
+    from psrmcp.process_log import ProcessJournal
+
+    root = tmp_path / "data"
+    ds1 = root / "J0332+5434"
+    ds1.mkdir(parents=True)
+    (ds1 / "a.ar").write_bytes(b"a")
+    ds2 = root / "J0437-4715"
+    ds2.mkdir(parents=True)
+    (ds2 / "b.ar").write_bytes(b"b")
+
+    j = ProcessJournal(str(tmp_path / "processed"), workspace_root=tmp_path,
+                       session_id="ses_20261227T115218_10696ad5", unique=True,
+                       reuse_window_s=3600)
+    j.start("dedisperse", {"archive": str(ds1 / "a.ar")})
+    j.finish("dedisperse", {"archive": str(ds1 / "a.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    assert j.data_dirs == [str(ds1)]
+
+    # even a read-only call on the NEW dataset surfaces the ask once
+    j.start("archive_inspect", {"archive": str(ds2 / "b.ar")})
+    notice = j.take_data_change_notice()
+    assert notice is not None and "process_dir_new" in notice
+    assert j.take_data_change_notice() is None  # one-shot
+    j.finish("archive_inspect", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+    # proceeding with the same dataset: no re-ask, ds2 is learned
+    j.start("plan_processing", {"input": str(ds2)})
+    assert j.take_data_change_notice() is None
+    j.finish("plan_processing", {"input": str(ds2)}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+    assert j.data_dirs == [str(ds1), str(ds2)]
+
+    j.start("dedisperse", {"archive": str(ds2 / "b.ar")})
+    assert j.take_data_change_notice() is None
+    j.finish("dedisperse", {"archive": str(ds2 / "b.ar")}, {}, ok=True,
+             summary="ok", commands=[], error=None)
+
+
 async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
     """process_dir_new starts a fresh processed_<...> dir after a confirmed
     dataset switch; the previous directory stays untouched."""
@@ -3878,6 +3979,97 @@ async def test_process_dir_new_tool_rotates_journal(ctx, tmp_path, monkeypatch):
     tools = [r.get("tool") for r in c.process_log.records]
     assert tools == ["profile_measure"]
     assert str(data_b) in (c.process_log.records[0].get("data_dir") or "")
+
+
+def _notice_codes(out) -> list:
+    sc = out.structured_content
+    if isinstance(sc, dict):
+        return [w.get("code") for w in sc.get("warnings", []) if isinstance(w, dict)]
+    return []
+
+
+async def test_response_names_process_directory(tmp_path, monkeypatch):
+    """Compact-mode responses always name the process directory so the
+    numbered processed_<YYYYMMDD-HHMMSS>_<sid> dirs stay findable."""
+    from psrmcp._context import build_context
+    from psrmcp.config import load_config
+    from psrmcp.server import build_registry
+
+    data_a = tmp_path / "A"
+    data_a.mkdir()
+    (data_a / "a.ar").write_bytes(b"fake")
+
+    toml = tmp_path / "note.toml"
+    toml.write_text(
+        f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
+        f'job_timeout_s = 60\n[data]\nread_roots = ["{data_a}"]\n'
+        f'allow_absolute_paths = true\n',
+        encoding="utf-8",
+    )
+    c = build_context(load_config(toml))
+    reg = build_registry(c)
+    _fake_backends(c)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c2, n: f"/fake/{n}")
+    c.runner = _ScriptedRunner({"psrstat": (0, "a.ar snr=42.5 width=0.25", "")})
+
+    out = await reg.dispatch("profile_measure", {
+        "archive": str(data_a / "a.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert out.is_error is False, out.structured_content
+    text = out.content[0].text if out.content else ""
+    assert c.process_log.root is not None
+    assert str(c.process_log.root) in text
+    assert "reproduction.sh" in text
+
+
+async def test_dataset_change_ask_fires_at_plan_time(tmp_path, monkeypatch):
+    """Same data root, sibling dataset: the ask (W_PROCESS_DATA_CHANGE)
+    surfaces on the first call that touches the new dataset — a read-only
+    archive_inspect here — and later calls in the same conversation do not
+    re-ask (proceeding implies 'keep the current process directory')."""
+    from psrmcp._context import build_context
+    from psrmcp.config import load_config
+    from psrmcp.server import build_registry
+
+    root = tmp_path / "data"
+    ds1 = root / "J0332+5434"
+    ds1.mkdir(parents=True)
+    (ds1 / "a.ar").write_bytes(b"fake")
+    ds2 = root / "J0437-4715"
+    ds2.mkdir(parents=True)
+    (ds2 / "b.ar").write_bytes(b"fake")
+
+    toml = tmp_path / "gate.toml"
+    toml.write_text(
+        f'[server]\nworkspace = "{tmp_path / "ws"}"\nprocess_dir = "processed"\n'
+        f'job_timeout_s = 60\n[data]\nread_roots = ["{root}"]\n'
+        f'allow_absolute_paths = true\n',
+        encoding="utf-8",
+    )
+    c = build_context(load_config(toml))
+    reg = build_registry(c)
+    _fake_backends(c)
+    monkeypatch.setattr("psrmcp.tools.profile._psrchive_tool", lambda c2, n: f"/fake/{n}")
+    c.runner = _ScriptedRunner({})
+
+    # dataset 1: baseline, no notice
+    out1 = await reg.dispatch("profile_measure", {
+        "archive": str(ds1 / "a.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert out1.is_error is False, out1.structured_content
+    assert "W_PROCESS_DATA_CHANGE" not in _notice_codes(out1)
+
+    # first call touching the new sibling dataset surfaces the ask (on an
+    # error envelope the notice rides on the response text)
+    out2 = await reg.dispatch("archive_inspect", {"archive": str(ds2 / "b.ar")})
+    assert ("W_PROCESS_DATA_CHANGE" in _notice_codes(out2)
+            or any("process_dir_new" in (c.text or "") for c in out2.content))
+
+    # proceeding with the same dataset in the same conversation: no re-ask
+    out3 = await reg.dispatch("plan_processing", {"input": str(ds2), "goal": "fold"})
+    assert ("W_PROCESS_DATA_CHANGE" not in _notice_codes(out3)
+            and not any("process_dir_new" in (c.text or "") for c in out3.content))
+    out4 = await reg.dispatch("profile_measure", {
+        "archive": str(ds2 / "b.ar"), "metrics": ["snr"], "generate_plot": False})
+    assert "W_PROCESS_DATA_CHANGE" not in _notice_codes(out4)
 
 
 def test_process_journal_presto_search_scripts(tmp_path):

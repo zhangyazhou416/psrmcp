@@ -166,6 +166,39 @@ def test_comparison_analysis_and_quality_plots(tmp_path):
     plot_phase_frequency_diff(a, b, diff_png)
     assert diff_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
+
+def test_profile_compare_focus_drawn_on_top(tmp_path, monkeypatch):
+    """The focus profile (top=...) is drawn last as the solid line so a
+    noise-dominated reference profile cannot hide it."""
+    captured = {}
+
+    def fake_save(fig, out_path):
+        captured["ax"] = fig.axes[0]
+
+    monkeypatch.setattr("psrmcp.plotting.comparison_plots._save", fake_save)
+    rng = np.random.default_rng(1)
+    a = SubbandPanel(data=rng.normal(1, 0.1, (8, 64)), freqs=np.arange(8) + 4500.0)
+    b = SubbandPanel(data=rng.normal(1, 0.1, (8, 64)), freqs=np.arange(8) + 4500.0)
+
+    # default: archive (panel_a) is the focus and sits on top
+    plot_profile_compare(a, b, tmp_path / "cmp_a.png",
+                         label_a="archiveA", label_b="compareB")
+    lines = {ln.get_label(): ln for ln in captured["ax"].lines}
+    assert lines["archiveA"].get_zorder() > lines["compareB"].get_zorder()
+    assert lines["archiveA"].get_linestyle() == "-"
+    assert lines["compareB"].get_linestyle() == "--"
+
+    # top="b": focus moves to panel_b (archive_compare keeps its archive on top)
+    plot_profile_compare(a, b, tmp_path / "cmp_b.png",
+                         label_a="refA", label_b="archiveB", top="b")
+    lines = {ln.get_label(): ln for ln in captured["ax"].lines}
+    assert lines["archiveB"].get_zorder() > lines["refA"].get_zorder()
+    assert lines["archiveB"].get_linestyle() == "-"
+    assert lines["refA"].get_linestyle() == "--"
+
+    with pytest.raises(ValueError, match="top must be"):
+        plot_profile_compare(a, b, tmp_path / "bad.png", top="c")
+
     pca = tmp_path / "pca.png"
     plot_pca("1.0\n0.5\n0.2\n", "0.1 0.2\n0.3 0.4\n", pca)
     assert pca.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

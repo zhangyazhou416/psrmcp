@@ -256,6 +256,15 @@ class ToolRegistry:
                                                  accepted=accepted, lang=lang)
                 if repro:
                     out.content[0].text = text + "\n\n" + repro
+            if detail != "full" and out.content and out.content[0].text:
+                # numbered processed_<YYYYMMDD-HHMMSS>_<sid> directories are
+                # hard to find after the fact: every response names where
+                # this call's steps and artifacts were recorded
+                proot = getattr(getattr(self.ctx, "process_log", None), "root", None)
+                if proot is not None:
+                    note = flow.get_text("process_dir_note", lang, path=str(proot))
+                    if note not in out.content[0].text:
+                        out.content[0].text += "\n\n" + note
         except Exception:  # noqa: BLE001
             log.debug("flow diagram failed for %s", name, exc_info=True)
         return out
